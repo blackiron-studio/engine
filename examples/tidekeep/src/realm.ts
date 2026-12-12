@@ -80,6 +80,7 @@ export class Piece {
   angle = 0;
   cool = 0;
   attacks = 0;
+  swing?: Swing;
   // Independent wear by region. A fresh facing still protects its original area.
   wear = new Map<string, number>();
   lastHit?: Pick<Impact, "bearing" | "zone" | "damage" | "time">;
@@ -124,6 +125,9 @@ export type Impact = {
 };
 export type Flight = { from: Point; altitude: number; hit: Impact; arrival: number };
 export const travelTime = 0.26;
+export const contactTime = 0.32;
+export const swingDuration = 0.91;
+export type Swing = { start: number; hit: Impact; resolved: boolean; reverse: boolean };
 export type Effect = { at: Point; color: number; hit?: Impact; flight?: Flight };
 
 export function heading(p: Piece) {
@@ -241,6 +245,31 @@ export class Realm {
     this.order([this.add("worker", 1, -12.1, -2.85), this.add("worker", 1, -14.5, -2.15)], mine);
     this.order([this.add("worker", 1, -14, 1.6)], grove);
   }
+  // An optional opening with the same economy, armies and victory conditions.
+  bridgeClash() {
+    if (this.time > 0) return;
+    const west = this.pieces.filter((p) => p.kind === "guard" && p.side === 1);
+    const east = this.pieces.filter((p) => p.kind === "guard" && p.side === 2);
+    for (const [i, x, z] of [
+      [0, -1.13, 3.32],
+      [1, 1.03, 4.62],
+    ]) {
+      const a = west[i],
+        b = east[i];
+      a.x = x - 0.69;
+      b.x = x + 0.69;
+      a.z = b.z = z;
+      a.angle = Math.PI / 2;
+      b.angle = -Math.PI / 2;
+      a.cool = 0.22 + i * 0.28;
+      b.cool = 0.38 + i * 0.26;
+      this.order([a], b);
+      this.order([b], a, 2);
+    }
+    const mage = this.pieces.find((p) => p.kind === "sage" && p.side === 1)!;
+    this.order([west[2], west[3], mage], { x: 0.81, z: 4 });
+    this.order([east[2], east[3]], { x: 1.04, z: 4 }, 2);
+  }
   get used() {
     return this.pieces.reduce((n, p) => (p.side === 1 ? n + Number(p.unit) + p.queue.length : n), 0);
   }
@@ -321,6 +350,7 @@ export class Realm {
     const cols = Math.ceil(Math.sqrt(active.length));
     active.forEach((p, i) => {
       p.target = p.job = p.focus = undefined;
+      p.swing = undefined;
       p.work = p.rethink = 0;
       p.route = [];
       p.goal = undefined;
@@ -431,7 +461,26 @@ export class Realm {
     p.hp -= hit.damage;
     this.effects.push({ at: p, hit, color: hit.color });
   }
+  private resolveSwing(p: Piece) {
+    const swing = p.swing;
+    if (!swing || swing.resolved || this.time - swing.start < contactTime) return;
+    swing.resolved = true;
+    const { hit } = swing,
+      victim = hit.target;
+    if (victim.hp <= 0 || distance(p, victim) > victim.r + 1.22) return;
+    hit.bearing = Math.atan2(p.x - victim.x, p.z - victim.z);
+    this.land(hit);
+  }
   private fight(p: Piece, dt: number) {
+    if (p.swing) {
+      const victim = p.swing.hit.target;
+      if (victim.hp > 0 && (!p.swing.resolved || this.time - p.swing.start < contactTime + 0.12)) {
+        p.angle = Math.atan2(victim.x - p.x, victim.z - p.z);
+        this.resolveSwing(p);
+        if (this.time - p.swing.start < contactTime + 0.12) return true;
+      }
+      if (this.time - p.swing.start >= swingDuration) p.swing = undefined;
+    }
     const melee = p.kind === "guard",
       range = melee ? 1.06 : p.unit ? 4.3 : p.kind === "keep" ? 4.8 : 5.25;
     if (p.focus && p.focus.hp <= 0) p.focus = undefined;
@@ -472,10 +521,12 @@ export class Realm {
     p.angle = Math.atan2(victim.x - p.x, victim.z - p.z);
     p.route = [];
     if (p.cool <= 0) {
-      p.cool = melee ? 0.91 : 1.28;
+      p.cool = melee ? swingDuration : 1.28;
       const hit = contact(p, victim);
-      if (melee) this.land(hit);
-      else {
+      if (melee) {
+        p.swing = { start: this.time - dt, hit, resolved: false, reverse: (p.attacks + p.id) % 2 === 0 };
+        this.resolveSwing(p);
+      } else {
         const flight = {
           from: { x: p.x, z: p.z },
           altitude: p.unit ? 1.51 : 2.08,
@@ -548,9 +599,10 @@ export class Realm {
         const a = units[i],
           b = units[j],
           d = distance(a, b);
-        if (d > 0.83) continue;
+        const spacing = a.side !== b.side && a.soldier && b.soldier ? 1.31 : a.swing || b.swing ? 1.034 : 0.83;
+        if (d > spacing) continue;
         const push = (p: Piece, sign: number) => {
-          const k = (sign * (0.83 - d) * Math.min(0.5, dt * 4)) / (d || 1);
+          const k = (sign * (spacing - d) * Math.min(0.5, dt * 4)) / (d || 1);
           const x = p.x + (d ? a.x - b.x : 1) * k,
             z = p.z + (a.z - b.z) * k;
           if (

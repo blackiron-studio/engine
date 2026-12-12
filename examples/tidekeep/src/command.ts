@@ -50,7 +50,9 @@ export function panel() {
   <div class="resources">${["gold", "wood", "food"].map((k, i) => '<div title="' + ["Gold", "Timber", "Population"][i] + '">' + icon(k) + '<b id="' + k + '"></b></div>').join("")}</div>
   <div class="aim"><small>OBJECTIVE</small>Destroy the Ashen Keep</div>
   <button id="help" title="How to play (H)">?</button><button id="pause" aria-label="Pause" title="Pause (Esc)">${icon("pause")}</button></div>
+  <div id="hits" aria-hidden="true"></div>
   <div id="toast" hidden></div>
+  <button id="clash" title="Start a bridge clash or focus on a fight (B)">Bridge clash</button>
   <div class="base">
     <div id="map" class="frame" title="Drag to move the camera">
       <svg viewBox="-23 -14 46 28" preserveAspectRatio="none"><path fill="#16151d" d="M-23-14H23V14H-23Z"/><rect x="-20" y="-10" width="40" height="20" rx="8" fill="#63585a"/>
@@ -98,6 +100,14 @@ export const style = `
 #march #field{cursor:default}
 #march #marquee{position:absolute;border:1.75px solid #e6c191;background:#a9845a29;pointer-events:none}
 #march #bars{pointer-events:none}
+#march #hits{position:absolute;inset:55px 0 139px;overflow:hidden;pointer-events:none}
+#march #hits span{position:absolute;transform:translate(-50%,-100%);white-space:nowrap;color:#fff4d8;font:700 17px Georgia,serif;text-shadow:0 1px 3px #000,1px 1px 2px #000,-1px -1px 2px #000}
+#march #hits i{font:700 11px system-ui;letter-spacing:1px;text-transform:uppercase;margin-right:6px}
+#march #clash{position:absolute;bottom:150px;right:17px;font-size:17px;letter-spacing:.35px;padding:8px 18px;background:linear-gradient(#78182a,#370910);color:#fff1cf;border-color:#c49c71}
+#march #clash:before{content:"⚔︎";margin-right:9px}
+#march.vertical #hits{inset:0}
+#march.vertical #clash{bottom:12px;right:12px;font-size:29px;padding:13px 22px}
+#march.vertical #toast{left:16px;transform:none;font-size:24px;max-width:895px;overflow:hidden}
 #march #bars span{position:absolute;transform:translate(-50%,-50%);background:#120e13;border:1px solid #09070b;box-shadow:0 1px 2px #0007;height:5px;border-radius:2px;overflow:hidden}
 #march #bars span b{height:100%;display:block}
 #march svg{flex-shrink:0;width:38px;height:38px;filter:drop-shadow(1px 2px 1px #0008)}

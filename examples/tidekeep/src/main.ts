@@ -20,6 +20,7 @@ export class Thornwood extends Scene3D {
   private refresh = 0;
   private messageTime = 0;
   private keys = new Set<string>();
+  private hits: { el: HTMLElement; at: Point; h: number; time: number }[] = [];
   private bars = new Map<Piece, HTMLElement>();
   private drag?: { x: number; y: number; pan: boolean; cx: number; cz: number; id: number };
   constructor() {
@@ -227,10 +228,12 @@ export class Thornwood extends Scene3D {
     };
     for (const b of ui.querySelectorAll<HTMLButtonElement>("[data-action]"))
       b.onclick = () => this.action(b.dataset.action!);
-    for (const id of ["pause", "help", "resume", "restart", "minus", "plus", "mute"])
+    for (const id of ["pause", "help", "resume", "restart", "minus", "plus", "mute", "clash"])
       this.el(id).onclick = () => this.action(id);
     this.sync();
     this.say("Lead the Sable Order  ·  Click to move or drag to select", 6);
+    if (new URLSearchParams(location.search).has("clash") || document.documentElement.hasAttribute("data-clash"))
+      this.action("clash");
   }
   private dialog(help = false) {
     this.plan = undefined;
@@ -255,7 +258,7 @@ export class Thornwood extends Scene3D {
             " seconds   ·   " +
             this.state.wave +
             " raids"
-        : "You fly the crimson banners. Take the Ashen Keep in the east. Your first order starts the battle.\n\nClick a unit or drag to select. Click ground to move, or a pale blue target to attack. Q selects the army. Pan with WASD, arrows or the minimap. Scroll to zoom.\n\nSettlers gather automatically. Send them to the mine or timber camp to change jobs. Train with 1–3. Pick a building with 4–6, then click open ground west of the river. Esc cancels placement.",
+        : "You fly the crimson banners. Take the Ashen Keep in the east. Press B for a bridge clash, or give your own first order.\n\nClick a unit or drag to select. Click ground to move, or a pale blue target to attack. Q selects the army. Pan with WASD, arrows or the minimap. Scroll to zoom.\n\nSettlers gather automatically. Send them to the mine or timber camp to change jobs. Train with 1–3. Pick a building with 4–6, then click open ground west of the river. Esc cancels placement.",
     );
     this.el("resume").hidden = !!winner;
     this.text("resume", help ? "Got it" : "Resume");
@@ -271,6 +274,8 @@ export class Thornwood extends Scene3D {
       if (id === "restart") {
         this.state = new Realm();
         this.board.resetEffects();
+        this.hits = [];
+        this.el("hits").replaceChildren();
         this.started = false;
         this.chosen = this.army();
         this.hover = this.plan = undefined;
@@ -282,6 +287,24 @@ export class Thornwood extends Scene3D {
       this.el("shade").hidden = true;
       for (const el of this.commandLayer.children) (el as HTMLElement).inert = false;
       this.refresh = 0;
+      return;
+    }
+    if (id === "clash") {
+      if (!this.started) {
+        s.bridgeClash();
+        this.chosen = this.army();
+        this.plan = undefined;
+        this.started = true;
+        this.board.zoom = 2.19;
+        this.center(0, 3.98);
+        this.say("");
+      } else {
+        const fight = s.pieces.find((p) => p.swing);
+        if (fight) {
+          this.board.zoom = 2.15;
+          this.center(fight.x, fight.z);
+        }
+      }
       return;
     }
     if (id === "pause" && this.plan) {
@@ -396,6 +419,51 @@ export class Thornwood extends Scene3D {
     view.setAttribute("width", String(1280 / b.scale));
     view.setAttribute("height", String(515 / (b.scale * 0.72)));
   }
+  private damageLabels() {
+    const s = this.state,
+      b = this.board,
+      box = this.el("hits");
+    for (const e of s.effects) {
+      const h = e.hit;
+      if (!h) continue;
+      const target = h.target;
+      const at = { x: target.x, z: target.z };
+      const pos = b.screen(at, 0);
+      if (pos.x < 0 || pos.x > 1280 || pos.y < 0 || pos.y > 900) continue;
+      const el = document.createElement("span");
+      const zone = document.createElement("i");
+      zone.textContent = h.zone;
+      zone.style.color = target.side === 2 ? "#b8e4ff" : "#ff9586";
+      el.append(zone, "−" + h.damage);
+      box.append(el);
+      this.hits.push({
+        el,
+        at,
+        h: (target.unit ? 2.16 : target.kind === "keep" ? 3.62 : 2.41) + deck(at.x, at.z),
+        time: s.time,
+      });
+    }
+    if (!this.hits.length) return;
+    const visible: { x: number; y: number }[] = [];
+    const inset = this.commandLayer!.classList.contains("vertical") ? 0 : 55;
+    this.hits = this.hits.filter(({ el, at, h, time }, index) => {
+      const age = s.time - time;
+      if (age > 0.69 || index < this.hits.length - 8) {
+        el.remove();
+        return false;
+      }
+      const pos = b.screen(at, h);
+      const x = pos.x,
+        y0 = pos.y - inset - 8 - 37 * age;
+      let y = y0;
+      while (visible.some((row) => Math.abs(row.x - x) < 146 && Math.abs(row.y - y) < 21)) y -= 22;
+      visible.push({ x, y });
+      el.style.left = x + "px";
+      el.style.top = y + "px";
+      el.style.opacity = String(Math.min(1, (0.69 - age) * 5));
+      return true;
+    });
+  }
   private labels() {
     const s = this.state;
     for (const [p, bar] of this.bars)
@@ -446,7 +514,16 @@ export class Thornwood extends Scene3D {
     if (this.hover && this.hover.hp <= 0) this.hover = undefined;
     const at = b.ground(this.pointer.x, this.pointer.y);
     b.preview(at, this.plan, !!this.plan && s.clearSite(this.plan, at));
-    if (s.effects.some((e) => e.hit)) this.app.audio.play("impact");
+    if (this.commandLayer) {
+      const clash = this.el("clash");
+      clash.hidden = this.started && !s.pieces.some((p) => p.swing);
+      this.text("clash", this.started ? "Focus fight" : "Bridge clash");
+      this.damageLabels();
+    }
+    if (s.effects.some((e) => e.hit)) {
+      this.app.audio.play("impact");
+      if (s.effects.some((e) => e.hit?.zone === "Shield" || e.hit?.zone === "Helm")) this.app.audio.play("clang");
+    }
     b.update(dt, s, this.chosen, this.hover);
     if (this.commandLayer) {
       if ((this.messageTime -= dt) <= 0 && !this.plan) this.el("toast").hidden = true;
@@ -469,12 +546,14 @@ export default function main(app: App) {
     right: ["KeyD", "ArrowRight"],
     up: ["KeyW", "ArrowUp"],
     down: ["KeyS", "ArrowDown"],
+    clash: ["KeyB"],
     help: ["KeyH"],
     pause: ["Escape", "Space"],
   };
   actions.forEach((action, i) => (bindings[action] = [i === 0 ? "KeyQ" : "Digit" + keys[i]]));
   app.input.map(bindings);
   app.audio.defineSfx("select", { wave: "sine", freq: 520, freqEnd: 730, duration: 0.105, volume: 0.14 });
+  app.audio.defineSfx("clang", { wave: "triangle", freq: 1580, freqEnd: 730, duration: 0.185, volume: 0.085 });
   app.audio.defineSfx("impact", { wave: "triangle", freq: 128, freqEnd: 48, duration: 0.114, volume: 0.13 });
   app.audio.defineSfx("victory", { wave: "sine", freq: 391, freqEnd: 990, duration: 0.81, volume: 0.25 });
   app.audio.defineSfx("defeat", { wave: "sine", freq: 242, freqEnd: 86, duration: 0.94, volume: 0.2 });

@@ -4,6 +4,12 @@ Raise a company of Wardens and Veilweavers, defend the Sable Order’s keep by t
 
 ![Thornwood battlefield](preview.png)
 
+## See the sword fight
+
+Click **Bridge clash** or press **B** before your first order. The camera moves to two pairs of Wardens facing off on the south bridge. Reinforcements follow. The fight is playable immediately and the regular objectives still apply. During a match, **Focus fight** or **B** finds active melee. Choose **New battle** in the pause menu to return to the settlement opening.
+
+Wardens swing for 0.32 seconds before contact. Their trails follow the moving swords. A cancelled swing or a target that leaves reach before contact deals no damage. Floating labels identify the region hit and the hit points lost. Open the game with `?clash` to start at the bridge.
+
 ## Your first battle
 
 The map waits for your first order. You control the crimson banners on the west bank. Your starting army is selected. Train a Warden and a Veilweaver, then decide whether to fortify the crossing or push into the east. Pale blue reinforcements from the Ashen Host arrive in waves. You win by bringing down the Ashen Keep and lose if your own falls.

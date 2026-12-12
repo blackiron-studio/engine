@@ -45,6 +45,19 @@ function fallen(kind: string, side: number, pose: number) {
     b.block(bronze, 0.052 * pose, 0.388, -0.6, 0.03, 0.021, 0.201, 0.21 * pose);
     for (let j = 0; j < 5; j++)
       b.crag(cloth, -0.04 * j * pose, 0.21 - j * 0.03, -0.841 - j * 0.036, 0.091, 0.071, 0.11);
+    // A fallen blade rests beside the free hand, opposite the shield.
+    b.beam(iron, v(0.601 * pose, 0.069, -0.481), v(0.561 * pose, 0.058, -0.155), 0.031, 6);
+    b.beam(rim, v(0.364 * pose, 0.062, -0.197), v(0.77 * pose, 0.062, -0.151), 0.03, 6);
+    for (const dir of [-1, 1]) {
+      const root = v(0.56 * pose, 0.095, -0.129);
+      b.face(
+        dir < 0 ? 0xc1bdba : ash,
+        root,
+        v(0.56 * pose + 0.072 * dir, 0.061, -0.136),
+        v(0.485 * pose + 0.05 * dir, 0.062, 0.676),
+        v(0.469 * pose, 0.073, 0.896),
+      );
+    }
     const center = v(-0.54 * pose, 0.17, 0.154);
     const edge = (x: number, z: number) =>
       v(center.x + x * 0.235 + z * 0.138, 0.104 + z * 0.035, center.z + z * 0.308 - x * 0.104);

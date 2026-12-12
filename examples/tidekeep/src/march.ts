@@ -26,7 +26,17 @@ import {
 import { deck, woodland } from "./woodland.ts";
 import { banner } from "./gothic.ts";
 import { structure, figure, boots } from "./village.ts";
-type Actor = { scars: Scars; root: Node3D; body: Mesh3D; legs: Mesh3D[]; load?: Mesh3D; ring: Mesh3D; smoke?: Vec3 };
+import { SwordArm, armSection, silverSword, arcMaterial } from "./warden.ts";
+type Actor = {
+  arm?: SwordArm;
+  scars: Scars;
+  root: Node3D;
+  body: Mesh3D;
+  legs: Mesh3D[];
+  load?: Mesh3D;
+  ring: Mesh3D;
+  smoke?: Vec3;
+};
 const slope = 0.72;
 export const rise = Math.sqrt(1 - slope * slope);
 export class March {
@@ -44,6 +54,9 @@ export class March {
   private spark: SpriteEmitter3D;
   private mist: SpriteEmitter3D;
   private foot = boots();
+  private sleeve = armSection();
+  private sword = silverSword();
+  private arcs = [arcMaterial(1), arcMaterial(2)];
   private pack = G.box();
   private marker: Mesh3D;
   private indicator: Mesh3D;
@@ -153,6 +166,7 @@ export class March {
     if (p.unit) {
       for (const d of [-1, 1])
         actor.legs.push(root.add(new Mesh3D(this.foot.geometry, this.foot.material)).setPosition(d * 0.119, 0, 0));
+      if (p.kind === "guard") actor.arm = new SwordArm(body, this.sleeve, this.sword, this.arcs[p.side - 1]);
       if (p.kind === "worker")
         actor.load = root
           .add(new Mesh3D(this.pack, this.rim))
@@ -216,12 +230,14 @@ export class March {
     for (const p of s.pieces) {
       const a = this.actors.get(p) ?? this.actor(p);
       const walk = p.moving ? Math.sin(t * 13 + p.id) : 0;
-      const lunge = p.unit && p.cool > 0.67 ? 0.133 * Math.sin((p.cool - 0.67) * 12) : 0;
+      const reach = a.arm?.update(p.swing, s.time, walk) ?? 0;
+      const lunge = a.arm ? reach * 0.08 : p.unit && p.cool > 0.67 ? 0.133 * Math.sin((p.cool - 0.67) * 12) : 0;
       a.root.setPosition(p.x, p.unit ? deck(p.x, p.z) : 0, p.z);
       a.root.rotation.y = heading(p);
       a.body.glow = p === hover ? 0.22 : 0;
       if (p.unit) {
-        a.body.y = Math.abs(walk) * 0.081 + 0.019 * Math.cos(t * 3 + p.id);
+        a.body.z = reach * 0.09;
+        a.body.y = -0.08 * reach + Math.abs(walk) * 0.081 + 0.019 * Math.cos(t * 3 + p.id);
         a.body.rotation.x = lunge + Math.abs(walk) * 0.088;
         a.body.rotation.z = 0.052 * walk;
         if (p.lastHit) {
@@ -233,7 +249,7 @@ export class March {
         }
         a.legs.forEach((m, j) => {
           const shift = j ? walk : -walk;
-          m.z = 0.166 * shift;
+          m.z = 0.166 * shift + (j ? 0.17 : -0.041) * reach;
           m.y = Math.max(0, 0.122 * shift);
         });
         if (a.load) {
@@ -308,6 +324,7 @@ export class March {
       if (s.pieces.includes(p)) continue;
       this.actors.delete(p);
       a.scars.dispose();
+      a.arm?.release();
       a.ring.visible = false;
       if (a.load) a.load.visible = false;
       if (p.hp > 0) {
@@ -323,6 +340,7 @@ export class March {
     this.aftermath.reset();
     for (const a of this.actors.values()) {
       a.scars.dispose();
+      a.arm?.release();
       this.scene.world3D.remove(a.root);
     }
     this.actors.clear();
@@ -337,8 +355,14 @@ export class March {
     this.resetEffects();
     this.aftermath.dispose();
     this.cloth.dispose();
-    for (const m of [...this.banners, this.cuts, this.fractures]) m.map?.dispose();
-    for (const m of [...this.scene.world3D.findAll(Mesh3D), ...this.models.values(), this.foot]) {
+    for (const m of [...this.banners, ...this.arcs, this.cuts, this.fractures]) m.map?.dispose();
+    for (const m of [
+      ...this.scene.world3D.findAll(Mesh3D),
+      ...this.models.values(),
+      this.foot,
+      this.sword,
+      this.sleeve,
+    ]) {
       m.geometry.dispose();
       m.material.map?.dispose();
       m.material.emissiveMap?.dispose();

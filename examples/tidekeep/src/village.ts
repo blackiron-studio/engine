@@ -358,9 +358,12 @@ export function figure(kind: Kind, s: number) {
   b.round(black, 0, 0.807, 0, 0.218, 0.088, 1, 16);
   b.block(rim, 0, 0.809, 0.22, 0.102, 0.069, 0.036);
   for (const dir of [-1, 1]) {
-    b.beam(iron, v(dir * 0.231, 1.14, 0), v(dir * 0.319, 0.862, 0.066), 0.084, 8);
-    b.beam(iron, v(dir * 0.319, 0.862, 0.066), v(dir * 0.267, 0.809, 0.196), 0.071, 8);
-    b.dot(stone, dir * 0.289, 0.812, 0.189, 0.081, 0.099, 0.075);
+    // The Warden's right arm moves separately from the armoured torso.
+    if (!guard || dir < 0) {
+      b.beam(iron, v(dir * 0.231, 1.14, 0), v(dir * 0.319, 0.862, 0.066), 0.084, 8);
+      b.beam(iron, v(dir * 0.319, 0.862, 0.066), v(dir * 0.267, 0.809, 0.196), 0.071, 8);
+      b.dot(stone, dir * 0.289, 0.812, 0.189, 0.081, 0.099, 0.075);
+    }
     if (guard) {
       for (let j = 0; j < 3; j++) {
         const x = dir * (0.286 - j * 0.024),
