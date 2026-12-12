@@ -1,77 +1,89 @@
-import { Scene3D, Vec3 } from "@blackiron-studio/engine/three";
+import { Scene3D } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
-import { Board, line } from "./isles.ts";
-import {
-  islands,
-  Match,
-  perk,
-  cost,
-  capacity,
-  recruits,
-  linked,
-  sent,
-  holdTime,
-  reservePrice,
-  sailingTime,
-  type Difficulty,
-} from "./match.ts";
-import { panel, css, icon } from "./panel.ts";
+import pearls from "./pearls.ts";
+import { Realm, Piece, type Point, type Plan, type Recruit, names, cost, clamp } from "./realm.ts";
+import { March } from "./march.ts";
+import { actions, keys, icon, panel, style } from "./command.ts";
+import { deck } from "./woodland.ts";
 
-const shares = [25, 50, 75, 100];
-const clock = (s: number) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-export class Tidekeep extends Scene3D {
-  state = new Match();
-  board!: Board;
-  selected = 0;
-  share = 50;
-  speed = 1;
-  hover = -1;
-  private modal = "";
-  private previous: "live" | "ready" = "ready";
-  private difficulty: Difficulty = "Normal";
-  private panel?: HTMLDivElement;
-  private labels: HTMLButtonElement[] = [];
-  private positions: { x: number; y: number }[] = [];
-  private badges = new Map<number, HTMLElement>();
-  private note = "";
-  private noteTime = 0;
-  private wasOver = false;
-  private uiTime = 0;
+export class Thornwood extends Scene3D {
+  state = new Realm();
+  board!: March;
+  chosen = this.army();
+  private hover?: Piece;
+  private plan?: Plan;
+  private commandLayer?: HTMLElement;
+  private menu = false;
+  private started = false;
+  private oldIcon = "";
+  private pointer = { x: 640, y: 360 };
+  private refresh = 0;
+  private messageTime = 0;
+  private keys = new Set<string>();
+  private bars = new Map<Piece, HTMLElement>();
+  private drag?: { x: number; y: number; pan: boolean; cx: number; cz: number; id: number };
   constructor() {
     super(1280, 720);
-    this.name = "tidekeep";
+    this.name = "thornwood";
+  }
+  private army() {
+    return this.state.pieces.filter((p) => p.soldier && p.side === 1);
   }
   override ready() {
-    this.board = this.resources.own(new Board(this));
-    this.board.update(0, this.state, 0, -1);
+    this.board = this.resources.own(new March(this));
+    this.board.update(0, this.state, this.chosen);
     if (this.app.canvas && typeof document !== "undefined") this.mount(this.app.canvas);
   }
   private el(id: string) {
-    return this.panel!.querySelector<HTMLElement>("#" + id)!;
+    return this.commandLayer!.querySelector<HTMLElement>("#" + id)!;
   }
-  private text(id: string, content: string) {
+  private text(id: string, value: string) {
     const e = this.el(id);
-    if (e.textContent !== content) e.textContent = content;
+    if (e.textContent !== value) e.textContent = value;
   }
-  private press(name: string) {
-    this.app.audio.play(name);
+  private say(msg: string, duration = 2.2) {
+    this.messageTime = duration;
+    this.text("toast", msg);
+    this.el("toast").hidden = !msg;
   }
-  private message(s: string) {
-    this.note = s;
-    this.noteTime = 2.3;
-    this.sync();
+  private center(x: number, z: number) {
+    this.board.x = x;
+    this.board.z = z;
+    this.board.view();
+    this.refresh = 0;
+  }
+  private zoom(scale: number) {
+    this.board.zoom = clamp(this.board.zoom * scale, 0.87, 1.66);
+    this.board.view();
+    this.refresh = 0;
+  }
+  private hit(x: number, y: number) {
+    let best = 1,
+      pick: Piece | undefined;
+    for (const p of this.state.pieces) {
+      const h = p.unit ? 0.765 : p.kind === "keep" ? 1.65 : 1.04;
+      const a = this.board.screen(p, h + (p.unit ? deck(p.x, p.z) : 0));
+      const d =
+        Math.hypot((x - a.x) / (p.unit ? 0.566 : p.r + 0.22), (y - a.y) / (p.unit ? 0.813 : h + 0.67)) /
+        this.board.scale;
+      if (d < best) {
+        pick = p;
+        best = d;
+      }
+    }
+    return pick;
   }
   private mount(canvas: HTMLCanvasElement) {
-    const el = (this.panel = document.createElement("div")),
-      style = document.createElement("style");
-    el.id = "tide";
-    el.innerHTML = panel;
-    style.textContent = css;
-    document.head.append(style);
-    document.body.append(el);
+    const sheet = document.createElement("style"),
+      ui = (this.commandLayer = document.createElement("div"));
+    sheet.textContent = style;
+    document.head.append(sheet);
+    ui.id = "march";
+    ui.innerHTML = panel();
+    document.body.append(ui);
     const fit = () => {
       const r = canvas.getBoundingClientRect();
-      el.style.cssText =
+      ui.style.cssText =
         "left:" +
         r.left +
         "px;top:" +
@@ -81,378 +93,383 @@ export class Tidekeep extends Scene3D {
         "," +
         r.height / 720 +
         ")";
-      el.classList.toggle("compact", r.width < 920);
-      el.classList.toggle("portrait", innerHeight > innerWidth);
-      el.style.setProperty("--room", Math.round(((innerHeight - r.height) * 360) / r.height) + "px");
+      ui.classList.toggle("compact", r.width < 930);
+      ui.classList.toggle("vertical", innerHeight - r.height > r.width * 0.507);
     };
-    const observer = new ResizeObserver(fit);
-    observer.observe(canvas);
+    const obs = new ResizeObserver(fit);
+    obs.observe(canvas);
     window.addEventListener("resize", fit);
     fit();
     const hide = () => {
-      if (document.hidden && this.state.phase === "live") this.dialog("pause");
+      this.keys.clear();
+      if (document.hidden && this.started && !this.menu) this.dialog();
     };
     document.addEventListener("visibilitychange", hide);
+    const blur = () => this.keys.clear();
+    window.addEventListener("blur", blur);
     this.resources.defer(() => {
-      observer.disconnect();
+      ui.remove();
+      sheet.remove();
+      obs.disconnect();
       window.removeEventListener("resize", fit);
+      window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", hide);
-      style.remove();
-      el.remove();
     });
-    el.onpointerdown = () => this.app.audio.unlock();
-    el.addEventListener("focusin", (e) => {
-      const target = e.target as HTMLElement;
-      if (target.dataset.port) this.hover = Number(target.dataset.port);
-    });
-    el.addEventListener("focusout", () => (this.hover = -1));
-    el.oncontextmenu = (e) => e.preventDefault();
-    const water = this.el("water");
-    this.positions = islands.map(({ x, z }) => this.camera3D.project(new Vec3(x, 0, z), 1280, 720));
-    this.labels = islands.map(({ r }, i) => {
-      const { x, y } = this.positions[i],
-        b = document.createElement("button");
-      b.className = "isle";
-      b.dataset.port = String(i);
-      b.style.cssText = "left:" + x + "px;top:" + (y - 28) + "px;width:" + r * 91 + "px;height:" + (r * 64 + 74) + "px";
-      b.innerHTML = '<span class="seal">' + icon("ship") + "<b></b><sup></sup></span>";
-      b.onpointerenter = (e) => {
-        if (e.pointerType !== "touch") this.hover = i;
-      };
-      b.onpointerleave = () => {
-        this.hover = -1;
-      };
-      b.onclick = (e) => {
-        if (e.detail === 0) this.command(i, e.shiftKey);
-      };
-      water.append(b);
-      return b;
-    });
-    const at = (e: PointerEvent) =>
-      Number(document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-port]")?.dataset.port ?? -1);
-    let drag: { id: number; start: number } | undefined;
-    water.onpointerdown = (e) => {
-      if (!e.isPrimary || e.button === 1) return;
-      const i = at(e);
-      drag = { id: e.pointerId, start: i };
-      if (e.isTrusted) water.setPointerCapture(e.pointerId);
+    ui.onpointerdown = () => this.app.audio.unlock();
+    ui.oncontextmenu = (e) => e.preventDefault();
+    const field = this.el("field"),
+      box = this.el("marquee");
+    const cursor = (e: PointerEvent) => {
+      const r = field.getBoundingClientRect();
+      this.pointer = { x: ((e.clientX - r.left) * 1280) / r.width, y: ((e.clientY - r.top) * 720) / r.height };
+      const { x, y } = this.pointer;
+      this.hover = this.hit(x, y);
+      field.style.cursor = this.plan ? "crosshair" : this.hover ? "pointer" : "default";
+      return this.pointer;
     };
-    water.onpointermove = (e) => {
-      if (drag && drag.id === e.pointerId) {
-        const i = at(e);
-        if (i !== drag.start && this.state.ports[drag.start]?.owner === 1) this.selected = drag.start;
-        this.hover = i;
+    field.onpointerdown = (e) => {
+      if (!e.isPrimary || this.menu) return;
+      const pos = cursor(e);
+      if (e.isTrusted) field.setPointerCapture(e.pointerId);
+      this.drag = { ...pos, pan: e.button === 1 || e.altKey, cx: this.board.x, cz: this.board.z, id: e.pointerId };
+    };
+    field.onpointermove = (e) => {
+      const { x, y } = cursor(e),
+        d = this.drag;
+      if (!d || d.id !== e.pointerId) return;
+      if (d.pan) {
+        this.center(d.cx + (d.x - x) / this.board.scale, d.cz + (d.y - y) / (0.72 * this.board.scale));
+        return;
+      }
+      if (!this.plan && Math.hypot(x - d.x, y - d.y) > 8) {
+        box.hidden = false;
+        box.style.cssText =
+          "left:" +
+          Math.min(x, d.x) +
+          "px;top:" +
+          Math.min(y, d.y) +
+          "px;width:" +
+          Math.abs(d.x - x) +
+          "px;height:" +
+          Math.abs(d.y - y) +
+          "px";
       }
     };
-    water.onpointerup = (e) => {
-      if (drag?.id !== e.pointerId) return;
-      const i = at(e),
-        a = drag.start;
-      drag = undefined;
-      if (i !== a && this.state.ports[a]?.owner === 1) this.selected = a;
-      if (i >= 0) this.command(i, e.shiftKey || e.button === 2 || i !== a);
-      else {
-        this.selected = -1;
-        this.hover = -1;
-        this.sync();
-      }
-      if (e.pointerType === "touch") this.hover = -1;
+    field.onpointercancel = () => {
+      this.drag = undefined;
+      box.hidden = true;
     };
-    water.onpointercancel = () => {
-      drag = undefined;
-      this.hover = -1;
+    field.onpointerleave = () => {
+      this.hover = undefined;
     };
-    for (const b of el.querySelectorAll<HTMLButtonElement>("[data-share]"))
-      b.onclick = () => {
-        this.share = Number(b.dataset.share);
-        this.press("tick");
-        this.sync();
-      };
-    for (const b of el.querySelectorAll<HTMLButtonElement>("[data-mode]"))
-      b.onclick = () => {
-        this.difficulty = b.dataset.mode as Difficulty;
-        this.markDifficulty();
-      };
-    for (const id of ["expand", "reserve", "help", "speed", "pause", "sound", "resume", "restart"])
+    field.onpointerup = (e) => {
+      const d = this.drag;
+      if (!d || d.id !== e.pointerId) return;
+      const { x, y } = cursor(e);
+      this.drag = undefined;
+      box.hidden = true;
+      if (d.pan || this.menu) return;
+      const dest = this.board.ground(x, y),
+        p = this.hover;
+      const active = this.chosen.some((q) => q.unit && q.side === 1);
+      if (this.plan) {
+        const err = e.button === 2 ? "" : this.state.build(this.plan, dest);
+        if (err) this.say(err);
+        else {
+          this.plan = undefined;
+          this.say(e.button === 2 ? "" : "Settler assigned to construction");
+          if (e.button !== 2) this.started = true;
+        }
+      } else if (Math.hypot(d.x - x, d.y - y) > 8) {
+        const group = this.state.pieces.filter((o) => {
+          const a = this.board.screen(o, 0.72 + deck(o.x, o.z));
+          return o.unit && o.side === 1 && (a.x - x) * (a.x - d.x) <= 0 && (a.y - y) * (a.y - d.y) <= 0;
+        });
+        if (group.length) this.chosen = group;
+      } else if (e.button !== 2 && p?.side === 1 && !(p.progress < 1 && this.chosen.some((q) => q.kind === "worker"))) {
+        this.chosen = e.shiftKey && p.unit ? [...new Set([...this.chosen.filter((q) => q.unit), p])] : [p];
+        this.say("");
+      } else if (active && (!p || p.side !== 0 || this.chosen.some((q) => q.kind === "worker"))) {
+        this.state.order(this.chosen, p ?? dest);
+        this.started = true;
+        this.board.mark(p ?? dest, p?.side === 2);
+        this.say(
+          p?.side === 2
+            ? "Attack order issued"
+            : p?.side === 0
+              ? "Settlers gathering " + (p.kind === "mine" ? "gold" : "timber")
+              : "",
+          1.3,
+        );
+      } else if (p) {
+        this.chosen = [p];
+        this.say(p.side === 0 ? "Select a settler to gather here" : "");
+      } else this.say("Select your troops with Q or drag a box around them");
+      this.app.audio.play("select");
+      if (e.pointerType === "touch") this.hover = undefined;
+      this.refresh = 0;
+    };
+    field.onwheel = (e) => {
+      e.preventDefault();
+      this.zoom(e.deltaY < 0 ? 1.13 : 1 / 1.13);
+    };
+    const map = this.el("map");
+    const pan = (e: PointerEvent) => {
+      const r = map.getBoundingClientRect();
+      this.center(((e.clientX - r.left) / r.width - 0.5) * 46, ((e.clientY - r.top) / r.height - 0.5) * 28);
+    };
+    map.onpointerdown = (e) => {
+      if (e.isTrusted) map.setPointerCapture(e.pointerId);
+      pan(e);
+    };
+    map.onpointermove = (e) => {
+      if (e.buttons === 1) pan(e);
+    };
+    for (const b of ui.querySelectorAll<HTMLButtonElement>("[data-action]"))
+      b.onclick = () => this.action(b.dataset.action!);
+    for (const id of ["pause", "help", "resume", "restart", "minus", "plus", "mute"])
       this.el(id).onclick = () => this.action(id);
-    this.el("gems").innerHTML = "<i></i>".repeat(7);
     this.sync();
+    this.say("Command the blue army  ·  Click to move or drag to select", 6);
   }
-  private markDifficulty() {
-    for (const b of this.panel!.querySelectorAll<HTMLButtonElement>("[data-mode]"))
-      b.setAttribute("aria-pressed", String(this.difficulty === b.dataset.mode));
-  }
-  command(i: number, assist = false) {
-    const s = this.state,
-      p = s.ports[i],
-      src = this.selected;
-    if (this.modal || !p) return;
-    this.noteTime = 0;
-    if (p.owner === 1 && (!assist || i === src || src < 0)) {
-      this.selected = i;
-      this.press("tick");
-    } else if (src < 0 || s.ports[src].owner !== 1) this.message("Select one of your blue ports first.");
-    else if (!linked(src, i)) this.message("Choose a port connected by a dotted route.");
-    else if (!s.launch(1, src, i, this.share)) this.message("Wait for more crew. One stays in port.");
-    else this.message("Fleet underway to " + islands[i].name);
-    this.sync();
-  }
-  private dialog(kind: string) {
-    if (this.modal) return;
-    const s = this.state;
-    this.previous = s.phase === "ready" ? "ready" : "live";
-    if (s.phase !== "over") s.phase = "paused";
-    this.world3D.paused = true;
-    this.modal = kind;
-    if (!this.panel) return;
-    this.difficulty = s.difficulty;
-    this.markDifficulty();
-    const over = s.phase === "over",
-      help = kind === "help";
-    this.el("veil").hidden = false;
-    this.text("kicker", help ? "CAPTAIN’S GUIDE" : s.difficulty.toUpperCase() + " WATERS   ·   " + clock(s.time));
-    this.text("heading", help ? "How to play" : over ? (s.winner === 1 ? "Victory" : "Defeat") : "Paused");
+  private dialog(help = false) {
+    this.plan = undefined;
+    this.board.preview({ x: 0, z: 0 });
+    this.say("");
+    this.menu = true;
+    this.keys.clear();
+    this.drag = undefined;
+    this.el("marquee").hidden = true;
+    const winner = this.state.winner;
+    this.el("shade").hidden = false;
+    for (const el of this.commandLayer!.children) if (el.id !== "shade") (el as HTMLElement).inert = true;
+    this.text("heading", winner === 1 ? "Victory" : winner === 2 ? "Defeat" : help ? "Field guide" : "Battle paused");
     this.text(
-      "details",
-      help
-        ? "You command blue. Hold any four ports for 30 seconds. Losing your fourth resets the clock.\n\nSelect a blue port and tap a linked island. Send more crew than its number to claim it. Ties leave the port at zero. Drag between friendly ports to reinforce.\n\nPorts grow crew and earn pearls. Upgrade for faster growth or summon ten crew. Windmills grow faster, lighthouses cut travel time and the Crown earns double pearls."
-        : over
-          ? s.reason + "\nAzure " + s.count(1) + "   ·   Ember " + s.count(2) + "   ·   " + clock(s.time)
-          : "Hold four ports for 30 seconds.\nSelect a blue port, then a linked island. Drag between blue ports to reinforce.",
+      "guide",
+      winner
+        ? (winner === 1
+            ? "The Crimson Keep has fallen. Thornwood is yours."
+            : "Your keep has fallen. Hold the bridges and grow your army.") +
+            "\n" +
+            Math.round(this.state.time) +
+            " seconds   ·   " +
+            this.state.wave +
+            " raids"
+        : "Destroy the red keep in the east. Your first order starts the battle.\n\nClick a unit or drag to select. Click ground to move, or a red target to attack. Q selects the army. Pan with WASD, arrows or the minimap. Scroll to zoom.\n\nSettlers gather automatically. Send them to the mine or timber camp to change jobs. Train with 1–3. Pick a building with 4–6, then click open ground west of the river. Esc cancels placement.",
     );
-    this.el("levels").hidden = help;
-    this.el("restart").hidden = help || over;
-    this.text("resume", over ? "Play again" : help ? "Got it" : this.previous === "ready" ? "Back to map" : "Resume");
-    for (const child of this.panel.children) if (child.id !== "veil") (child as HTMLElement).inert = true;
-  }
-  private close(reset = false) {
-    if (reset) {
-      this.state = new Match(this.difficulty);
-      this.wasOver = false;
-      this.speed = 1;
-      this.selected = 0;
-      this.share = 50;
-      this.noteTime = 0;
-      this.panel?.querySelectorAll(".pop").forEach((e) => e.remove());
-      for (const b of this.badges.values()) b.remove();
-      this.badges.clear();
-    } else this.state.phase = this.previous;
-    this.modal = "";
-    this.hover = -1;
-    this.world3D.paused = false;
-    if (this.panel) {
-      this.el("veil").hidden = true;
-      for (const child of this.panel.children) (child as HTMLElement).inert = false;
-    }
-    this.board.update(0, this.state, this.selected, -1);
-    this.sync();
+    this.el("resume").hidden = !!winner;
+    this.text("resume", help ? "Got it" : "Resume");
   }
   private action(id: string) {
+    if (!this.commandLayer) return;
     const s = this.state;
-    if (this.modal) {
-      if (id === "restart" || (id === "resume" && s.phase === "over")) this.close(true);
-      else if (s.phase !== "over" && ["resume", "pause", "help"].includes(id)) this.close();
+    if (this.menu) {
+      if (id === "mute") {
+        this.text("mute", this.app.audio.toggleMuted() ? "Sound off" : "Sound on");
+        return;
+      }
+      if (id === "restart") {
+        this.state = new Realm();
+        this.board.resetEffects();
+        this.started = false;
+        this.chosen = this.army();
+        this.hover = this.plan = undefined;
+        this.board.zoom = 1;
+        this.center(-6.93, 0.969);
+        this.say("Give an order to begin");
+      } else if (s.winner || !["pause", "resume", "help"].includes(id)) return;
+      this.menu = false;
+      this.el("shade").hidden = true;
+      for (const el of this.commandLayer.children) (el as HTMLElement).inert = false;
+      this.refresh = 0;
       return;
     }
-    if (id === "pause" || id === "help") {
-      this.dialog(id);
+    if (id === "pause" && this.plan) {
+      this.plan = undefined;
+      this.say("");
       return;
     }
-    if (id === "speed") this.speed = this.speed === 1 ? 2 : 1;
-    if (id === "sound") {
-      const muted = this.app.audio.toggleMuted();
-      if (this.panel) this.el("sound").innerHTML = icon(muted ? "mute" : "volume");
+    if (id === "help" || id === "pause") {
+      this.dialog(id === "help");
+      return;
     }
-    if (id === "expand" || id === "reserve") {
-      const p = s.ports[this.selected],
-        price = id === "reserve" ? reservePrice : p ? cost(p) : 0;
-      if (!p || p.owner !== 1) this.message("Select a blue port.");
-      else if (s.phase === "ready") this.message("Set sail first. Pearls accrue once the match begins.");
-      else if (id === "expand" && p.level === 3) this.message("This port is fully upgraded.");
-      else if (s.pearls[1] < price) this.message("You need " + price + " pearls.");
-      else if (!s.buy(1, this.selected, id))
-        this.message(
-          p.cooldown > 0 ? "Reserves return in " + Math.ceil(p.cooldown) + " seconds." : "Port at capacity.",
-        );
+    if (id === "plus" || id === "minus") {
+      this.zoom(id === "plus" ? 1.22 : 1 / 1.22);
+      return;
     }
-    if (id.startsWith("share")) this.share = shares[Number(id.slice(5))];
-    this.sync();
+    if (this.plan === id) {
+      this.plan = undefined;
+      this.say("");
+      return;
+    }
+    this.plan = undefined;
+    if (id === "army") {
+      this.chosen = this.army();
+      this.say(this.chosen.length ? "Army selected  ·  Click a destination or enemy" : "Train Wardens at the garrison");
+    } else if (["tower", "farm", "barracks"].includes(id)) {
+      this.plan = id as Plan;
+      this.say("Place " + names[this.plan] + " on open ground  ·  Esc to cancel");
+    } else if (["worker", "guard", "sage"].includes(id)) {
+      const k = id as Recruit,
+        err = s.train(k, this.chosen[0]);
+      if (!err) this.started = true;
+      this.say(err || "Training " + names[k] + "  ·  " + cost[k][2] + "s");
+    }
+    this.app.audio.play("select");
+    this.refresh = 0;
   }
   override onAction(name: string, pressed: boolean) {
-    if (!pressed) return;
-    if (
-      name === "confirm" &&
-      typeof document !== "undefined" &&
-      document.activeElement?.matches("#tide button:focus-visible")
-    ) {
-      (document.activeElement as HTMLElement).click();
-      return;
+    if (!this.commandLayer) return;
+    if (["left", "right", "up", "down"].includes(name)) {
+      if (pressed && !this.menu) this.keys.add(name);
+      else this.keys.delete(name);
     }
-    if (name === "confirm") {
-      if (this.modal) this.action("resume");
-      else if (this.state.phase === "ready") this.state.phase = "live";
-    } else this.action(name);
+    if (pressed && !["left", "right", "up", "down"].includes(name)) this.action(name);
   }
   private sync() {
-    if (!this.panel) return;
+    if (!this.commandLayer) return;
     const s = this.state,
-      i = this.selected,
-      p = s.ports[i],
-      a = s.count(1),
-      b = s.count(2);
-    this.text("you", String(a));
-    this.text("foe", String(b));
-    const leader = a >= 4 ? 1 : b >= 4 ? 2 : 0;
-    this.text(
-      "goal",
-      leader
-        ? (leader === 1 ? "Azure" : "Ember") + " wins in " + Math.ceil(holdTime - s.hold[leader]) + "s"
-        : "Hold 4 ports for 30s",
-    );
-    const gems = this.el("gems").children;
-    for (let j = 0; j < 7; j++) gems[j].className = j < a ? "s1" : j >= 7 - b ? "s2" : "";
-    this.text("speed", this.speed + "×");
-    this.text("pearls", String(Math.floor(s.pearls[1])));
-    this.text("port", p ? islands[i].name : "Select port");
-    this.text("level", p ? "LV " + p.level + "   ·   +" + recruits(i, p).toFixed(1) + " CREW/S" : "AZURE FLEET");
-    const n = p ? sent(p, this.share) : 0;
-    this.text("amount", "SEND  " + n + " CREW");
-    for (const button of this.panel.querySelectorAll<HTMLButtonElement>("[data-share]"))
-      button.setAttribute("aria-pressed", String(Number(button.dataset.share) === this.share));
-    this.text("price", !p ? "Select port" : p.level >= 3 ? "Max level" : cost(p) + " pearls");
-    this.text("reserveCost", p && p.cooldown > 0 ? Math.ceil(p.cooldown) + "s" : reservePrice + " pearls");
-    this.el("reserve").classList.toggle(
-      "disabled",
-      !p || s.pearls[1] < reservePrice || p.cooldown > 0 || p.crew >= capacity(p) - 0.99,
-    );
-    this.el("expand").classList.toggle("disabled", !p || s.pearls[1] < cost(p) || p.level === 3);
-    this.labels.forEach((label, j) => {
-      const port = s.ports[j],
-        crew = String(Math.floor(port.crew));
-      label.className = "isle s" + port.owner;
-      label.setAttribute("aria-pressed", String(j === i));
-      label.setAttribute(
-        "aria-label",
-        islands[j].name + ", " + ["neutral", "blue", "red"][port.owner] + ", " + crew + " crew",
-      );
-      label.querySelector("b")!.textContent = crew;
-      label.querySelector("sup")!.textContent = "✦".repeat(port.level - 1);
-    });
-    const q = s.ports[this.hover];
-    let hint =
-      s.phase === "ready" ? "You are blue. Choose a linked island to set sail." : !p ? "Select a blue port" : "";
-    if (q && this.hover === i) hint = perk(i) + "  ·  " + Math.floor(p.crew) + " / " + capacity(p) + " crew";
-    if (q && this.hover !== i) {
-      const name = islands[this.hover].name + "  ·  ";
-      hint =
-        name +
-        (q.owner === 1
-          ? perk(this.hover) + " · Drag to reinforce"
-          : !p
-            ? "Select a blue port first"
-            : !linked(i, this.hover)
-              ? "No direct route"
-              : n + " vs " + Math.floor(q.crew) + " crew  ·  " + sailingTime(i, this.hover).toFixed(1) + "s crossing");
+      b = this.board;
+    this.text("gold", String(s.gold));
+    this.text("wood", String(s.wood));
+    this.text("food", s.used + " / " + s.cap);
+    const p = this.chosen[0] ?? s.blue,
+      group = this.chosen.length > 1;
+    const glyph = group
+      ? "guard"
+      : p.kind === "keep"
+        ? "crest"
+        : p.kind === "grove"
+          ? "wood"
+          : p.kind === "mine"
+            ? "gold"
+            : p.kind;
+    if (glyph !== this.oldIcon) {
+      this.el("portrait").innerHTML = icon(glyph);
+      this.oldIcon = glyph;
     }
-    this.text("hint", this.noteTime > 0 ? this.note : hint);
-    this.text("time", clock(s.time));
-    this.el("time").hidden = s.phase === "ready";
+    this.text("faction", !p.side ? "RESOURCE" : p.side === 2 ? "CRIMSON HOST" : "AZURE COVENANT");
+    this.text("name", group ? "Company of " + this.chosen.length : p === s.red ? "Crimson Keep" : names[p.kind]);
+    const hp = this.chosen.reduce((n, q) => n + Math.max(0, q.hp), 0),
+      max = this.chosen.reduce((n, q) => n + q.max, 0);
+    this.el("health").style.width = (max ? (100 * hp) / max : 0) + "%";
+    const queue = s.pieces.find((o) => o.queue.length);
+    this.text(
+      "stats",
+      queue
+        ? "Training " + names[queue.queue[0]] + " · " + Math.ceil(cost[queue.queue[0]][2] - queue.clock) + "s"
+        : p.progress < 1
+          ? "Building " + Math.floor(p.progress * 100) + "%"
+          : !p.side
+            ? "Assign a settler"
+            : group
+              ? Math.round(hp) + " / " + max + " HP   ·   " + this.chosen.length + " units"
+              : Math.ceil(p.hp) + " / " + p.max + " HP",
+    );
+    for (const el of this.commandLayer.querySelectorAll<HTMLElement>("[data-action]")) {
+      const k = el.dataset.action as Plan | Recruit | "army";
+      el.classList.toggle("chosen", k === this.plan);
+      el.style.opacity = k !== "army" && (cost[k][0] > s.gold || cost[k][1] > s.wood) ? ".62" : "1";
+    }
+    this.el("pins").innerHTML = s.pieces
+      .map(
+        (q) =>
+          '<circle cx="' +
+          q.x +
+          '" cy="' +
+          q.z +
+          '" r="' +
+          (q.unit ? 0.41 : q.kind === "keep" ? 1.41 : 0.78) +
+          '" fill="' +
+          ["#ffd756", "#55baff", "#ff4831"][q.side] +
+          '" stroke="#101c23" stroke-width=".175"/>',
+      )
+      .join("");
+    const view = this.el("view"),
+      a = b.ground(0, 66);
+    view.setAttribute("x", String(a.x));
+    view.setAttribute("y", String(a.z));
+    view.setAttribute("width", String(1280 / b.scale));
+    view.setAttribute("height", String(515 / (b.scale * 0.72)));
   }
-  override update(dt: number) {
+  private labels() {
     const s = this.state;
-    if (this.modal) return;
-    for (let i = 0; i < this.speed; i++) s.step(dt);
-    this.noteTime -= dt;
-    if (this.selected >= 0 && s.ports[this.selected].owner !== 1)
-      this.selected = s.ports.findIndex((p) => p.owner === 1);
-    for (const event of s.events) {
-      const i = event.at;
-      if (event.type === "sail") {
-        if (event.side === 1) this.press("sail");
+    for (const [p, bar] of this.bars)
+      if (!s.pieces.includes(p)) {
+        bar.remove();
+        this.bars.delete(p);
+      }
+    for (const p of s.pieces) {
+      const show = p.side && (this.chosen.includes(p) || p.hp < p.max || this.hover === p || p.queue.length);
+      let bar = this.bars.get(p);
+      if (!show) {
+        if (bar) bar.hidden = true;
         continue;
       }
-      if (event.type === "claim" || event.type === "expand") {
-        this.board.celebrate(i);
-        this.press(event.side === 1 ? "gain" : "rival");
-      } else if (event.side === 1) this.press("tick");
-      if (this.panel) {
-        const pop = document.createElement("span");
-        pop.className = "pop";
-        pop.textContent =
-          event.type === "claim"
-            ? event.side === 1
-              ? "Port claimed"
-              : "Ember claims"
-            : event.type === "contest"
-              ? "−" + event.amount + " crew"
-              : event.type === "expand"
-                ? "Level " + event.amount
-                : "+" + event.amount + " crew";
-        const pos = this.positions[i];
-        pop.style.left = pos.x + "px";
-        pop.style.top = pos.y - 55 + "px";
-        pop.onanimationend = () => pop.remove();
-        this.el("water").append(pop);
+      if (!bar) {
+        bar = document.createElement("span");
+        bar.innerHTML = "<b></b>";
+        this.el("bars").append(bar);
+        this.bars.set(p, bar);
       }
+      const h = p.unit ? 1.89 + deck(p.x, p.z) : p.kind === "keep" ? 4.66 : p.kind === "tower" ? 3.71 : 3.16;
+      const { x, y } = this.board.screen(p, h);
+      bar.hidden = false;
+      bar.style.left = x + "px";
+      bar.style.top = y + "px";
+      bar.style.width = (p.unit ? 37 : 80) * this.board.zoom + "px";
+      const meter = bar.firstChild as HTMLElement;
+      meter.style.width = 100 * (p.progress < 1 ? p.progress : p.hp / p.max) + "%";
+      meter.style.background = p.side === 2 ? "#ff5432" : p.progress < 1 ? "#ffcb42" : "#8aff48";
     }
-    s.events.length = 0;
-    this.board.update(dt * this.speed, s, this.selected, this.hover);
-    if (this.panel) {
-      for (const [id, b] of this.badges)
-        if (!s.fleets.some((f) => f.id === id)) {
-          b.remove();
-          this.badges.delete(id);
-        }
-      for (const f of s.fleets) {
-        let b = this.badges.get(f.id);
-        if (!b) {
-          b = document.createElement("div");
-          b.className = "convoy";
-          b.textContent = String(f.size);
-          b.style.background = f.side === 1 ? "#104b9e" : "#ac3528";
-          this.el("water").append(b);
-          this.badges.set(f.id, b);
-        }
-        const u = f.travel / f.duration,
-          l = line(f.from, f.to, u, 0.34 * Math.sin(Math.PI * u));
-        b.style.left = 640 + 40 * l.x + "px";
-        b.style.top = 360 + 29.897 * l.z - 44 + "px";
+  }
+  override update(dt: number) {
+    if (this.menu) return;
+    const s = this.state,
+      b = this.board;
+    const axis = (a: string, c: string) => Number(this.keys.has(a)) - Number(this.keys.has(c));
+    if (this.keys.size) this.center(b.x + axis("right", "left") * dt * 12, b.z + axis("down", "up") * dt * 12);
+    if (this.started) {
+      const wave = s.wave;
+      s.step(dt);
+      if (this.commandLayer && s.wave !== wave) this.say("Crimson raid approaching  ·  Defend the keep", 3);
+    }
+    this.chosen = this.chosen.filter((p) => p.hp > 0);
+    if (!this.chosen.length && s.blue.hp > 0) this.chosen = [s.blue];
+    if (this.hover && this.hover.hp <= 0) this.hover = undefined;
+    const at = b.ground(this.pointer.x, this.pointer.y);
+    b.preview(at, this.plan, !!this.plan && s.clearSite(this.plan, at));
+    if (s.effects.some((e) => e.from || e.color === 0x73ddff || e.color === 0xff8a30)) this.app.audio.play("impact");
+    b.update(dt, s, this.chosen, this.hover);
+    if (this.commandLayer) {
+      if ((this.messageTime -= dt) <= 0 && !this.plan) this.el("toast").hidden = true;
+      if ((this.refresh -= dt) <= 0) {
+        this.sync();
+        this.refresh = 0.114;
       }
-    }
-    if ((this.uiTime -= dt) <= 0) {
-      this.uiTime = 0.083;
-      this.sync();
-    }
-    if (s.phase === "over" && !this.wasOver) {
-      this.wasOver = true;
-      this.press(s.winner === 1 ? "win" : "rival");
-      this.sync();
-      this.dialog("over");
+      this.labels();
+      if (s.winner) {
+        this.app.audio.play(s.winner === 1 ? "victory" : "defeat");
+        this.dialog();
+      }
     }
   }
 }
 export default function main(app: App) {
-  app.input.map({
-    pause: ["Escape", "Space"],
-    confirm: ["Enter"],
-    speed: ["KeyF"],
+  if (typeof location !== "undefined" && new URLSearchParams(location.search).has("isles")) return pearls(app);
+  const bindings: Record<string, string[]> = {
+    left: ["KeyA", "ArrowLeft"],
+    right: ["KeyD", "ArrowRight"],
+    up: ["KeyW", "ArrowUp"],
+    down: ["KeyS", "ArrowDown"],
     help: ["KeyH"],
-    sound: ["KeyM"],
-    expand: ["KeyU"],
-    reserve: ["KeyR"],
-    share0: ["Digit1"],
-    share1: ["Digit2"],
-    share2: ["Digit3"],
-    share3: ["Digit4"],
-  });
-  const notes = {
-    tick: [620, 860, 0.08],
-    sail: [270, 580, 0.31],
-    gain: [480, 970, 0.39],
-    rival: [310, 165, 0.36],
-    win: [530, 1400, 0.86],
+    pause: ["Escape", "Space"],
   };
-  for (const [id, [freq, freqEnd, duration]] of Object.entries(notes))
-    app.audio.defineSfx(id, { wave: "sine", freq, freqEnd, duration, volume: 0.18 });
-  app.scenes.change(new Tidekeep());
+  actions.forEach((action, i) => (bindings[action] = [i === 0 ? "KeyQ" : "Digit" + keys[i]]));
+  app.input.map(bindings);
+  app.audio.defineSfx("select", { wave: "sine", freq: 520, freqEnd: 730, duration: 0.105, volume: 0.14 });
+  app.audio.defineSfx("impact", { wave: "triangle", freq: 128, freqEnd: 48, duration: 0.114, volume: 0.13 });
+  app.audio.defineSfx("victory", { wave: "sine", freq: 391, freqEnd: 990, duration: 0.81, volume: 0.25 });
+  app.audio.defineSfx("defeat", { wave: "sine", freq: 242, freqEnd: 86, duration: 0.94, volume: 0.2 });
+  app.scenes.change(new Thornwood());
 }

@@ -54,8 +54,9 @@ const probe = `<script>
       if (ticks === 0) key("Enter","keydown");
       if (ticks === 1) key("Enter","keyup");
       if (app.config.name === "Tidekeep") {
-        if (ticks === 4) document.querySelector('[data-port="1"]')?.click();
-        if (ticks === 18 && !app.scene.state.fleets.length) errors.push("First fleet did not launch");
+        if (ticks === 4) document.querySelector('[data-action="guard"]')?.click();
+        if (ticks === 18 && !(app.scene.state.time > 0 && app.scene.state.used === 9))
+          errors.push("Warden training did not start");
       }
       if (app.config.name === "Wisp Hollow") {
         if ([50, 60, 70, 80].includes(ticks)) key("KeyK","keydown");

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added [Tidekeep](examples/tidekeep/README.md), a single-player island strategy game with a fixed orthographic 3D view, three rival difficulties and touch controls.
+- Added [Tidekeep](examples/tidekeep/README.md), a single-player fantasy RTS with settlement building, group orders and a scrollable 3D battlefield. The optional Pearl Isles game includes detailed ships and an interactive fleet viewer.
 
 ## 0.29.0 — Lighting, geometry and asset tools (2026-12-12)
 

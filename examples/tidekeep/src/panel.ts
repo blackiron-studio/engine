@@ -25,7 +25,7 @@ export const panel = `
 <div class="top">
  <div class="brand">${icon("compass")}<div>Tidekeep<small>THE PEARL ISLES</small></div></div>
  <div class="score rim"><div class="blue">${icon("flag")}<b id="you">1</b></div><div class="goal"><strong id="goal">Hold 4 ports for 30s</strong><div id="gems"></div></div><div class="red"><b id="foe">1</b>${icon("flag")}</div></div>
- <nav><span id="time" hidden></span><button id="speed" title="Game speed (F)">1×</button><button id="sound" title="Sound (M)" aria-label="Toggle sound">${icon("volume")}</button><button id="help" title="How to play (H)" aria-label="How to play">${icon("help")}</button><button id="pause" title="Pause (Space)" aria-label="Pause">${icon("pause")}</button></nav>
+ <nav><span id="time" hidden></span><button id="fleet" title="Inspect ships (V)" aria-label="Inspect ships">${icon("ship")}</button><button id="speed" title="Game speed (F)">1×</button><button id="sound" title="Sound (M)" aria-label="Toggle sound">${icon("volume")}</button><button id="help" title="How to play (H)" aria-label="How to play">${icon("help")}</button><button id="pause" title="Pause (Space)" aria-label="Pause">${icon("pause")}</button></nav>
 </div>
 <div id="hint" role="status"></div>
 <div id="command" class="rim">
@@ -36,6 +36,12 @@ export const panel = `
  <button id="reserve" title="Bring in ten crew (R)">${icon("ship")}<span>+10 crew<small id="reserveCost">12 pearls</small></span></button>
  <button id="expand" title="Increase crew growth and capacity (U)">${icon("fort")}<span>Upgrade<small id="price"></small></span></button>
  </div>
+</div>
+<div id="shipyard" hidden role="dialog" aria-modal="true" aria-label="Fleet inspection">
+<div class="vessel"><small>FLEET  ·  PEARL ISLES</small><h2 id="shipname">Azure Swift</h2></div>
+<button id="back">Back to map</button>
+<div class="rig rim row"><button id="portside" aria-label="Rotate left">↶</button><button id="switch">View Ember</button><button id="starboard" aria-label="Rotate right">↷</button></div>
+<small class="spin">DRAG TO ROTATE</small>
 </div>
 <div id="veil" hidden><div class="popup rim" role="dialog" aria-modal="true" aria-labelledby="heading">
  <div class="emblem">${icon("compass")}</div><small id="kicker"></small><h1 id="heading"></h1><p id="details"></p>
@@ -93,6 +99,23 @@ export const css = `
 #tide .actions small{color:#ffda85;letter-spacing:.3px;font-size:12px}
 #tide .actions button.disabled{background:#193343;color:#adbec7;border-color:#3a5968}
 #tide .actions button.disabled small{color:#b0c1c9}
+#tide.inspecting>:not(#shipyard){display:none}
+#tide #shipyard{position:absolute;inset:0;pointer-events:auto;cursor:grab;background:linear-gradient(180deg,#00162bbd,transparent 23%,transparent 80%,#00162bc4)}
+#tide #shipyard:active{cursor:grabbing}
+#tide .vessel{position:absolute;left:40px;top:32px;text-shadow:0 2px 6px #032448}
+#tide .vessel small{font-size:14px;color:#ffdd91;letter-spacing:3px}
+#tide .vessel h2{font-size:44px;font-weight:bold}
+#tide #back{position:absolute;right:36px;top:32px;border-color:var(--gold);background:var(--panel);padding:11px 22px;border-radius:28px}
+#tide .rig{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);padding:8px;gap:8px;border-radius:17px}
+#tide .rig button{min-width:50px;height:44px;font-size:26px}
+#tide #switch{font-size:16px;min-width:140px;color:#ffda8b}
+#tide .spin{position:absolute;bottom:46px;left:40px;font-size:14px;letter-spacing:2px;color:white}
+#tide.compact #back{font-size:23px}
+#tide.compact .rig{transform:translateX(-50%) scale(1.3);transform-origin:center bottom}
+#tide.portrait .rig{bottom:-144px;transform:translateX(-50%) scale(2.6)}
+#tide.portrait #back{top:-142px;font-size:41px;padding:24px 44px}
+#tide.portrait .vessel{top:-142px;transform:scale(1.55);transform-origin:top left}
+#tide.portrait .spin{bottom:22px;left:50%;transform:translateX(-50%);font-size:32px}
 #tide #veil{position:absolute;inset:0;display:grid;place-items:center;pointer-events:auto;background:#02152bac;backdrop-filter:blur(4px)}
 #tide .popup{width:420px;max-width:93%;text-align:center;padding:27px 30px 32px;border-radius:20px}
 #tide .emblem{font-size:44px;color:var(--gold);margin-bottom:10px}

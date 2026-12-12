@@ -3,7 +3,6 @@ import {
   Material3D,
   Texture3D,
   Mesh3D,
-  Node3D,
   Vec3,
   mat4Identity,
   mat4Compose,
@@ -24,7 +23,8 @@ export const sand = 0xf9d594,
   ivory = 0xfffadc;
 const box = G.box(),
   ball = G.sphere(1, 7, 5),
-  rock = G.sphere(1, 5, 3);
+  rock = G.sphere(1, 5, 3),
+  boulder = G.sphere(1, 8, 5);
 const molds = new Map<string, G>();
 function pillar(n: number, taper: number) {
   const key = n + "-" + taper;
@@ -94,7 +94,26 @@ export class Batch {
     this.add(ball, color, x, y, z, w, h, d, a);
   }
   crag(color: number, x: number, y: number, z: number, w: number, h = w, d = w, a = 0) {
-    this.add(rock, color, x, y, z, w, h, d, a, 0.2, a * 0.2);
+    this.add(Math.max(w, h, d) > 0.151 ? boulder : rock, color, x, y, z, w, h, d, a, 0.2, a * 0.2);
+  }
+  // A cylinder between arbitrary endpoints. Rotate the local Y axis into the span.
+  beam(color: number, from: Vec3, to: Vec3, radius: number, sides = 6) {
+    const { x, y, z } = to.clone().sub(from),
+      length = Math.hypot(x, y, z);
+    if (length < 1e-6) return;
+    this.add(
+      pillar(sides, 1),
+      color,
+      from.x + x / 2,
+      from.y + y / 2,
+      from.z + z / 2,
+      radius,
+      length,
+      radius,
+      0,
+      Math.atan2(z, y),
+      -Math.atan2(x, Math.hypot(y, z)),
+    );
   }
   build() {
     if (this.colors.size > 256) throw Error("Palette capacity exceeded");
@@ -124,29 +143,6 @@ export function flagCloth() {
   }
   return new G(p, n, idx, uv);
 }
-export function hull(side: number) {
-  const b = new Batch();
-  b.round(timber, 0, 0.115, 0, 0.235, 0.21, 1.35, 8);
-  b.block(timber, 0, 0.16, 0.13, 0.43, 0.19, 0.53);
-  b.block(oak, 0, 0.23, 0, 0.46, 0.075, 0.68);
-  for (const d of [-1, 1]) b.block(brass, d * 0.22, 0.26, 0, 0.04, 0.055, 0.69);
-  b.block(timber, 0, 0.69, 0, 0.048, 1.02, 0.048);
-  b.block(wall, 0, 0.96, 0, 0.76, 0.045, 0.04);
-  for (let i = 0; i < 6; i++) {
-    const y = i / 6,
-      yy = (i + 1) / 6;
-    const v = (f: number, x: number) =>
-      new Vec3(x * (0.35 + 0.06 * f), 0.36 + f * 0.59, 0.06 + 0.145 * Math.sin(f * 3.14));
-    b.face(i === 0 || i === 5 ? paint[side] : ivory, v(y, -1), v(y, 1), v(yy, 1), v(yy, -1));
-  }
-  b.block(paint[side], 0, 0.664, 0.215, 0.194, 0.194, 0.02, 0, 0, 0.78);
-  b.block(brass, 0, 0.664, 0.235, 0.076, 0.076, 0.02, 0, 0, 0.78);
-  b.block(paint[side], 0.146, 1.123, 0, 0.3, 0.117, 0.043);
-  const mesh = b.build();
-  mesh.scale.z = 1.45;
-  return mesh;
-}
-
 export function pier(b: Batch, x: number, z: number, angle: number, length: number, width: number) {
   const u = Math.sin(angle),
     v = Math.cos(angle);
@@ -160,6 +156,19 @@ export function pier(b: Batch, x: number, z: number, angle: number, length: numb
       const [a, c] = point(i, side * width * 0.45);
       b.round(timber, a, 0.182, c, 0.056, 0.415, 1, 7);
       b.round(sand, a, 0.341, c, 0.059, 0.054, 1, 7);
+      b.round(0xcd864e, a, 0.401, c, 0.049, 0.026, 1, 9);
+      if (i === length) {
+        b.round(slate, a, 0.441, c, 0.042, 0.054, 1, 8);
+        b.round(0xffd25c, a, 0.519, c, 0.054, 0.112, 0.86, 8);
+        b.round(slate, a, 0.602, c, 0.089, 0.079, 0.26, 8);
+      }
+      if (i < length) {
+        const pt = (t: number) => {
+          const [px, pz] = point(i + (t * length) / 2, side * width * 0.45);
+          return new Vec3(px, 0.325 - 0.066 * Math.sin(t * Math.PI), pz);
+        };
+        for (let k = 0; k < 4; k++) b.beam(oak, pt(k / 4), pt((k + 1) / 4), 0.011, 5);
+      }
     }
 }
 export function spire(b: Batch, x: number, z: number, h: number, r: number, side: number) {
@@ -179,6 +188,25 @@ export function spire(b: Batch, x: number, z: number, h: number, r: number, side
   b.round(dark[side], x, y + h + r * 1.09, z, r * 0.57, 0.074, 1, 12);
   b.round(paint[side], x, y + h + r * 1.57, z, r * 0.55, r, 0.03, 12);
   b.dot(brass, x, y + h + r * 2.08, z, 0.074);
+  // Individual roof courses, gilded seams and carved eave brackets.
+  for (let j = 0; j < 3; j++) {
+    const t = 0.16 + j * 0.303;
+    b.round(paint[side], x, y + h + r * t, z, r * (1.215 - 0.72 * t), r * 0.237, 0.82, 18);
+  }
+  for (let j = 0; j < 12; j++) {
+    const a = (j * tau) / 12,
+      u = Math.sin(a),
+      v = Math.cos(a);
+    b.block(j % 2 ? sand : ivory, x + r * 0.952 * u, y + h - 0.152, z + r * 0.952 * v, r * 0.219, 0.126, r * 0.235, a);
+    if (j % 2 === 0)
+      b.beam(
+        light[side],
+        new Vec3(x + r * 1.218 * u, y + h + 0.036, z + r * 1.218 * v),
+        new Vec3(x + r * 0.51 * u, y + h + r * 1.086, z + r * 0.51 * v),
+        0.014,
+        5,
+      );
+  }
 }
 export function house(b: Batch, x: number, z: number, s: number, a: number, side: number) {
   const c = Math.cos(a),
@@ -197,13 +225,50 @@ export function house(b: Batch, x: number, z: number, s: number, a: number, side
   slab(0xf1aa52, 0, 0.9, 0, 0.78, 0.045, 0.09);
   slab(wall, 0.246, 0.83, -0.166, 0.122, 0.43, 0.13);
   slab(timber, 0.246, 1.053, -0.166, 0.15, 0.09, 0.16);
+  for (const sign of [-1, 1]) {
+    slab(timber, sign * 0.368, 0.325, 0.302, 0.038, 0.428, 0.035);
+    slab(timber, -0.18 + sign * 0.106, 0.321, 0.322, 0.032, 0.184, 0.033);
+    for (let j = -3; j <= 3; j++)
+      for (let row = 0; row < 4; row++) {
+        if (j === 2 && sign < 0 && row >= 1) continue;
+        slab(
+          (j + row) % 3 ? paint[side] : dark[side],
+          j * (0.129 - 0.006 * row),
+          0.634 + 0.063 * row,
+          sign * (0.375 - 0.08 * row),
+          0.106 - 0.004 * row,
+          0.025,
+          0.077,
+        );
+      }
+  }
+  slab(oak, 0.09, 0.127, 0.372, 0.23, 0.05, 0.172);
+  slab(brass, 0.136, 0.274, 0.332, 0.033, 0.033, 0.026);
 }
 export function tree(b: Batch, x: number, z: number, h: number, kind: number, base = 0.52) {
   b.round(timber, x, base + 0.24 * h, z, 0.06 * h, 0.46 * h, 0.72, 5);
   if (kind < 2) {
     const palette = kind ? [0x155848, 0x188363, 0x59ad55] : [0x104641, 0x176858, 0x3c9859];
-    for (let j = 0; j < 3; j++)
-      b.round(palette[j], x, base + (0.4 + j * 0.21) * h, z, (0.303 - j * 0.051) * h, h * 0.53, 0.04, 7, j * 0.4);
+    for (let j = 0; j < 3; j++) {
+      // Scalloped whorls with staggered tips catch the sun at different angles.
+      const r = (0.32 - 0.054 * j) * h,
+        y = base + (0.144 + j * 0.21) * h;
+      const tip = new Vec3(x, y + 0.523 * h, z);
+      const needle = (k: number, t: number) => {
+        const a = (k * tau) / 16 + j * 0.41;
+        const radius = r * (k % 2 ? 0.756 : 1) * (1 - 0.59 * t);
+        return new Vec3(x + Math.sin(a) * radius, y + h * ((k % 2 ? 0.057 : 0) + t * 0.235), z + Math.cos(a) * radius);
+      };
+      for (let k = 0; k < 16; k++) {
+        const a = needle(k, 0),
+          c = needle(k + 1, 0),
+          d = needle(k + 1, 1),
+          e = needle(k, 1);
+        b.face(palette[j], a, c, d, e);
+        b.face(palette[j], e, d, tip);
+        b.face(palette[0], c, a, new Vec3(x, y + 0.04 * h, z));
+      }
+    }
   } else {
     const palette = kind === 2 ? [0xa93355, 0xee6078, 0xffad94] : [0x437731, 0x78a42f, 0xb5ca42];
     b.crag(palette[0], x, base + 0.55 * h, z, 0.48 * h, 0.38 * h, 0.42 * h, 2);
@@ -218,6 +283,20 @@ export function tree(b: Batch, x: number, z: number, h: number, kind: number, ba
         h * 0.33,
         i,
       );
-    b.crag(palette[2], x, base + 0.89 * h, z, h * 0.42, h * 0.32, h * 0.39);
+    b.crag(palette[2], x, base + 0.89 * h, z, h * 0.37, h * 0.3, h * 0.34);
+    for (let j = 0; j < 7; j++) {
+      const a = j * 2.4,
+        r = h * (0.24 + 0.158 * (j % 2));
+      b.crag(
+        j % 3 === 0 ? (kind === 2 ? 0xffdbab : 0xd9e85d) : palette[2],
+        x + Math.sin(a) * r,
+        base + h * (0.979 - 0.119 * (j % 2)),
+        z + Math.cos(a) * r,
+        h * 0.136,
+        h * 0.124,
+        h * 0.159,
+        a,
+      );
+    }
   }
 }

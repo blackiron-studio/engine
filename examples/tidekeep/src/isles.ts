@@ -16,7 +16,6 @@ import {
   dice,
   flagCloth,
   house,
-  hull,
   ivory,
   light,
   oak,
@@ -30,6 +29,7 @@ import {
   tree,
   wall,
 } from "./craft.ts";
+import { hull } from "./ship.ts";
 import { islands, lanes, distance, type Match, type Convoy } from "./match.ts";
 const outcrops = [
   [-14.5, -8, 2.4],
@@ -132,6 +132,17 @@ function town(index: number, side: number) {
     b.block(wall, 0, 1.06, 0, 2.34, 0.59, 1.38);
     for (let j = -4; j <= 4; j++) b.block(ivory, j * 0.23, 1.405, 0.636, 0.157, 0.21, 0.176);
     b.block(timber, 0, 0.98, 0.726, 0.52, 0.79, 0.09);
+    for (let j = -4; j <= 4; j++) {
+      b.block(sand, j * 0.23, 1.52, 0.636, 0.184, 0.044, 0.21);
+      const a = j * 0.34;
+      b.block(ivory, 0.307 * Math.sin(a), 1.094 + 0.3 * Math.cos(a), 0.765, 0.093, 0.119, 0.1, 0, 0, -a);
+    }
+    for (const sign of [-1, 1]) {
+      for (let j = 0; j < 4; j++)
+        b.block(j % 2 ? wall : ivory, sign * 0.314, 0.671 + 0.14 * j, 0.745, 0.112, 0.129, 0.135);
+      b.block(brass, sign * 0.117, 0.987, 0.819, 0.047, 0.093, 0.032);
+      for (const y of [0.774, 1.185]) b.block(slate, sign * 0.153, y, 0.81, 0.186, 0.035, 0.02);
+    }
     for (let j = -2; j <= 2; j++) b.block(oak, j * 0.085, 0.981, 0.78, 0.062, 0.64, 0.04);
     for (const x of [-0.98, 0.98]) for (const z of [-0.61, 0.62]) spire(b, x, z, z > 0 ? 1.06 : 1.26, 0.354, side);
     spire(b, 0, -0.32, 1.83, 0.56, side);
@@ -152,7 +163,25 @@ function town(index: number, side: number) {
     for (let j = 0; j < 3; j++) b.block(wall, 0, 0.6 + j * 0.11, 1.25 - j * 0.13, 0.68, 0.124, 0.24);
     b.round(paint[side], 0, 1.98, 0, 1.08, 0.22, 1, 16);
     b.round(brass, 0, 2.13, 0, 1.14, 0.11, 1, 16);
-    b.dot(0xffbb39, 0, 2.13, 0, 1.015, 0.82, 1.015);
+    // Hammered copper dome with raised radial ribs and a two-tone eave.
+    const cap = (u: number, h: number) => {
+      const r = 1.026 * Math.cos(h);
+      return new Vec3(r * Math.sin(u), 2.13 + 0.82 * Math.sin(h), r * Math.cos(u));
+    };
+    for (let i = 0; i < 40; i++) {
+      const a = (i * tau) / 40,
+        c = ((i + 1) * tau) / 40;
+      for (let j = 0; j < 9; j++) {
+        const h = j * 0.155,
+          k = (j + 1) * 0.155;
+        b.face([0xfeb72d, 0xffc247, 0xffbd3a, 0xffac20][i % 4], cap(a, h), cap(c, h), cap(c, k), cap(a, k));
+        if (i % 4 === 0) b.beam(0xffdf83, cap(a, h), cap(a, k), 0.022, 6);
+      }
+      const x = Math.sin(a),
+        z = Math.cos(a);
+      b.block(i % 2 ? ivory : brass, 1.08 * x, 2.025, 1.08 * z, 0.085, 0.097, 0.077, a);
+      if (i % 4 === 0) b.dot(paint[side], 1.09 * x, 2.134, 1.09 * z, 0.065);
+    }
     b.round(slate, 0, 2.89, 0, 0.27, 0.15);
     b.round(brass, 0, 3.045, 0, 0.14, 0.26, 0.45);
   } else if (index === 1 || index === 5) {
@@ -173,7 +202,23 @@ function town(index: number, side: number) {
         0.92,
         12,
       );
-    b.round(slate, 0.18, 2.23, -0.11, 0.45, 0.15);
+    b.round(slate, 0.18, 2.23, -0.11, 0.49, 0.15, 1, 24);
+    b.round(brass, 0.18, 2.297, -0.11, 0.5, 0.04, 1, 24);
+    for (let j = 0; j < 16; j++) {
+      const a = (j * tau) / 16;
+      const at = (angle: number, y: number) =>
+        new Vec3(0.18 + 0.472 * Math.sin(angle), y, -0.11 + 0.472 * Math.cos(angle));
+      b.beam(slate, at(a, 2.31), at(a, 2.543), 0.016);
+      b.beam(brass, at(a, 2.543), at(a + tau / 16, 2.543), 0.018);
+      if (j % 4 === 0) b.dot(ivory, at(a, 0).x, 2.57, at(a, 0).z, 0.04);
+    }
+    for (let j = 0; j < 4; j++) {
+      const a = -0.7 + j * 0.51,
+        y = 0.83 + j * 0.354,
+        r = 0.44 - j * 0.043;
+      b.block(slate, 0.18 + r * Math.sin(a), y, -0.11 + r * Math.cos(a), 0.128, 0.175, 0.064, a);
+      b.block(0xffdf73, 0.18 + (r + 0.035) * Math.sin(a), y, -0.11 + (r + 0.035) * Math.cos(a), 0.068, 0.12, 0.021, a);
+    }
     b.round(0xffc448, 0.18, 2.5, -0.11, 0.29, 0.45);
     for (let j = 0; j < 6; j++)
       b.round(
@@ -186,7 +231,9 @@ function town(index: number, side: number) {
         1,
         5,
       );
-    b.round(side ? paint[side] : 0xc44526, 0.18, 2.89, -0.11, 0.46, 0.39, 0);
+    for (let k = 0; k < 4; k++)
+      b.round(side ? paint[side] : 0xc44526, 0.18, 2.737 + k * 0.096, -0.11, 0.502 - 0.108 * k, 0.124, 0.58, 20);
+    b.round(brass, 0.18, 3.124, -0.11, 0.096, 0.088, 0.63, 12);
     house(b, -0.71, 0.245, 0.88, 0.36, side);
     house(b, 0.82, 0.59, 0.63, -0.44, side);
   }
@@ -241,6 +288,8 @@ export class Board {
   private time = 0;
   private boats = new Map<number, Node3D>();
   private boat = [hull(1), hull(2)];
+  private exhibit: Mesh3D;
+  private berthAngle = 0.88;
   private routes: { a: number; b: number; m: Mesh3D }[] = [];
   private floats: Mesh3D[] = [];
   private glints: Mesh3D[] = [];
@@ -317,6 +366,9 @@ export class Board {
       ),
     );
     this.sea.castShadow = false;
+    const model = this.boat[0];
+    this.exhibit = w.add(new Mesh3D(model.geometry, model.material));
+    this.exhibit.visible = false;
     for (let i = 0; i < islands.length; i++) {
       const { x, z, r } = islands[i],
         root = w.add(new Node3D()).setPosition(x, 0, z),
@@ -356,8 +408,8 @@ export class Board {
       this.ports.push({ root, models, ring, flag, mill, levels });
       const boat = root.add(new Mesh3D(this.boat[i === 6 ? 1 : 0].geometry, this.boat[i === 6 ? 1 : 0].material));
       const sign = i === 0 ? -1 : 1;
-      boat.setScale(1.16, 1.16, 1.87).setPosition(sign * 2.52, 0.05, r * 0.72 + 0.58);
-      boat.rotation.y = -sign * 0.53;
+      boat.setScale(1.2).setPosition(sign * 2.51, 0.035, r * 0.72 + 0.69);
+      boat.rotation.y = -sign * 0.91;
       this.floats.push(boat);
       if (i !== 0 && i !== 6) boat.visible = false;
     }
@@ -430,6 +482,38 @@ export class Board {
     this.sparks = w.add(new SpriteEmitter3D(cam, 180, 0xffc15c, 61));
     this.sparks.acceleration.y = -4.5;
   }
+  // Show the actual fleet mesh in a clear stretch of water. The simulation
+  // stays paused while the tide and the displayed ship continue moving.
+  inspect(side: 0 | 1 | 2) {
+    const cam = this.scene.camera3D,
+      env = this.scene.environment;
+    this.exhibit.visible = side !== 0;
+    for (const route of this.routes) route.m.visible = side === 0;
+    for (const fleet of this.boats.values()) fleet.visible = side === 0;
+    for (const bird of this.birds) bird.visible = side === 0;
+    if (side === 0) {
+      cam.orthoHeight = 18;
+      cam.setPosition(0, 27, 24).lookAt(0, 0, 0);
+      env.shadowTarget.set(0, 0, 0);
+      env.shadowExtent = 19;
+      return;
+    }
+    const model = this.boat[side - 1];
+    this.exhibit.geometry = model.geometry;
+    this.exhibit.material = model.material;
+    cam.orthoHeight = 2.53;
+    cam.setPosition(0, 5.25, 19.5).lookAt(0, 0.757, 9.5);
+    env.shadowTarget.set(0, 0.7, 9.5);
+    env.shadowExtent = 3.1;
+    this.turnShip(0, 0);
+  }
+  turnShip(dt: number, angle: number) {
+    this.berthAngle += angle;
+    const t = (this.time += dt);
+    this.exhibit.setPosition(0, 0.012 + 0.018 * Math.sin(t * 2), 9.5);
+    this.exhibit.rotation.set(0.023 * Math.cos(t * 2), this.berthAngle, 0.045 * Math.sin(t * 1.6));
+    this.scene.environment.windTime = t;
+  }
   celebrate(i: number) {
     const p = islands[i];
     this.sparks.emit(new Vec3(p.x, 1.24, p.z), new Vec3(0, 2, 0), 44, 2.25, 1.1, 0.19);
@@ -439,14 +523,14 @@ export class Board {
       model = this.boat[f.side - 1];
     const count = f.size >= 16 ? 3 : f.size >= 8 ? 2 : 1;
     for (let i = 0; i < count; i++) {
-      const x = i === 0 ? 0 : i === 1 ? -0.53 : 0.53,
-        z = i === 0 ? 0.34 : -0.49;
+      const x = i === 0 ? 0 : i === 1 ? -0.64 : 0.64,
+        z = i === 0 ? 0.49 : -0.59;
       const m = root.add(new Mesh3D(model.geometry, model.material));
-      m.setPosition(x, 0, z).setScale(0.98, 0.98, 1.39);
+      m.setPosition(x, 0, z).setScale(i === 0 ? 0.95 : 0.78);
       for (const s of [-1, 1]) {
         const foam = root.add(new Mesh3D(this.wake, this.white));
         foam.castShadow = false;
-        foam.setPosition(x + 0.26 * s, 0.094, z - 0.56).setScale(0.058, 1, 0.93);
+        foam.setPosition(x + 0.37 * s, 0.094, z - 0.66).setScale(0.058, 1, 0.93);
         foam.rotation.y = -0.42 * s;
       }
     }

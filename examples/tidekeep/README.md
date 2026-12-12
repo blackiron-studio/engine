@@ -1,8 +1,24 @@
-# Tidekeep · The Pearl Isles
+# Tidekeep · Thornwood
 
-Command a fleet across seven islands in a single-player RTS. A fixed orthographic camera makes the 3D archipelago play like a 2D board.
+Raise a company of Wardens and Sunweavers, defend a woodland settlement and cross the river to take the Crimson Keep.
 
-## Your first crossing
+![Thornwood battlefield](preview.png)
+
+## Your first battle
+
+The map waits for your first order. You control the blue settlement on the west bank. Your starting army is selected. Train a Warden and a Sunweaver, then decide whether to fortify the crossing or push into the east. Crimson reinforcements arrive in waves. You win by bringing down the red keep and lose if your own falls.
+
+- Click or tap a unit, drag a box around a group or hold Shift while selecting additional units. **Q** or **Army** selects all your combat units.
+- Click open ground to move. Click an enemy unit or building to attack. Your troops find a bridge and engage nearby defenders along the way.
+- Pan with the arrow keys, WASD, Alt-drag, middle-drag or the minimap. Zoom with the wheel or the **+** and **−** controls. A landscape screen gives touch controls more room.
+- Settlers carry gold and timber to your keep automatically. Select a settler, then click the mine or the timber camp to change jobs.
+- Train settlers, Wardens and Sunweavers with **1–3**. Each trainee reserves a bed. The command panel shows gold costs in yellow and timber costs in tan.
+- Choose **4** for a homestead with five additional beds, **5** for a defensive tower or **6** for another garrison. Click clear land west of the river to send a builder. Cancel placement with Esc, right-click or the same building button.
+- **H** opens the guide. **Space** or **Esc** pauses. The menu also lets you restart, mute audio and switch to the naval game. Starting a new match or switching games discards the current battle.
+
+## The Pearl Isles
+
+Choose **Play the Pearl Isles naval game** in the pause menu or open the game with `?isles`. Use the sailboat button or **V** to pause for a closer look. Drag the ship to rotate it, switch between the two fleets and choose **Back to map** to continue. Use your browser's Back command to return to Thornwood.
 
 You are blue. Azure Bay starts selected. Click or tap the windmill above it to send 17 crew to Windward. Until you give that first order or press Enter, the rival waits. Try taking Rosehaven next, then race Ember Bay to the golden dome.
 
@@ -11,7 +27,7 @@ You are blue. Azure Bay starts selected. Click or tap the windmill above it to s
 - Drag from one blue port to another along a dotted route to reinforce it. Shift-click or right-click the destination also works.
 - Hold at least **four ports for 30 uninterrupted seconds** to win. You can also win by eliminating the rival's last port and remaining fleets.
 
-## Choices that matter
+### Island bonuses
 
 Windmills recruit faster than lighthouses. Crossings from a lighthouse take 26% less time. The central Crown earns twice the pearls of an ordinary port, but every other island has a route to it.
 
@@ -31,7 +47,10 @@ bun run check:gallery --profile examples/tidekeep
 
 For just this example, run `bun run dev` or `bun run build` inside `examples/tidekeep`. The game targets browsers with pointer or touch input. The interface uses HTML and CSS.
 
+- `src/realm.ts` runs the land economy, navigation, construction, formations and raids. `src/main.ts` handles orders and camera input.
+- `src/march.ts`, `src/village.ts` and `src/woodland.ts` build and animate the 3D battlefield. `src/command.ts` draws the interface and minimap.
+- `src/ship.ts` creates the shared ship models for the map and the rotating inspection view.
 - `src/match.ts` contains the island graph, economy, travel, rival decisions and victory rules. The simulation tests use it directly without a renderer.
 - `src/craft.ts` builds the miniatures from geometry and batches static pieces into palette-textured meshes.
 - `src/isles.ts` assembles the scene, lights and sea, and animates the scenery and convoys.
-- `src/main.ts` connects the simulation to scene updates, sound and the projected island buttons. `src/panel.ts` defines the interface and its compact and portrait layouts.
+- `src/pearls.ts` connects the simulation to scene updates, sound and the projected island buttons. `src/panel.ts` defines the interface and its compact and portrait layouts.
