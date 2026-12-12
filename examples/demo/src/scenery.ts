@@ -1,6 +1,6 @@
 import { Node2D, Sprite, type DrawContext } from "@blackiron-studio/engine/scene";
 import { Rng } from "@blackiron-studio/engine/core";
-import type { GameState } from "./game.ts";
+import { SHRINE, type GameState } from "./game.ts";
 import { UI_SMALL } from "./fonts.ts";
 
 /** A sprite whose alpha breathes: glowing caps, runes, moonstone. */
@@ -137,7 +137,7 @@ export class EmberCompass extends Node2D {
   }
   override render(ctx: DrawContext): void {
     const p = this.state.player;
-    const e = this.state.embers.reduce<(typeof this.state.embers)[number] | null>(
+    const e = this.state.score-this.state.offerings >= 3 ? SHRINE : this.state.embers.reduce<(typeof this.state.embers)[number] | null>(
       (best, v) => (!best || Math.hypot(v.x - p.x, v.y - p.y) < Math.hypot(best.x - p.x, best.y - p.y) ? v : best),
       null,
     );

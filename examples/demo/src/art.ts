@@ -973,3 +973,191 @@ export const MOONBEAM = defineSprite("wh.moonbeam", { w: 120, h: 520, origin: [0
     return a > 0.004 ? [200, 230, 255, a * 255] : null;
   });
 });
+
+// An astrolabe half buried behind the stone. Its three hanging lamps track shrine charges.
+export const MOON_DIAL = defineSprite("wh.dial", { w: 352, h: 210, origin: [0.5, 0.94], density: 2 }, (p) => {
+  const v = pen(p);
+  const gold = linear(60, 40, 246, 190, [
+    [0, "#fff4af"],
+    [0.45, "#dea760"],
+    [0.83, "#97623c"],
+    [1, "#eeb05b"],
+  ]);
+  const arc = (r: number) => path().ellipseArc(176, 126, r, r, Math.PI * 0.84, Math.PI * 2.16);
+  v.stroke(arc(99), 24, "#0a1a2a");
+  v.stroke(
+    arc(99),
+    21,
+    linear(62, 23, 258, 162, [
+      [0, "#769fad"],
+      [0.62, "#315568"],
+      [1, "#17374b"],
+    ]),
+  );
+  for (const r of [78, 88, 108, 112]) v.stroke(arc(r), r === 108 ? 3 : 1.6, gold);
+  for (let i = -14; i <= 14; i++) {
+    const a = (i * Math.PI) / 24;
+    v.save()
+      .translate(176 + Math.sin(a) * 98, 126 - Math.cos(a) * 98)
+      .rotate(a);
+    v.stroke(path().moveTo(-4, -2).lineTo(0, -7).lineTo(4, -2).lineTo(0, 6).close(), 1.1, gold);
+    if (i % 3 === 0) v.circle(0, -1, 2.4, "#9dfbff");
+    v.restore();
+  }
+  for (const s of [-1, 1]) {
+    const x = 176 + s * 135;
+    v.stroke(path().moveTo(x, 192).lineTo(x, 65), 8, "#1f3345");
+    v.stroke(
+      path()
+        .moveTo(x - 3, 192)
+        .lineTo(x - 3, 65),
+      1.8,
+      gold,
+    );
+    v.stroke(
+      path()
+        .moveTo(x, 65)
+        .quadTo(176 + s * 84, 109, 176 + s * 54, 39),
+      2,
+      gold,
+    );
+    for (let i = 0; i < 10; i++) {
+      const t = i / 10,
+        u = 1 - t;
+      v.circle(176 + s * (135 * u * u + 168 * t * u + 54 * t * t), 65 * u * u + 218 * u * t + 39 * t * t, 2.4, "#f7c788");
+    }
+    v.fill(
+      path()
+        .moveTo(x, 40)
+        .lineTo(x + 10, 62)
+        .lineTo(x, 76)
+        .lineTo(x - 10, 62)
+        .close(),
+      gold,
+    );
+    v.circle(x, 60, 4.7, "#afffff");
+    for (const y of [81, 166, 176, 183])
+      v.stroke(
+        path()
+          .moveTo(x - 8, y)
+          .lineTo(x + 8, y),
+        4,
+        gold,
+      );
+    v.stroke(
+      path()
+        .moveTo(x, 65)
+        .quadTo(x + s * 25, 110, x + s * 1, 144),
+      2,
+      gold,
+    );
+    for (let j = 0; j < 20; j++) leaf(v, x + Math.sin(j) * 13, 192 - j * 1.6, 10, 3, j, j % 2 ? "#458981" : "#1d5560");
+  }
+  for (const [x, y] of [
+    [112, 85],
+    [176, 34],
+    [240, 85],
+  ]) {
+    v.stroke(
+      path()
+        .moveTo(x, y - 26)
+        .lineTo(x, y),
+      1.4,
+      gold,
+    );
+    v.fill(
+      path()
+        .moveTo(x, y - 13)
+        .lineTo(x + 9, y)
+        .lineTo(x, y + 14)
+        .lineTo(x - 9, y)
+        .close(),
+      "#0e3542",
+    );
+    v.stroke(
+      path()
+        .moveTo(x, y - 13)
+        .lineTo(x + 9, y)
+        .lineTo(x, y + 14)
+        .lineTo(x - 9, y)
+        .close(),
+      2,
+      gold,
+    );
+  }
+});
+export const MOON_POOL = defineSprite("wh.pool", { w: 224, h: 114, density: 1.5 }, (p, { rng }) => {
+  const v = pen(p);
+  v.fill(
+    lumpy(112, 57, 99, 44, 18, 85, 0.08),
+    radial(
+      112,
+      53,
+      102,
+      [
+        [0, "#37bcc1"],
+        [0.65, "#185b75"],
+        [0.95, "#0b2a34"],
+        [1, "#18363e"],
+      ],
+      47,
+    ),
+  );
+  for (let i = 0; i < 72; i++) {
+    const x = rng.range(-85, 85),
+      y = rng.range(-35, 35);
+    if ((x * x) / 7200 + (y * y) / 1200 > 1) continue;
+    v.ellipse(111 + x, 55 + y, rng.range(1, 11), 0.8, "#81f1ff", { opacity: rng.range(0.13, 0.56) });
+  }
+  for (let i = 0; i < 42; i++) {
+    const a = (i * TAU) / 42;
+    const x = 112 + Math.cos(a) * 96,
+      y = 57 + Math.sin(a) * 44;
+    v.ellipse(x, y, 10, 6, "#102d35");
+    v.ellipse(x - 1, y - 2, 9, 5, i % 2 ? "#38716b" : "#455a66");
+    v.ellipse(x - 2, y - 5, 5, 1.3, "#76aaa1");
+  }
+  for (const [x, y] of [
+    [65, 43],
+    [158, 65],
+    [96, 74],
+  ]) {
+    v.ellipse(x, y, 14, 5, "#225744");
+    for (let i = -2; i <= 2; i++) leaf(v, x + i * 3, y - 5, 7, 3.8, Math.PI / 2 + i * 0.52, i % 2 ? "#ff839b" : "#ffeada");
+    v.circle(x, y - 4, 2.8, "#ffe7a7");
+  }
+});
+export const BELLFLOWERS = defineSprite("wh.bells", { w: 82, h: 50, density: 2, origin: [0.5, 0.9] }, (p, { rng }) => {
+  const v = pen(p);
+  for (let i = 0; i < 25; i++) {
+    const x = rng.range(12, 70),
+      tilt = rng.range(-1, 1);
+    leaf(v, x, 34 + rng.range(-5, 5), rng.range(6, 13), 3, tilt + 1.57, i % 2 ? "#206867" : "#3f9483");
+  }
+  for (let i = 0; i < 7; i++) {
+    const x = rng.range(10, 72),
+      y = rng.range(7, 31);
+    v.stroke(
+      path()
+        .moveTo(x - 4, 41)
+        .quadTo(x - 9, y - 4, x, y),
+      1.3,
+      "#56b989",
+    );
+    v.fill(
+      path()
+        .moveTo(x - 2, y)
+        .quadTo(x, y - 6, x + 5, y + 5)
+        .lineTo(x - 4, y + 6)
+        .close(),
+      linear(x, y - 3, x, y + 6, [
+        [0, "#6678fa"],
+        [1, "#92ffff"],
+      ]),
+    );
+    v.circle(x, y + 6, 1.4, "#d4ffff");
+  }
+});
+export const MOON_RIPPLE = defineSprite("wh.ripple", { w: 60, h: 22, density: 2 }, (p) => {
+  pen(p).stroke(path().ellipseArc(30, 11, 28, 9, 0, TAU), 1.5, "#94faff");
+});

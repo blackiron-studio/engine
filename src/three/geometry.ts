@@ -8,6 +8,7 @@ export class Geometry3D {
   readonly indices: Uint32Array;
   readonly uvs: Float32Array;
   version = 1;
+  uvVersion = 1;
   readonly center = new Vec3();
   readonly radius: number;
   disposed = false;
@@ -71,7 +72,11 @@ export class Geometry3D {
   }
   /** Releases cached GPU buffers on the next frame. Do not dispose a still-shared geometry. */
   /** Call after editing positions/normals/UVs. Animated meshes must disable static frustum bounds. */
-  touch(): void { if (this.disposed) throw new Error("Disposed geometry"); this.version++; }
+  touch(uvChanged = true): void {
+    if (this.disposed) throw new Error("Disposed geometry");
+    this.version++;
+    if (uvChanged) this.uvVersion++;
+  }
   dispose(): void {
     this.disposed = true;
   }

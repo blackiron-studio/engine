@@ -34,6 +34,9 @@ export async function atlas(args: Args): Promise<void> {
     }
   }
   const sprites = atlas.all().filter((r) => !r.name.startsWith("__")).length;
+  const area = atlas.all().reduce((sum, r) => sum + Math.round(r.w * (r.density ?? 1)) * Math.round(r.h * (r.density ?? 1)), 0);
+  const bytes = atlas.data.byteLength + (atlas.normals?.byteLength ?? 0);
+  console.log(`  atlas occupancy ${(area * 100 / (atlas.width * atlas.height)).toFixed(1)}% excluding gutters, ${(bytes / 1048576).toFixed(2)} MiB raw textures`);
   console.log(`  baked ${sprites} sprites into ${atlas.width}x${atlas.height} in ${(performance.now() - t0).toFixed(0)} ms`);
   console.log(`  wrote ${outDir.replace(project.root + "/", "")}/atlas.png and atlas.json${count ? ` and ${count} sprite PNGs` : ""}`);
 }

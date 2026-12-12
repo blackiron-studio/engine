@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { CityRun } from "./game.ts";
+import { CityRun, MARKET } from "./game.ts";
 import { PICKUP, DROP, world, makeCar } from "./city.ts";
 import main, { LowlineScene } from "./main.ts";
 import { createTestApp, stepFrames } from "@blackiron-studio/engine/testkit";
@@ -65,4 +65,29 @@ test("the starting sidewalk stays safe while the player learns the controls", ()
   for (let i = 0; i < 3600; i++) r.step(1 / 60, { x: 0, y: 0 });
   expect(r.phase).toBe("playing");
   expect(r.health).toBe(100);
+});
+
+test("the optional record delivery allows retries and pays once", () => {
+  const r = new CityRun();
+  r.start();
+  r.mission = 4;
+  r.freeRoam = true;
+  r.player = { ...MARKET };
+  expect(r.context).toBe("collect");
+  r.interact();
+  r.health--;
+  r.step(1 / 60, { x: 0, y: 0 });
+  expect(r.parcel).toBeNull();
+  r.interact();
+  r.time += 45;
+  r.step(1 / 60, { x: 0, y: 0 });
+  expect(r.parcel).toBeNull();
+  r.interact();
+  r.player = { ...PICKUP };
+  expect(r.context).toBe("deliver");
+  r.interact();
+  expect(r.cash).toBe(900);
+  expect(r.phase).toBe("playing");
+  expect(r.marked).toBe(false);
+  expect(r.context).not.toBe("deliver");
 });

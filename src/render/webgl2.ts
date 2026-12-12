@@ -58,8 +58,10 @@ export class WebGL2Renderer implements Renderer {
     const targets = [this.scene, this.overlay, this.light, this.scratch, this.bloomA, this.bloomB, this.bloomC, this.bloomD, this.dofA, this.dofB, this.dofOut];
     const targetBytes = targets.reduce((sum, t) => sum + (t ? t.w * t.h * 4 : 0), 0);
     const atlasBytes = this.atlas ? this.atlas.width * this.atlas.height * 4 * (this.hasNormals ? 2 : 1) : 0;
-    return { gpu: this.gpuProfiler?.report ?? { supported: false, samples: 0, pending: 0, medianMs: null, p95Ms: null }, mesh,
-      estimatedGpuBytes: mesh.geometryBytes + mesh.textureBytes + mesh.instanceBytes + mesh.targetBytes + targetBytes + atlasBytes + this.glyphLayers * 1024 * 1024 * 4,
+    const buffers = this.kernel.maxQuads * (FLOATS_PER_QUAD * 4 + 6 * 4);
+    const normals = this.sceneNormal ? this.fbW * this.fbH * 4 : 0;
+    return { buffers, normals, dropped: this.kernel.stats[STAT.DROPPED], gpu: this.gpuProfiler?.report ?? { supported: false, samples: 0, pending: 0, medianMs: null, p95Ms: null }, mesh,
+      estimatedGpuBytes: normals + buffers + mesh.geometryBytes + mesh.textureBytes + mesh.instanceBytes + mesh.targetBytes + targetBytes + atlasBytes + this.glyphLayers * 1024 * 1024 * 4,
       stats: { ...this.stats }, stats3D: { ...this.stats3D } };
   }
   collectGarbage(): void { this.stage3D?.collectGarbage(); }
@@ -301,6 +303,28 @@ export class WebGL2Renderer implements Renderer {
     return { fbo, tex, w, h };
   }
 
+  private resetNormals(): void {
+    const gl = this.gl;
+    if (this.sceneNormal) gl.deleteTexture(this.sceneNormal);
+    this.sceneNormal = null;
+    if (!this.scene) return;
+    if (this.hasNormals) this.sceneNormal = this.colorTexture(this.fbW, this.fbH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.sceneNormal, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  private focusIdle = 0;
+  private releaseFocus(): void {
+    for (const t of [this.dofA, this.dofB, this.dofOut]) if (t) {
+      this.gl.deleteTexture(t.tex);
+      this.gl.deleteFramebuffer(t.fbo);
+    }
+    this.dofA = this.dofB = this.dofOut = null;
+  }
+
   /** Size the offscreen targets to the current scale mode; recreate when they change. */
   private ensureTargets(): void {
     const w = this.scaleMode === "native" ? this.backingW : Math.round(this.width * this.scaleMode);
@@ -314,24 +338,14 @@ export class WebGL2Renderer implements Renderer {
     const lh = Math.max(1, Math.round(h / 2));
     this.light = this.target(lw, lh, this.light);
     this.scratch = this.target(lw, lh, this.scratch);
-    // The scene target carries a second attachment for normals; draws select it per pass.
-    const gl = this.gl;
-    if (this.sceneNormal) gl.deleteTexture(this.sceneNormal);
-    this.sceneNormal = this.colorTexture(w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.sceneNormal, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.resetNormals();
+    this.releaseFocus();
     const qw = Math.max(1, Math.round(w / 4));
     const qh = Math.max(1, Math.round(h / 4));
     this.bloomA = this.target(qw, qh, this.bloomA);
     this.bloomB = this.target(qw, qh, this.bloomB);
     this.bloomC = this.target(Math.max(1, Math.round(w / 8)), Math.max(1, Math.round(h / 8)), this.bloomC);
     this.bloomD = this.target(Math.max(1, Math.round(w / 8)), Math.max(1, Math.round(h / 8)), this.bloomD);
-    this.dofA = this.target(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)), this.dofA);
-    this.dofB = this.target(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)), this.dofB);
-    this.dofOut = this.target(w, h, this.dofOut);
     this.stats.targetWidth = w;
     this.stats.targetHeight = h;
     this.glyphs?.setPixelRatio(w / this.width);
@@ -396,6 +410,7 @@ export class WebGL2Renderer implements Renderer {
       this.normalsTex = nt;
       this.hasNormals = true;
     }
+    if (this.hasNormals !== !!this.sceneNormal) this.resetNormals();
   }
 
   private uploadGlyphs(): void {
@@ -772,7 +787,13 @@ export class WebGL2Renderer implements Renderer {
 
     // Depth of field: blur a half-size copy of the scene, then mix it in away from the focus band.
     let sceneTex = this.scene.tex;
-    if (post.focus > 0 && this.dofA && this.dofB && this.dofOut) {
+    if (post.focus > 0) {
+      this.focusIdle = 0;
+      const w = Math.max(1, Math.round(this.fbW / 2)),
+        h = Math.max(1, Math.round(this.fbH / 2));
+      this.dofA ??= this.target(w, h);
+      this.dofB ??= this.target(w, h);
+      this.dofOut ??= this.target(this.fbW, this.fbH);
       this.fullscreen(this.copyProg, this.dofA, this.scene.tex, this.samplerLinear);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       for (let i = 0; i < 2; i++) {
@@ -793,7 +814,7 @@ export class WebGL2Renderer implements Renderer {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       sceneTex = this.dofOut.tex;
       this.stats.drawCalls += 6;
-    }
+    } else if (this.dofOut && ++this.focusIdle >= 120) this.releaseFocus();
 
     const useLut = this.uploadLut(post.lut);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

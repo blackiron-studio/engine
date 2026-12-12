@@ -97,7 +97,7 @@ class KnightScene extends Scene {
     // Wrapped on phones and tablets. A desktop keeps its one-line captions as designed.
     const stacked = (this.builtStacked = this.compact || this.screenInfo.touch);
     const font = this.compact ? UI_PHONE : UI;
-    const about = "Left: the sheet's frames, picked by facing (blackiron art import). Right: the same knight as a cutout rig, seven parts from frame 3 posed by clips (blackiron art parts).";
+    const about = "Sprite sheet on the left · Seven articulated parts from frame 3 on the right";
     if (!stacked) {
       const foot = (this.foot = this.ui.add(new Anchor({ x: "center", y: "bottom", dy: -28, safe: 12, safeArea: true })));
       this.hint = foot.add(new Label(this.hintText(), 0, 0, { align: "center", color: 0xc8d0dc, font: UI, shadow: 0x000000 }));

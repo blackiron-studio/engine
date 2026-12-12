@@ -39,7 +39,8 @@ export function neighbors(x: number, y: number, cols: number, rows: number, diag
 /** Per-cell entry cost. Return `Infinity` for impassable cells. */
 export type CostFn = (x: number, y: number) => number;
 
-class MinHeap {
+export class MinHeap {
+  clear(): void { this.keys.length = this.prio.length = 0; }
   private keys: number[] = [];
   private prio: number[] = [];
 

@@ -1,6 +1,6 @@
 # Lumen Salvage
 
-A 3D courtyard adventure made entirely from procedural geometry. Recover six energy cores, avoid the patrol drones and return to the central beacon.
+A 3D courtyard adventure made entirely from procedural geometry. Recover six energy cores, avoid the patrol drones and return to the central beacon. Each recovered core lights a permanent channel on the sundial. The flowering trees thin when they obscure the courier.
 
 Run `bun run dev` here, or `bun run gallery` from the engine. WebGL2 is required for the 3D renderer.
 

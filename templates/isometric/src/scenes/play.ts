@@ -4,7 +4,7 @@
 // projected, depth-sorted pass; the script only moves the hero and keeps score.
 
 import { Rng, TileMapData } from "@blackiron-studio/engine/core";
-import { Anchor, Button, IsoTileMap, Label, NineSlice, Node2D, Scene, Sprite, SpritePool, type DrawContext } from "@blackiron-studio/engine/scene";
+import { TouchControls, Anchor, Button, IsoTileMap, Label, NineSlice, Node2D, Scene, Sprite, SpritePool, type DrawContext } from "@blackiron-studio/engine/scene";
 import { HintLayer, Hints, glyphFor, keyName } from "@blackiron-studio/engine/shell";
 import { TILE, WATER_FRAMES } from "../art.ts";
 import { BUTTON, GOLD_BUTTON, GlassPause, INK, SEA_BACKGROUND, SmoothIsoTileMap, UI_FONT, cellHash, drawNine, drawPanel, mixTint, mulTint, panel, terraceDecals } from "../look.ts";
@@ -60,6 +60,12 @@ function noise(rng: Rng, cols: number, rows: number, period: number): number[][]
 }
 
 export class PlayScene extends Scene {
+  private sails?: Sprite;
+  private pad?: TouchControls;
+  private mapPanel?: Node2D;
+  private pauseButton?: Button;
+  private guide?: Node2D;
+  private hints?: HintLayer;
   private map!: IsoTileMap;
   private hero!: Sprite;
   private contact!: Sprite;
@@ -243,6 +249,28 @@ export class PlayScene extends Scene {
       } else if (sprite === "rock" || sprite === "bush") this.addCellProp(key, this.surfaceShadow(prop.x, prop.y, prop.z, 0.6));
       else if (sprite === "lamp") this.addCellProp(key, this.surfaceShadow(prop.x, prop.y, prop.z, 0.45, "shadow.cast"));
     }
+    // Keep landmarks independent of the random stream that selects coins and props.
+    const sites=[...reachable].filter(key=>!occupied.has(key)&&!coinLocations.has(key));
+    const distance=(key:number)=>Math.hypot(key%COLS-origin.col-1,Math.floor(key/COLS)-origin.row+5);
+    const mill=sites.filter(key=>distance(key)<3).sort((a,b)=>distance(a)-distance(b))[0];
+    for(const key of sites){
+      const c=key%COLS,r=Math.floor(key/COLS);
+      const [x,y]=this.map.cellCenter(c,r), z=this.map.heightAt(x,y);
+      if(key===mill){
+        this.addCellProp(key,this.surfaceShadow(x,y,z,1.6,"shadow.cast"));
+        const tower=this.prop("mill.tower",x,y,z);
+        this.sails=this.prop("mill.sails",x,y,z+84);
+        this.sails.depthBias=0.25;
+        this.addCellProp(key,tower);
+        this.addCellProp(key,this.sails);
+      }else if(data.get(c,r)===STONE && (key===origin.row*COLS+origin.col || (c+2*r)%11===0)){
+        const sun=this.prop("terrace.sun",x,y,z+0.2);
+        sun.depthBias=-0.7;
+        this.addCellProp(key,sun);
+      }else if(data.get(c,r)===GRASS && cellHash(c,r,99)<0.42){
+        this.addCellProp(key,this.prop("flowers",x,y,z));
+      }
+    }
     // Split-rail fences along some of the shore, where the sea stops the walk anyway.
     for (let r = 1; r < ROWS - 1; r++) for (let c = 1; c < COLS - 1; c++) {
       const id = data.get(c, r), key = r * COLS + c;
@@ -292,21 +320,22 @@ export class PlayScene extends Scene {
 
     const top = this.ui.add(new Anchor({ x: "left", y: "top", safe: 24 }));
     top.add(panel(0, 0, 292, 142));
-    top.add(new Label("HIGHGROUND", 20, 16, { color: 0xffd57a, font: { ...UI_FONT, size: 11, weight: 700 } }));
-    top.add(new Label("SUNLIT TERRACES", 104, 16, { color: 0x8fb8ae, font: { ...UI_FONT, size: 11, weight: 600 } }));
+    top.add(new Label("HIGHGROUND", 20, 16, { color: 0xffd57a, font: { ...UI_FONT, size: 14, weight: 700 } }));
+    top.add(new Label("SUNLIT TERRACES", 135, 16, { color: 0x8fb8ae, font: { ...UI_FONT, size: 14, weight: 600 } }));
     this.coinIcon = top.add(new Sprite("coin", 42, 66));
     this.coinIcon.scaleX = this.coinIcon.scaleY = 2.7;
     this.hud = top.add(new Label("", 70, 40, { color: 0xffe28f, shadow: INK, font: { ...UI_FONT, size: 34, weight: 700 } }));
-    top.add(new Label("SUN COINS FOUND", 72, 80, { color: 0xd9e6d6, font: { ...UI_FONT, size: 10, weight: 700 } }));
+    top.add(new Label("SUN COINS FOUND", 72, 80, { color: 0xd9e6d6, font: { ...UI_FONT, size: 14, weight: 700 } }));
     top.add(new CoinProgress(this, 20, 104, 252));
     const crateIcon = top.add(new Sprite("crate", 27, 128));
     crateIcon.scaleX = crateIcon.scaleY = 0.42;
-    this.crateHud = top.add(new Label("", 40, 118, { color: 0xa9c4bf, font: { ...UI_FONT, size: 12, weight: 500 } }));
+    this.crateHud = top.add(new Label("", 40, 118, { color: 0xa9c4bf, font: { ...UI_FONT, size: 14, weight: 500 } }));
     const chart = this.ui.add(new Anchor({ x: "right", y: "top", safe: 24 }));
-    chart.add(new IslandChart(this));
-    chart.add(new Button("Pause", -212, 186, 212, 40, { onPress: () => this.pauseGame(), style: { ...BUTTON, font: { ...UI_FONT, size: 15, weight: 700 } } }));
+    this.mapPanel=chart.add(new IslandChart(this));
+    this.pauseButton=chart.add(new Button("Pause", -212, 186, 212, 58, { onPress: () => this.pauseGame(), style: { ...BUTTON, font: { ...UI_FONT, size: 15, weight: 700 } } }));
     const controls = this.ui.add(new Anchor({ x: "left", y: "bottom", safe: 24 }));
-    controls.add(new ControlGuide());
+    this.guide=controls.add(new ControlGuide());
+    this.pad=this.ui.add(new TouchControls({always:true,size:62,font:{...UI_FONT,size:15,weight:700},stick:{left:"left",right:"right",up:"up",down:"down"},buttons:[{action:"jump",label:"JUMP"}]}));
     // Tutorial hints from the shell: each names when it applies and what ends it.
     const hints = new Hints(this.app, [
       { id: "walk", text: "Follow the gold. Explore every terrace.", until: () => this.walked },
@@ -314,7 +343,8 @@ export class PlayScene extends Scene {
       { id: "crate", text: "Click a cell to drop a crate on it", when: () => this.jumped, delay: 1, duration: 8 },
       { id: "pause", text: "{pause} pauses · {reset} starts a fresh island", when: () => this.score > 0, delay: 1, duration: 6 },
     ], shell.settings);
-    this.ui.add(new HintLayer(hints));
+    this.hints=this.ui.add(new HintLayer(hints));
+    this.onResize();
     this.reveal();
     this.app.audio.setMood("ridge", { crossfade: 1 });
     this.updateHud();
@@ -360,7 +390,7 @@ export class PlayScene extends Scene {
 
   private updateHud(): void {
     this.hud.text = `${String(this.score).padStart(2, "0")} / ${this.totalCoins}`;
-    this.crateHud.text = `${this.placed} ${this.placed === 1 ? "crate" : "crates"} placed  ·  click a cell to drop one`;
+    this.crateHud.text = this.app.screen.touch ? `${this.placed} placed · Tap to add a crate` : `${this.placed} ${this.placed === 1 ? "crate" : "crates"} placed  ·  click a cell to drop one`;
   }
 
   get coinProgress(): number { return this.score / Math.max(1, this.totalCoins); }
@@ -487,6 +517,13 @@ export class PlayScene extends Scene {
 
   /** The sea: caustic frames, breathing foam, winking glints. Runs even after the finish. */
   private updateSea(): void {
+    if(this.sails){
+      this.sails.rotation=this.elapsed*0.52;
+      const dx=this.sails.x-this.gx,dy=this.sails.y-this.gy;
+      const fade=dx+dy>0 && dx+dy<288 && Math.abs(dx-dy)<54;
+      const cell=this.map.cellAt(this.sails.x,this.sails.y);
+      for(const prop of this.cellProps.get(cell.row*COLS+cell.col)??[]) prop.alpha=fade?0.25:1;
+    }
     const frame = Math.floor(this.elapsed / WATER_FRAME_TIME) % WATER_FRAMES;
     if (frame !== this.waterFrame) {
       this.waterFrame = frame;
@@ -607,7 +644,23 @@ export class PlayScene extends Scene {
     if (this.coinCells.length === 0) this.finish();
   }
 
+  override onResize(): void {
+    if(!this.pad || !this.guide || !this.hints)return;
+    this.pad.visible=this.app.screen.touch;
+    if(this.mapPanel && this.pauseButton){
+      this.mapPanel.visible=!this.app.screen.compact;
+      this.pauseButton.y=this.mapPanel.visible?186:0;
+    }
+    this.guide.visible=this.hints.visible=!this.pad.visible;
+    this.updateHud();
+  }
+
   override onPointerDown(x: number, y: number): void {
+    if(this.hoveredControl)return;
+    if(this.app.pointer.type==="touch"){
+      const p=this.toUI(x,y);
+      if((p.x<this.uiWidth/2 && p.y>this.uiHeight*0.3) || (p.x>this.uiWidth-125 && p.y>this.uiHeight-125))return;
+    }
     if (this.completed) return;
     const cell = this.pick(x, y);
     if (!cell) return;
@@ -665,7 +718,7 @@ class IslandChart extends Node2D {
   constructor(private readonly play: PlayScene) { super(-212, 0); }
   override render(ctx: DrawContext): void {
     drawPanel(ctx, 0, 0, 212, 172);
-    ctx.text("ISLAND CHART", 18, 15, { color: 0xffd57a, font: { ...UI_FONT, size: 11, weight: 700 } });
+    ctx.text("ISLAND CHART", 18, 15, { color: 0xffd57a, font: { ...UI_FONT, size: 14, weight: 700 } });
     this.play.drawChart(ctx);
   }
 }
@@ -695,7 +748,7 @@ class ControlGuide extends Node2D {
     // Pointer taps also mark the input device as touch, but this example has no virtual stick.
     // Keep the actual keyboard bindings visible after a menu tap; gamepads get their glyphs.
     const glyph = (action: string): string => app.input.lastDevice === "gamepad" ? glyphFor(app, action) : keyName(app.input.bindingsOf(action).find((code) => !code.startsWith("Gamepad")) ?? action);
-    const keyFont = { ...UI_FONT, size: 11, weight: 700 };
+    const keyFont = { ...UI_FONT, size: 14, weight: 700 };
     const labelFont = { ...UI_FONT, size: 10, weight: 700 };
     const key = (text: string, x: number, y: number): number => {
       const w = Math.max(22, Math.ceil(ctx.measure(text, 1, 0, keyFont)) + 12);

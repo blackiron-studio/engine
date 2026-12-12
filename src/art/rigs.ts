@@ -122,6 +122,9 @@ export function defineRigManifest(name: string, manifest: RigManifest): RigManif
 
 export const getRigManifest = (name: string): RigManifest | undefined => rigs.get(name);
 
+/** Named rigs needed by packaged games before scene construction. */
+export const rigEntries = () => [...rigs.entries()];
+
 export function resetRigs(): void {
   rigs.clear();
 }

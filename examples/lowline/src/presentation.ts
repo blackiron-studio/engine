@@ -239,6 +239,21 @@ class Ground extends Node2D {
       for (let x = LAND.x0; x < LAND.x1; x += A)
         if (inside(x, Y)) ctx.sprite(ASPHALT_TILES[(x + Y * 3) % 4], x, Y - ROAD, { sx: Math.min(A, LAND.x1 - x) / 128, sy: A / 128, ox: 0, oy: 0, smooth: true });
     for (const d of this.decals) if (inside(d.x, d.y)) ctx.sprite(d.s, d.x, d.y, { rot: d.rot, alpha: d.alpha, smooth: true });
+    // Reflected signage stays clipped to the asphalt as the camera travels.
+    for(const [j,y] of YS.entries()) for(let i=0;i<16;i++){
+      const x=211+132*i;
+      if(!inside(x,y))continue;
+      const tint=[C.cyan,0x5388ff,C.pink,0xab65ff,C.gold][(i+j*3)%5];
+      ctx.sprite("ll.wet."+i%3,x,y+5*Math.sin(i),{smooth:true,tint,emissive:true,additive:true,alpha:0.31+0.07*Math.sin(this.t*1.6+i)});
+    }
+    for(const [j,x] of XS.entries()) for(let i=0;i<13;i++){
+      const y=218+138*i;
+      if(!inside(x,y)||YS.some(row=>Math.abs(row-y)<80))continue;
+      ctx.sprite("ll.wet."+i%3,x,y,{rot:Math.PI/2,tint:(i+j)%2?C.pink:C.cyan,emissive:true,additive:true,alpha:0.24,smooth:true});
+    }
+    for(const l of LAMPS) if(inside(l.x,l.y)){
+      ctx.sprite("ll.wet.2",l.hx,l.hy+20,{sx:0.44,sy:0.69,alpha:0.39,tint:0xffba70,emissive:true,additive:true,smooth:true});
+    }
     for (const d of this.marks) if (inside(d.x, d.y)) ctx.sprite(d.s, d.x, d.y, { rot: d.rot, sx: d.sx, smooth: true });
     for (const d of this.kerbs) if (inside(d.x, d.y)) ctx.sprite(d.s, d.x, d.y, { rot: d.rot, sx: d.sx, smooth: true });
     // The sea wall around the island, foam lapping at its foot.
@@ -350,6 +365,13 @@ class Skyline extends Node2D {
         ctx.sprite("ll.fx.glow", l.hx, l.hy, { sx: 0.7, sy: 0.7, tint: 0xffb35e, alpha: 0.5, emissive: true, additive: true, smooth: true });
       }
     for (const s of this.roofs) if (near(s.x, s.y)) ctx.sprite(s.s, s.x, s.y, { smooth: true });
+    for (const roof of this.roofs) {
+      if (!near(roof.x, roof.y)) continue;
+      const spin = (dx: number, dy: number, k: number) =>
+        ctx.sprite("ll.extractor", roof.x + dx, roof.y + dy, { rot: this.t * 2.7 + dx, sx: k, sy: k, smooth: true });
+      if (roof.s === "ll.roof.b") for (const x of [129, 159]) for (const y of [210, 236]) spin(x, y, 0.77);
+      if (roof.s === "ll.roof.d") for (const x of [40, 80, 120]) spin(x, 240, 1);
+    }
     // Lit skylights, neon billboards and aircraft warning lights glow through the dark.
     for (const g of this.glows) {
       if (!near(g.x, g.y)) continue;
@@ -362,6 +384,11 @@ class Skyline extends Node2D {
       ctx.rect(s.x - s.w / 2 - 2, s.y - 2, s.w + 4, 24, 0x05080f, 0.9);
       ctx.rect(s.x - s.w / 2, s.y, s.w, 20, 0x0f1522, 1);
       ctx.sprite("ll.fx.softbox", s.x, s.y + 10, { sx: (s.w + 20) / 32, sy: 30 / 32, tint: s.color, alpha: 0.35, additive: true, emissive: true, smooth: true });
+      for (const dy of [-1, 21]) {
+        ctx.sprite("ll.fx.softbox", s.x, s.y + dy, { sx: s.w / 32, sy: 0.08, tint: s.color, emissive: true, alpha: 0.98 });
+        const dx = (((this.t * 0.38 + s.x * 0.025) % 1) - 0.5) * s.w;
+        ctx.sprite("ll.fx.dot", s.x + dx, s.y + dy, { sx: 0.52, sy: 0.34, tint: s.color, additive: true, emissive: true });
+      }
       text(ctx, s.label, s.x, s.y + 3, 12, 0xffffff, "center", 800);
     }
     for (const t of this.trees) if (near(t.x, t.y)) ctx.sprite(t.s, t.x, t.y, { rot: t.rot, sx: t.s.startsWith("ll.tree.palm") ? 1.2 : 1, sy: t.s.startsWith("ll.tree.palm") ? 1.2 : 1, smooth: true });
@@ -399,9 +426,34 @@ export interface City {
   fountain: ParticleEmitter;
 }
 
+// Tiled in world space to avoid dragging the rain with the player.
+class Shower extends Node2D {
+  private t=0;
+  override update(dt:number){this.t+=dt;}
+  override render(ctx:DrawContext){
+    const r=this.scene!.camera.visibleRect();
+    for(let j=Math.floor(r.y/512); j<=Math.floor((r.y+r.h)/512); j++)
+      for(let k=Math.floor(r.x/512); k<=Math.floor((r.x+r.w)/512); k++){
+        for(let i=0;i<76;i++){
+          const x=(i*173.32+this.t*123)%512+512*k;
+          const y=(i*317.86+this.t*492)%512+512*j;
+          if(x<r.x||y<r.y||x>r.x+r.w||y>r.y+r.h) continue;
+          ctx.sprite("ll.rain",x,y,{alpha:0.14+i%3*0.05,sy:0.52+(i%5)*0.12,emissive:true});
+        }
+        for(let i=0;i<36;i++){
+          const f=(i*0.64+this.t*1.84)%1, n=Math.floor(i*0.64+this.t*1.84);
+          const x=k*512+(i*215.4+n*73)%512, y=j*512+(i*387.2+n*113)%512;
+          if(!XS.some(v=>Math.abs(x-v)<ROAD)&&!YS.some(v=>Math.abs(y-v)<ROAD))continue;
+          ctx.sprite("ll.splash",x,y,{sx:f,sy:f,emissive:true,alpha:0.45*(1-f),smooth:true});
+        }
+      }
+  }
+}
+
 export function buildCity(): City {
   const ground = new Ground();
   const above = new Skyline();
+  above.add(new Shower());
   const lights = new LightLayer(AMBIENT);
   lights.add(new CityGlow(above));
   for (const l of LAMPS) lights.add(new Light2D({ radius: 165, color: 0xffb35e, intensity: 2, falloff: 1.6 }, l.hx, l.hy));
@@ -437,7 +489,27 @@ export class Harbour extends Node2D {
       ctx.sprite(`ll.boat.${k}`, x + 4, y + 4, { rot: r + bob, tint: 0x000000, alpha: 0.35, smooth: true });
       ctx.sprite(`ll.boat.${k}`, x, y, { rot: r + bob, smooth: true });
     }
-    for (const [x, y] of [[2420, 400], [2460, 1100], [2400, 2080], [1200, 2090], [500, 2080], [60, 900]]) ctx.sprite("ll.buoy", x, y + Math.sin(this.t * 2 + x) * 1.2, { smooth: true });
+    for (const [x, y] of [
+      [2420, 400],
+      [2460, 1100],
+      [2400, 2080],
+      [1200, 2090],
+      [500, 2080],
+      [60, 900],
+    ])
+      ctx.sprite("ll.buoy", x, y + Math.sin(this.t * 2 + x) * 1.2, { smooth: true });
+    // A harbour launch crosses the south channel, trailing two lines of foam.
+    const boatX = ((this.t * 68) % (SIZE.w + 360)) - 80;
+    for (let i = 1; i <= 16; i++)
+      for (const side of [-1, 1]) {
+        ctx.sprite("ll.splash", boatX - 20 - i * 6, 2110 + side * (12 + i * 1.4) + Math.sin(i + this.t * 4) * 2, {
+          sx: 1.6,
+          sy: 0.55,
+          alpha: 0.7 * (1 - i / 17),
+          emissive: true,
+        });
+      }
+    ctx.sprite("ll.boat.1", boatX, 2110, { smooth: true });
     ctx.sprite("ll.kiosk", 2255, 1545, { smooth: true });
     text(ctx, "PIER 09", 2280, 1660, 18, C.paper, "center", 800, 0.9);
   }
@@ -492,6 +564,28 @@ export class CarNode extends Node2D {
     // The shadow falls in world space; undo the car's rotation for its offset.
     const lx = ox * Math.cos(-a) - oy * Math.sin(-a),
       ly = ox * Math.sin(-a) + oy * Math.cos(-a);
+    if (this.lit)
+      for (const side of [-1, 1]) {
+        ctx.sprite("ll.wet.0", 65, side * 11, { sx: 0.64, sy: 0.3, tint: 0xb3ecff, emissive: true, additive: true, alpha: 0.38, smooth: true });
+        ctx.sprite("ll.wet.1", -44, side * 10, {
+          sx: 0.38,
+          sy: 0.25,
+          tint: 0xff183c,
+          emissive: true,
+          additive: true,
+          alpha: 0.46 + this.braking * 0.25,
+          smooth: true,
+        });
+        const spray = Math.min(1, Math.abs(this.car.motor.speed) / 210);
+        if (spray > 0.1)
+          ctx.sprite("ll.wet.2", -37, side * 17, {
+            sx: 0.48,
+            sy: 0.14,
+            rot: -side * 0.34,
+            alpha: spray * (0.25 + 0.08 * Math.sin(this.t * 27)),
+            tint: 0xadcbdd,
+          });
+      }
     ctx.sprite("ll.car.shadow", lx, ly, { tint: 0x03060f, alpha: 0.62, smooth: true });
     ctx.sprite("ll.car.wheels", 0, 0, { smooth: true });
     ctx.sprite(`ll.car.${this.model}.paint`, 0, 0, { tint: this.model === "police" ? 0xffffff : this.car.color, smooth: true });

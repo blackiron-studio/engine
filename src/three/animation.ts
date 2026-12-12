@@ -279,7 +279,7 @@ export class Skin3D {
       g.normals[i * 3 + 1] = ny / length;
       g.normals[i * 3 + 2] = nz / length;
     }
-    g.touch();
+    g.touch(false); // Skinning only changes positions and normals.
   }
   dispose(): void {
     this.mesh.geometry.dispose();

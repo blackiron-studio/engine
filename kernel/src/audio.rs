@@ -347,7 +347,7 @@ impl Audio {
             scratch: vec![0.0; SCRATCH_WORDS],
             out: vec![0.0; OUT_FRAMES * CHANNELS],
             voices,
-            pending: Vec::new(),
+            pending: Vec::with_capacity(RING_SLOTS),
             samples: Mutex::new(Vec::new()),
             noise,
             bus: [0.8, 0.5, 0.5],
@@ -694,14 +694,19 @@ impl Audio {
         }
 
         // Drain commands; the ones that need a sample table lock wait for the next block.
-        let mut deferred = Vec::new();
-        for cmd in self.pending.drain(..) {
-            deferred.push(cmd);
+        // Compact retries in place. Bound the work even if the producer keeps
+        // filling the ring, leaving excess commands queued in order for the next block.
+        let mut kept = 0;
+        for i in 0..self.pending.len() {
+            let cmd = self.pending[i];
+            if !self.apply(cmd, position) {
+                self.pending[kept] = cmd;
+                kept += 1;
+            }
         }
-        while let Some(cmd) = self.ring.pop() {
-            deferred.push(cmd);
-        }
-        for cmd in deferred {
+        self.pending.truncate(kept);
+        for _ in kept..RING_SLOTS {
+            let Some(cmd) = self.ring.pop() else { break };
             if !self.apply(cmd, position) {
                 self.pending.push(cmd);
             }

@@ -8,6 +8,7 @@ static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
 
 pub struct Storage {
     path: PathBuf,
+    read_error: Option<io::ErrorKind>,
     map: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -41,12 +42,16 @@ impl Storage {
     pub fn open(dir: PathBuf, slug: &str) -> Storage {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("{slug}.json"));
-        let map = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        Storage { path, map }
+        // An unreadable or damaged save must never look like an empty writable slot.
+        let (map, read_error) = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(serde_json::Value::Object(map)) => (map, None),
+                _ => (Default::default(), Some(io::ErrorKind::InvalidData)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Default::default(), None),
+            Err(e) => (Default::default(), Some(e.kind())),
+        };
+        Storage { path, map, read_error }
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
@@ -70,6 +75,9 @@ impl Storage {
     }
 
     fn flush(&self, next: &serde_json::Map<String, serde_json::Value>) -> io::Result<()> {
+        if let Some(kind) = self.read_error {
+            return Err(io::Error::new(kind, "Cannot overwrite an unreadable save"));
+        }
         // Keep the last good file and in-memory snapshot until a complete replacement exists.
         let text = serde_json::to_vec(next)?;
         let temp = self.path.with_extension(format!("json.{}.{}.tmp", std::process::id(), NEXT_WRITE.fetch_add(1, Ordering::Relaxed)));
@@ -95,6 +103,19 @@ mod tests {
         }
     }
     impl Drop for TestDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn opening_damaged_storage_does_not_destroy_the_original() {
+        let dir = TestDir::new();
+        let path = dir.0.join("game.json");
+        for bad in ["{", "null", "[]"] {
+            std::fs::write(&path, bad).unwrap();
+            let mut store = Storage::open(dir.0.clone(), "game");
+            assert!(store.set("progress", "new".into()).is_err());
+            assert!(store.remove("progress").is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+        }
+    }
 
     #[test]
     fn writes_replace_and_survive_reopening() {

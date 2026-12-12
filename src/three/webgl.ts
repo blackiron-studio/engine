@@ -38,6 +38,7 @@ interface GeometryGpu {
   normal: WebGLBuffer;
   indices: WebGLBuffer;
   uv: WebGLBuffer;
+  uvVersion: number;
   version: number;
   lastFrame: number;
 }
@@ -68,9 +69,18 @@ export class WebGL3DStage {
   private shadowTexture: WebGLTexture | null = null;
   private shadowFramebuffer: WebGLFramebuffer | null = null;
   private shadowSize = 0;
+  private staticDepth: WebGLFramebuffer | null = null;
+  private staticBuffer: WebGLRenderbuffer | null = null;
+  private readonly depthKey = new StaticShadowKey();
+  private readonly scenery: Mesh3D[] = [];
+  private readonly moving: Mesh3D[] = [];
+  private readonly maxSize: number;
+  private readonly samples: number;
   private frame = 0;
   private readonly lightMatrix = mat4Identity();
   constructor(private readonly gl: WebGL2RenderingContext) {
+    this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
     this.mesh = this.program(MESH3D_VERT, MESH3D_FRAG, [
       "uViewProjection",
       "uLightMatrix",
@@ -141,8 +151,14 @@ export class WebGL3DStage {
     if (cached) {
       if (cached.version !== geometry.version) {
         const gl = this.gl;
-        for (const [buffer, data] of [[cached.position, geometry.positions], [cached.normal, geometry.normals], [cached.uv, geometry.uvs]] as const) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, cached.position);
+        gl.bufferData(gl.ARRAY_BUFFER, geometry.positions, gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, cached.normal);
+        gl.bufferData(gl.ARRAY_BUFFER, geometry.normals, gl.DYNAMIC_DRAW);
+        if (cached.uvVersion !== geometry.uvVersion) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, cached.uv);
+          gl.bufferData(gl.ARRAY_BUFFER, geometry.uvs, gl.DYNAMIC_DRAW);
+          cached.uvVersion = geometry.uvVersion;
         }
         cached.version = geometry.version;
       }
@@ -192,7 +208,7 @@ export class WebGL3DStage {
     gl.bufferData(gl.ARRAY_BUFFER, geometry.uvs, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(7);
     gl.vertexAttribPointer(7, 2, gl.FLOAT, false, 0, 0);
-    cached = { vao, position, normal, indices, uv, version: geometry.version, lastFrame: this.frame };
+    cached = { vao, position, normal, indices, uv, uvVersion: geometry.uvVersion, version: geometry.version, lastFrame: this.frame };
     this.geometries.set(geometry, cached);
     return cached;
   }
@@ -219,7 +235,7 @@ export class WebGL3DStage {
       this.sceneFramebuffer = gl.createFramebuffer();
       this.depthWidth = width;
       this.depthHeight = height;
-      const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
+      const samples = this.samples;
       gl.bindRenderbuffer(gl.RENDERBUFFER, this.depthBuffer);
       gl.renderbufferStorageMultisample(
         gl.RENDERBUFFER,
@@ -257,11 +273,12 @@ export class WebGL3DStage {
   }
   private shadowTarget(requested: number): void {
     const gl = this.gl,
-      max = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      max = this.maxSize,
       size = Math.max(128, Math.min(max, 4096, Math.round(requested)));
     if (this.shadowSize === size) return;
     if (this.shadowTexture) gl.deleteTexture(this.shadowTexture);
     if (this.shadowFramebuffer) gl.deleteFramebuffer(this.shadowFramebuffer);
+    this.dropStaticDepth();
     this.shadowSize = size;
     this.shadowTexture = gl.createTexture();
     gl.activeTexture(gl.TEXTURE6);
@@ -278,8 +295,10 @@ export class WebGL3DStage {
       gl.UNSIGNED_INT,
       null,
     );
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.shadowFramebuffer = gl.createFramebuffer();
@@ -295,6 +314,69 @@ export class WebGL3DStage {
     gl.readBuffer(gl.NONE);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
       throw new Error("Blackiron3D shadow framebuffer incomplete");
+  }
+  private dropStaticDepth(): void {
+    this.gl.deleteFramebuffer(this.staticDepth);
+    this.gl.deleteRenderbuffer(this.staticBuffer);
+    this.staticDepth = this.staticBuffer = null;
+  }
+
+  private prepareShadows(frame: RenderFrame3D, eye: Vec3, stats: RenderStats3D): void {
+    const gl = this.gl, n = this.shadowSize;
+    const planes = frustumPlanes(this.lightMatrix);
+    this.moving.length = this.scenery.length = 0;
+    for (const m of frame.meshes) {
+      if (!m.castShadow || m.renderLayer === "viewmodel" || m.opacity < 1 || m.material.opacity < 1 || m.material.alphaMode === "BLEND") continue;
+      (m.staticShadow && m.material.alphaMode !== "MASK" ? this.scenery : this.moving).push(m);
+    }
+    const draw = (casters: Mesh3D[]) => {
+      for (const group of this.groups(casters, planes, true, eye, stats)) {
+        const m = group.material, u = this.depth.uniforms;
+        const map = m.alphaMode === "MASK" ? m.map : null;
+        this.bindTexture(map, 0);
+        gl.uniform1i(u.uMap, 0);
+        gl.uniform1f(u.uHasMap, map && !map.disposed ? 1 : 0);
+        gl.uniform1f(u.uAlphaCutoff, m.alphaMode === "MASK" ? m.alphaCutoff : -1);
+        gl.uniform1f(u.uOpacity, m.opacity);
+        this.draw(group);
+        stats.shadowDrawCalls++;
+      }
+    };
+    if (this.scenery.length) {
+      const changed = this.depthKey.changed(this.scenery, this.lightMatrix);
+      if (!this.staticDepth || changed) {
+        if (!this.staticDepth) {
+          this.staticDepth = gl.createFramebuffer();
+          this.staticBuffer = gl.createRenderbuffer();
+          gl.bindRenderbuffer(gl.RENDERBUFFER, this.staticBuffer);
+          gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, n, n);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.staticDepth);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.staticBuffer);
+          gl.drawBuffers([gl.NONE]);
+          gl.readBuffer(gl.NONE);
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            this.dropStaticDepth();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFramebuffer);
+            gl.clear(gl.DEPTH_BUFFER_BIT);
+            draw(this.scenery);
+            draw(this.moving);
+            return;
+          }
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.staticDepth);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        draw(this.scenery);
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.staticDepth);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.shadowFramebuffer);
+      gl.blitFramebuffer(0, 0, n, n, 0, 0, n, n, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFramebuffer);
+    } else {
+      if (this.staticDepth) this.dropStaticDepth();
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    }
+    draw(this.moving);
+    this.scenery.length = this.moving.length = 0;
   }
   private groups(
     meshes: readonly Mesh3D[],
@@ -335,7 +417,9 @@ export class WebGL3DStage {
         continue;
       }
       const mirrored = determinant < 0,
-        key = `${mesh.geometry.id}:${mesh.material.id}:${mesh.receiveShadow}:${mirrored}:${mesh.material.doubleSided}`;
+        key = shadow && mesh.material.alphaMode !== "MASK"
+          ? `${mesh.geometry.id}:${mirrored}:${mesh.material.doubleSided}`
+          : `${mesh.geometry.id}:${mesh.material.id}:${mesh.receiveShadow}:${mirrored}:${mesh.material.doubleSided}`;
       if (!shadow) {
         stats.meshes++;
         stats.triangles += mesh.geometry.indices.length / 3;
@@ -489,7 +573,6 @@ export class WebGL3DStage {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFramebuffer);
       gl.viewport(0, 0, this.shadowSize, this.shadowSize);
       gl.clearDepth(1);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.useProgram(this.depth.program);
       gl.uniformMatrix4fv(
         this.depth.uniforms.uViewProjection,
@@ -498,21 +581,7 @@ export class WebGL3DStage {
       );
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1.5, 2);
-      for (const group of this.groups(
-        frame.meshes,
-        frustumPlanes(this.lightMatrix),
-        true,
-        eye,
-        stats,
-      )) {
-        const m = group.material, u = this.depth.uniforms;
-        this.bindTexture(m.map, 0);
-        gl.uniform1i(u.uMap, 0); gl.uniform1f(u.uHasMap, m.map && !m.map.disposed ? 1 : 0);
-        gl.uniform1f(u.uAlphaCutoff, m.alphaMode === "MASK" ? m.alphaCutoff : -1);
-        gl.uniform1f(u.uOpacity, m.opacity);
-        this.draw(group);
-        stats.shadowDrawCalls++;
-      }
+      this.prepareShadows(frame, eye, stats);
       gl.disable(gl.POLYGON_OFFSET_FILL);
     }
     this.targetDepth(width, height);
@@ -565,7 +634,7 @@ export class WebGL3DStage {
     gl.bindSampler(6, null);
     gl.uniform1i(u.uShadow, 6);
     gl.uniform1f(u.uShadowEnabled, environment.shadows ? 1 : 0);
-    gl.uniform1f(u.uShadowTexel, 1 / this.shadowSize);
+    gl.uniform1f(u.uShadowTexel, environment.shadowFilter === "linear" ? 0 : 1 / this.shadowSize);
     gl.uniform1f(u.uShadowBias, Math.max(0, environment.shadowBias));
     const lights = [...frame.lights]
         .sort((a, b) => lightScore(b, eye) - lightScore(a, eye))
@@ -649,6 +718,9 @@ export class WebGL3DStage {
       }
     }
     gl.depthRange(0, 1);
+    // The multisampled scene is cleared every frame. Tile GPUs can discard
+    // depth now, and the multisampled color after the resolve.
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFramebuffer);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
@@ -664,6 +736,7 @@ export class WebGL3DStage {
       gl.COLOR_BUFFER_BIT,
       gl.NEAREST,
     );
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.depthMask(true);
     gl.disable(gl.DEPTH_TEST);
@@ -721,7 +794,7 @@ export class WebGL3DStage {
       }
     }
     return { geometries: this.geometries.size, textures: this.textures.size, geometryBytes, textureBytes,
-      instanceBytes: this.instanceData.byteLength, targetBytes: this.depthWidth * this.depthHeight * 8 * Math.min(4, this.gl.getParameter(this.gl.MAX_SAMPLES)) + this.shadowSize ** 2 * 4 };
+      instanceBytes: this.instanceData.byteLength, targetBytes: this.depthWidth * this.depthHeight * 8 * this.samples + this.shadowSize ** 2 * (this.staticDepth ? 8 : 4) };
   }
   destroy(): void {
     const gl = this.gl;
@@ -729,6 +802,7 @@ export class WebGL3DStage {
     this.geometries.clear();
     for (const gpu of this.textures.values()) gl.deleteTexture(gpu.handle);
     this.textures.clear();
+    this.dropStaticDepth();
     gl.deleteBuffer(this.instanceBuffer);
     gl.deleteProgram(this.mesh.program);
     gl.deleteProgram(this.depth.program);
@@ -748,4 +822,27 @@ function lightScore(
     light.intensity /
     (1 + (m[12] - eye.x) ** 2 + (m[13] - eye.y) ** 2 + (m[14] - eye.z) ** 2)
   );
+}
+
+/** Exact comparisons, no identity-only cache hits for in-place transform edits. */
+export class StaticShadowKey {
+  private values: number[] = [];
+  changed(meshes: readonly Mesh3D[], light: Mat4): boolean {
+    let index = 0, dirty = false;
+    const add = (value: number) => {
+      if (this.values[index] !== value) dirty = true;
+      this.values[index++] = value;
+    };
+    for (let j = 0; j < 16; j++) add(light[j]);
+    for (const mesh of meshes) {
+      add(mesh.geometry.id);
+      add(mesh.geometry.version);
+      add(+mesh.material.doubleSided);
+      add(+mesh.frustumCulled);
+      for (let j = 0; j < 16; j++) add(mesh.worldMatrix[j]);
+    }
+    if (index !== this.values.length) dirty = true;
+    this.values.length = index;
+    return dirty;
+  }
 }

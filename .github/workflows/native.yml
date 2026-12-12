@@ -51,7 +51,7 @@ jobs:
       - name: The committed Wasm kernel matches the source
         run: |
           bun kernel/build.ts --web-only
-          git diff --exit-code -- src/kernel/kernel.wasm.ts src/kernel/physics.wasm
+          git diff --exit-code -- src/kernel/kernel.wasm.ts src/kernel/physics.wasm src/kernel/audio.wasm
 
   host-linux:
     name: Host (Linux, V8, lavapipe)

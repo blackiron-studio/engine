@@ -96,6 +96,14 @@ export function definePoints(sprite: string, named: Record<string, readonly [num
 /** A named point of a sprite frame, or undefined. */
 export const pointOf = (sprite: string, name: string): readonly [number, number] | undefined => points.get(sprite)?.[name];
 
+export function spriteSetMetadata() {
+  return {
+    sets: [...sets.values()].map(({ events, ...set }) => ({ ...set, events: [...events] })),
+    hitboxes: [...hitboxes],
+    points: [...points],
+  };
+}
+
 export function resetAnimationSets(): void {
   sets.clear();
   hitboxes.clear();

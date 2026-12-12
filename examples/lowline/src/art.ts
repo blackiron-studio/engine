@@ -1287,3 +1287,60 @@ defineSprite("ll.ui.needle", { w: 60, h: 8, density: 3, origin: [6 / 60, 0.5] },
   v.fill(path().polygon([[2, 4], [6, 1.6], [58, 3.6], [58, 4.4], [6, 6.4]]), "#ffffff");
   v.circle(6, 4, 3.6, "#ffffff");
 });
+
+// A reflection stamp is reused in road space, under the lane paint and moving cars.
+defineVariants("ll.wet", 3, { w: 136, h: 92, density: 1.5 }, (p, { rng }) => {
+  const v = pen(p);
+  v.ellipse(
+    68,
+    46,
+    65,
+    44,
+    radial(
+      68,
+      46,
+      65,
+      [
+        [0, "#ffffff96"],
+        [1, "#ffffff00"],
+      ],
+      44,
+    ),
+  );
+  for (let i = 0; i < 145; i++) {
+    const t = rng.range(-1, 1),
+      x = 68 + rng.range(-40, 40) * (1 - Math.abs(t) * 0.65);
+    const y = 46 + t * 43;
+    v.ellipse(x, y, rng.range(1, 21), rng.range(0.35, 1.35), "#ffffff", { opacity: rng.range(0.1, 0.83) * (1 - t * t) });
+  }
+});
+defineSprite("ll.splash", { w: 26, h: 18, density: 2 }, (p) => {
+  const v = pen(p);
+  v.stroke(path().ellipseArc(13, 10, 11, 6, 0.3, 5.8), 1, "#c0f1ff");
+  v.circle(17, 5, 1.1, "#ffffff");
+});
+defineSprite("ll.rain", { w: 8, h: 26 }, (p) =>
+  pen(p).line(
+    1,
+    1,
+    7,
+    25,
+    1.2,
+    linear(1, 1, 7, 25, [
+      [0, "#87bdea00"],
+      [1, "#b6f1ff"],
+    ]),
+  ),
+);
+defineSprite("ll.extractor", { w: 20, h: 20, density: 2 }, (p) => {
+  const v = pen(p);
+  v.circle(10, 10, 9, "#141d2a");
+  for (let i = 0; i < 5; i++) {
+    v.save()
+      .translate(10, 10)
+      .rotate(i * Math.PI * 0.4);
+    v.fill(path().moveTo(0, 0).quadTo(1, -8, 6, -6).lineTo(8, -2).close(), "#8cb1bd");
+    v.restore();
+  }
+  v.circle(10, 10, 2, "#f6d29a");
+});

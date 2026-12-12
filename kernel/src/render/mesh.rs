@@ -39,6 +39,8 @@ struct TextureData {
 }
 #[derive(Clone,Deserialize,Serialize)]
 struct MeshData {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instances: Vec<f64>,
     geometry: u32,
     maps: [u32; 4],
     uniforms: Vec<f32>,
@@ -144,8 +146,8 @@ impl Packet {
         if json.len() > 64 * 1024 * 1024 {
             return Err("3D packet too large".into());
         }
-        let p: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        if p.version != 1 || p.meshes.len() > 100000 || !(128..=4096).contains(&p.shadow_size) {
+        let mut p: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if !matches!(p.version, 1 | 2) || p.meshes.len() > 100000 || !(128..=4096).contains(&p.shadow_size) {
             return Err("Invalid 3D protocol header".into());
         }
         for g in &p.geometries {
@@ -189,6 +191,38 @@ impl Packet {
             if m.uniforms.len() != UNIFORM_FLOATS || m.uniforms.iter().any(|v| !v.is_finite()) {
                 return Err("Invalid 3D uniforms".into());
             }
+        }
+        if p.version == 2 {
+            // Expand before coalescing so retained resources and draw ordering
+            // use the same validated representation as the original protocol.
+            let mut meshes = Vec::with_capacity(p.meshes.len());
+            for mut base in p.meshes {
+                let run = std::mem::take(&mut base.instances);
+                if meshes.len() >= 100000 || (base.blend && !run.is_empty()) {
+                    return Err("Invalid mesh run".into());
+                }
+                let index = meshes.len();
+                meshes.push(base);
+                let mut values = run.into_iter();
+                while let Some(bits) = values.next() {
+                    let mask = bits as u32;
+                    if bits != mask as f64 || meshes.len() >= 100000 {
+                        return Err("Invalid mesh mask or count".into());
+                    }
+                    let mut instance = meshes[index].clone();
+                    for i in 0..32 {
+                        if mask & (1 << i) == 0 { continue; }
+                        let v = values.next().ok_or("Truncated mesh run")? as f32;
+                        if !v.is_finite() { return Err("Invalid mesh transform".into()); }
+                        instance.uniforms[16 + i] = v;
+                    }
+                    meshes.push(instance);
+                }
+            }
+            p.version = 1;
+            p.meshes = meshes;
+        } else if p.meshes.iter().any(|m| !m.instances.is_empty()) {
+            return Err("Unexpected mesh run".into());
         }
         Ok(p)
     }
@@ -716,7 +750,7 @@ mod tests {
         let adapter=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter required");
         let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(),None)).unwrap();
         let mut stage=MeshStage::new(&device,&queue,1);
-        let packet=||Packet {version:1,geometries:vec![GeometryData{id:1,positions:vec![0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],normals:vec![0.0;9],uvs:vec![0.0;6],indices:vec![0,1,2]}],textures:vec![],meshes:vec![MeshData{geometry:1,maps:[0;4],uniforms:vec![0.0;UNIFORM_FLOATS],blend:false,shadow:true,viewmodel:false}],shadows:true,shadow_size:128};
+        let packet=||Packet {version:1,geometries:vec![GeometryData{id:1,positions:vec![0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],normals:vec![0.0;9],uvs:vec![0.0;6],indices:vec![0,1,2]}],textures:vec![],meshes:vec![MeshData{instances:vec![],geometry:1,maps:[0;4],uniforms:vec![0.0;UNIFORM_FLOATS],blend:false,shadow:true,viewmodel:false}],shadows:true,shadow_size:128};
         stage.submit(&device,&queue,packet()).unwrap();
         let uniform=stage.draws[0].uniform.clone();let bind=stage.draws[0].main.clone();let vertex=stage.geometries[&1].vertices.clone();
         for _ in 0..120 { stage.submit(&device,&queue,packet()).unwrap(); }
@@ -755,7 +789,7 @@ mod tests {
                 indices: vec![0, 1, 2],
             }],
             textures: vec![],
-            meshes: vec![MeshData { geometry: 1, maps: [0; 4], uniforms, blend: false, shadow: false, viewmodel: false }],
+            meshes: vec![MeshData { instances: vec![], geometry: 1, maps: [0; 4], uniforms, blend: false, shadow: false, viewmodel: false }],
             shadows: false,
             shadow_size: 128,
         }).unwrap();
@@ -824,7 +858,7 @@ mod tests {
             }],
             textures: vec![],
             meshes: vec![first, second].into_iter().map(|uniforms| MeshData {
-                geometry: 1, maps: [0; 4], uniforms, blend: false, shadow: true, viewmodel: false,
+                instances: vec![], geometry: 1, maps: [0; 4], uniforms, blend: false, shadow: true, viewmodel: false,
             }).collect(),
             shadows: true, shadow_size: 128,
         }).unwrap();
@@ -881,7 +915,7 @@ mod tests {
             uniforms[174] = 1.0;
             uniforms[175] = 1.0;
             uniforms[176] = glow;
-            MeshData { geometry: 1, maps, uniforms, blend, shadow: false, viewmodel: false }
+            MeshData { instances: vec![], geometry: 1, maps, uniforms, blend, shadow: false, viewmodel: false }
         };
         let groups = batch_meshes(vec![
             mesh(0.0, 1.0, 0.0, false, [0; 4]),
@@ -911,9 +945,27 @@ mod tests {
         assert!(Packet::parse(&coalesce(first,empty).unwrap()).unwrap().geometries.is_empty());
     }
     #[test]
+    fn compressed_runs_use_the_first_matrix_as_base_and_validate_lengths() {
+        let packet = |instances: Vec<f64>| serde_json::json!({
+            "version":2,"geometries":[],"textures":[],"meshes":[{
+                "geometry":1,"maps":[0,0,0,0],"uniforms":vec![0;180],
+                "blend":false,"shadow":true,"instances":instances
+            }]
+        }).to_string();
+        let p = Packet::parse(&packet(vec![4096., 5., 2147483648., 7., 0.])).unwrap();
+        assert_eq!(p.meshes.len(), 4);
+        assert_eq!(p.meshes[1].uniforms[28], 5.);
+        assert_eq!(p.meshes[2].uniforms[28], 0.);
+        assert_eq!(p.meshes[2].uniforms[47], 7.);
+        assert_eq!(p.meshes[3].uniforms[47], 0.);
+        for bad in [vec![2.], vec![-1.], vec![0.1], vec![1.,1e80], vec![0.;100000]] {
+            assert!(Packet::parse(&packet(bad)).is_err());
+        }
+    }
+    #[test]
     fn packet_rejects_wrong_version_and_invalid_geometry() {
         assert!(
-            Packet::parse(r#"{"version":2,"geometries":[],"textures":[],"meshes":[]}"#).is_err()
+            Packet::parse(r#"{"version":3,"geometries":[],"textures":[],"meshes":[]}"#).is_err()
         );
         assert!(Packet::parse(r#"{"version":1,"geometries":[{"id":1,"positions":[0,0,0],"normals":[0,1,0],"uvs":[0,0],"indices":[0,1,2]}],"textures":[],"meshes":[]}"#).is_err());
         assert!(

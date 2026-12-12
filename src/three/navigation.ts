@@ -1,3 +1,4 @@
+import { MinHeap } from "../core/grid.ts";
 import { Vec3 } from "./math.ts";
 /** Sampled 2.5D navigation surface for walkers. null blocks a cell; height changes obey maxStep.
  * Bake with agent-radius clearance in sampleHeight. Overlapping floors require separate grids.
@@ -27,6 +28,9 @@ export class NavigationGrid3D {
     )
       throw new RangeError("Invalid navigation grid");
     this.heights = new Float32Array(width * depth);
+    this.cost = new Uint32Array(width * depth);
+    this.parents = new Int32Array(width * depth);
+    this.stamps = new Int32Array(width * depth);
     for (let z = 0; z < depth; z++)
       for (let x = 0; x < width; x++) {
         const h = sampleHeight(
@@ -52,65 +56,65 @@ export class NavigationGrid3D {
       this.originZ + (Math.floor(i / this.width) + 0.5) * this.cellSize,
     );
   }
-  findPath(
-    from: Readonly<Vec3>,
-    to: Readonly<Vec3>,
-    maxVisited = 4096,
-  ): Vec3[] {
-    const start = this.cell(from),
-      end = this.cell(to);
-    if (
-      start < 0 ||
-      end < 0 ||
-      !Number.isFinite(this.heights[start]) ||
-      !Number.isFinite(this.heights[end])
-    )
-      return [];
-    const distance = (i: number) =>
-      Math.abs((i % this.width) - (end % this.width)) +
-      Math.abs(Math.floor(i / this.width) - Math.floor(end / this.width));
-    const open = [start],
-      cost = new Map([[start, 0]]),
-      parent = new Map<number, number>(),
-      closed = new Set<number>();
-    while (open.length && closed.size < maxVisited) {
-      open.sort(
-        (a, b) => cost.get(b)! + distance(b) - cost.get(a)! - distance(a),
-      );
-      const at = open.pop()!;
-      if (at === end) {
-        const path = [at];
-        while (parent.has(path[0])) path.unshift(parent.get(path[0])!);
-        return path.map((i) => this.point(i));
-      }
-      if (closed.has(at)) continue;
-      closed.add(at);
-      const x = at % this.width,
-        z = Math.floor(at / this.width);
-      for (const [dx, dz] of [
-        [1, 0],
-        [-1, 0],
-        [0, 1],
-        [0, -1],
-      ]) {
-        const nx = x + dx,
-          nz = z + dz;
-        if (nx < 0 || nz < 0 || nx >= this.width || nz >= this.depth) continue;
-        const next = nz * this.width + nx;
-        if (
-          !Number.isFinite(this.heights[next]) ||
-          Math.abs(this.heights[next] - this.heights[at]) > this.maxStep ||
-          closed.has(next)
-        )
-          continue;
-        const c = cost.get(at)! + 1;
-        if (c < (cost.get(next) ?? Infinity)) {
-          cost.set(next, c);
-          parent.set(next, at);
-          open.push(next);
-        }
-      }
+  private open = new MinHeap();
+  private readonly cost: Uint32Array;
+  private readonly parents: Int32Array;
+  // A positive stamp marks a queued cell, its negation marks a settled cell.
+  private readonly stamps: Int32Array;
+  private generation = 0;
+
+  findPath(from: Readonly<Vec3>, to: Readonly<Vec3>, maxVisited = 4096): Vec3[] {
+    return this.search(from, to, maxVisited).path;
+  }
+
+  /** Like findPath, with an explicit distinction between a sealed route and a visit limit. */
+  search(from: Readonly<Vec3>, to: Readonly<Vec3>, maxVisited = 4096): {
+    path: Vec3[];
+    visited: number;
+    status: "found" | "unreachable" | "exhausted" | "invalid";
+  } {
+    const start = this.cell(from), end = this.cell(to);
+    if (!Number.isFinite(this.heights[start]) || !Number.isFinite(this.heights[end]) || !(maxVisited >= 0))
+      return { path: [], visited: 0, status: "invalid" };
+    if (++this.generation > 0x7fffffff) {
+      this.stamps.fill(0);
+      this.generation = 1;
     }
-    return [];
+    const { open, cost, parents, stamps, generation, width, heights } = this;
+    const tx = end % width, tz = Math.floor(end / width);
+    open.clear();
+    open.push(start, 0);
+    stamps[start] = generation;
+    cost[start] = 0;
+    let visited = 0;
+    const enqueue = (at: number, next: number) => {
+      const c = cost[at] + 1;
+      if (stamps[next] === -generation || (stamps[next] === generation && c >= cost[next]) ||
+          !Number.isFinite(heights[next]) || Math.abs(heights[next] - heights[at]) > this.maxStep) return;
+      stamps[next] = generation;
+      parents[next] = at;
+      cost[next] = c;
+      const h = Math.abs(next % width - tx) + Math.abs(Math.floor(next / width) - tz);
+      // Break ties toward the goal without changing the order of distinct f scores.
+      open.push(next, (c + h) * (width + this.depth) + h);
+    };
+    while (open.size) {
+      const at = open.pop();
+      if (stamps[at] === -generation) continue;
+      if (visited >= maxVisited) return { path: [], visited, status: "exhausted" };
+      visited++;
+      if (at === end) {
+        const path = [this.point(end)];
+        for (let i = end; i !== start;) path.push(this.point(i = parents[i]));
+        return { path: path.reverse(), visited, status: "found" };
+      }
+      stamps[at] = -generation;
+      const x = at % width;
+      if (x + 1 < width) enqueue(at, at + 1);
+      if (x > 0) enqueue(at, at - 1);
+      if (at + width < heights.length) enqueue(at, at + width);
+      if (at >= width) enqueue(at, at - width);
+    }
+    return { path: [], visited, status: "unreachable" };
   }
 }

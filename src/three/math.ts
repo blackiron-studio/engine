@@ -130,23 +130,27 @@ export function mat4Compose(
   out[15] = 1;
   return out;
 }
-export function mat4Invert(out: Mat4, a: ArrayLike<number>): boolean {
-  const m = Array.from({ length: 4 }, (_, row) =>
-    Array.from({ length: 8 }, (_, col) =>
-      col < 4 ? a[col * 4 + row] : Number(col - 4 === row),
-    ),
-  );
+export function mat4Invert(out: Mat4, a: ArrayLike<number>, scratch?: Float64Array[]): boolean {
+  const m = scratch ?? [new Float64Array(8), new Float64Array(8), new Float64Array(8), new Float64Array(8)];
+  for (let row = 0; row < 4; row++)
+    for (let col = 0; col < 4; col++) {
+      m[row][col] = a[col * 4 + row];
+      m[row][col + 4] = Number(col === row);
+    }
   for (let col = 0; col < 4; col++) {
     let pivot = col;
     for (let row = col + 1; row < 4; row++)
       if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
     if (Math.abs(m[pivot][col]) < 1e-12) return false;
-    [m[col], m[pivot]] = [m[pivot], m[col]];
+    const pivotRow = m[pivot];
+    m[pivot] = m[col];
+    m[col] = pivotRow;
     const d = m[col][col];
     for (let k = 0; k < 8; k++) m[col][k] /= d;
     for (let row = 0; row < 4; row++)
       if (row !== col) {
         const f = m[row][col];
+        if (f === 0) continue;
         for (let k = 0; k < 8; k++) m[row][k] -= f * m[col][k];
       }
   }

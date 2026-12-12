@@ -124,3 +124,23 @@ describe("Wisp Hollow rules", () => {
     expect(Math.hypot((w1 as typeof w).x - s.player.x, (w1 as typeof w).y - s.player.y)).toBeLessThan(d0);
   });
 });
+
+test("bringing three embers back heals once without reducing the score", () => {
+  const s = createGame("shrine");
+  s.score = 3;
+  s.player.lives = 1;
+  const step = () => tick(s, { x: 0, y: 0 }, 1 / 60).filter((e) => e.type === "blessing");
+  expect(step()).toHaveLength(0);
+  s.player.y = WORLD_H / 2 - 100;
+  expect(step()).toHaveLength(1);
+  expect(step()).toHaveLength(0);
+  expect(s.score).toBe(3);
+  expect(s.player.lives).toBe(2);
+  expect(s.blessing).toBeGreaterThan(2);
+  const x = s.player.x;
+  s.wisps[0].x = x;
+  s.wisps[0].y = s.player.y - 16;
+  tick(s, { x: 1, y: 0 }, 1 / 60);
+  expect(s.player.x).toBeGreaterThan(x);
+  expect(s.player.lives).toBe(2);
+});

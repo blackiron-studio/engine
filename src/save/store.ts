@@ -100,27 +100,29 @@ export class Store<T> {
 
   /** The saved document, migrated if needed, or a fresh initial one. */
   load(): T {
+    return this.loadResult().data;
+  }
+
+  /** Inspect the reason for a fresh document before choosing whether to autosave it. */
+  loadResult(): { data: T; status: "loaded" | "migrated" | "missing" | "corrupt" | "future" | "unsupported" } {
     const raw = this.backend.get(this.key);
-    if (raw === null) return this.opts.initial();
-    let env: Envelope;
+    if (raw === null) return { data: this.opts.initial(), status: "missing" };
+    const corrupt = () => ({ data: this.opts.initial(), status: "corrupt" as const });
     try {
-      env = JSON.parse(raw) as Envelope;
+      const env = JSON.parse(raw) as Envelope;
+      if (!env || typeof env !== "object" || !Number.isSafeInteger(env.v) || env.v < 0 || !("data" in env)) return corrupt();
+      if (env.v > this.version) return { data: this.opts.initial(), status: "future" };
+      let data: unknown = env.data;
+      for (let v = env.v; v < this.version; v++) {
+        const next = this.opts.migrate?.(data, v);
+        if (next == null) return { data: this.opts.initial(), status: "unsupported" };
+        data = next;
+      }
+      if (this.opts.validate && !this.opts.validate(data)) return corrupt();
+      return { data: data as T, status: env.v === this.version ? "loaded" : "migrated" };
     } catch {
-      return this.opts.initial();
+      return corrupt();
     }
-    if (!env || typeof env !== "object" || typeof env.v !== "number") return this.opts.initial();
-    let data: unknown = env.data;
-    let v = env.v;
-    while (v < this.version) {
-      if (!this.opts.migrate) return this.opts.initial();
-      const next = this.opts.migrate(data, v);
-      if (next === null) return this.opts.initial();
-      data = next;
-      v++;
-    }
-    if (v > this.version) return this.opts.initial();
-    if (this.opts.validate && !this.opts.validate(data)) return this.opts.initial();
-    return data as T;
   }
 
   save(data: T): boolean {

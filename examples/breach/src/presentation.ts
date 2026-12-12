@@ -1,3 +1,4 @@
+import { buildGantries } from "./gantries.ts";
 import {
   Geometry3D,
   Material3D,
@@ -249,6 +250,7 @@ export class BreachArt {
   readonly relayLamps: Material3D[] = [];
   readonly relayLights: PointLight3D[] = [];
   readonly relayBeams: Mesh3D[] = [];
+  private readonly gantries: ReturnType<typeof buildGantries>;
   readonly rotor: Node3D;
   readonly beacons: Mesh3D[] = [];
   readonly weaponRoot = new Node3D();
@@ -275,7 +277,7 @@ export class BreachArt {
     this.ring = own(Geometry3D.torus(1, 0.055, 40, 8));
     const surf = this.surf;
     this.s = {
-      floor: surf(SURFACES.floor(), { roughness: 0.95 }),
+      floor: surf(SURFACES.floor(), { roughness: 0.44, metallic: 0.42 }),
       concrete: surf(SURFACES.concrete()),
       darkConcrete: surf(SURFACES.darkConcrete()),
       panel: surf(SURFACES.panel(), { metallic: 0.3, roughness: 0.95 }),
@@ -569,6 +571,10 @@ export class BreachArt {
     root.add(new PointLight3D(P.cyan, 16, 11)).setPosition(0, 4.2, -5);
     root.add(new PointLight3D(0xffa860, 14, 12)).setPosition(0, 6.8, 21);
     for (const sg of [-1, 1]) root.add(new PointLight3D(0x9fd8ff, 9, 9)).setPosition(sg * 22.5, 4.6, 8);
+    this.gantries = buildGantries(scene, s.panel, s.panelOrange);
+    for (const mesh of root.findAll(Mesh3D)) {
+      if (mesh.castShadow && mesh.parent !== this.rotor) mesh.staticShadow = true;
+    }
     this.muzzleLight = new PointLight3D(0xffc070, 0, 6);
 
     // ------------------------------------------------------------ first-person weapons
@@ -609,6 +615,7 @@ export class BreachArt {
 
   /** Visual swap when a relay comes back online: lamp, ring, beam and light go cyan. */
   activateRelay(i: number): void {
+    this.gantries.activate(i);
     const lamp = this.relayLamps[i];
     lamp.color = lamp.emissive = P.cyan;
     for (const c of this.relays[i].children)
@@ -620,6 +627,7 @@ export class BreachArt {
 
   /** Animated accents: beacons blink, relay beams pulse. */
   animate(time: number): void {
+    this.gantries.animate(time);
     const on = Math.sin(time * 3.1) > 0.55;
     for (const b of this.beacons) b.visible = on;
     for (const [i, beam] of this.relayBeams.entries()) beam.setScale(0.05 + Math.sin(time * 4 + i) * 0.012, 1.3, 0.05 + Math.sin(time * 4 + i) * 0.012);

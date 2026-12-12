@@ -276,7 +276,7 @@ export class LowlineScene extends Scene {
     this.marker.x = r.objective.x;
     this.marker.y = r.objective.y;
     this.marker.visible =
-      r.phase === "playing" && r.mission !== 2 && !r.freeRoam;
+      r.phase === "playing" && r.mission !== 2 && r.marked;
   }
   get diagnostics() {
     const r = this.run;
@@ -417,7 +417,7 @@ export class LowlineHUD extends Node2D {
     for (const car of r.cars.filter((c) => c.kind === "police" && r.heat > 0)) {
       ctx.sprite("ll.fx.dot", x + car.motor.x * k, y + car.motor.y * k, { sx: 0.9, sy: 0.9, tint: flash ? C.coral : 0x5a8dff, smooth: true });
     }
-    if (!r.freeRoam) {
+    if (r.marked) {
       const goal = r.objective,
         pulse = 1 + ((this.t * 1.2) % 1) * 1.6;
       ctx.sprite("__ring", x + goal.x * k, y + goal.y * k, { sx: pulse * 0.32, sy: pulse * 0.32, tint: C.gold, alpha: 1 - ((this.t * 1.2) % 1), smooth: true });
@@ -605,7 +605,7 @@ export class LowlineHUD extends Node2D {
     text(bl, r.freeRoam ? "FREE ROAM" : "DISPATCH  /  " + String(Math.min(r.mission + 1, 4)).padStart(2, "0"), 48, 600, 11, C.mint, "left", 800);
     if (!r.freeRoam)
       for (let i = 0; i < 4; i++) bl.rect(470 + i * 20, 604, 14, 4, i < r.mission ? C.mint : i === r.mission ? C.gold : 0x33465a);
-    text(bl, r.freeRoam ? "Explore the city" : r.objectiveText, 48, 621, 24, C.paper, "left", 800);
+    text(bl, r.objectiveText, 48, 621, 24, C.paper, "left", 800);
     text(bl, this.detail(false), 48, 662, 13, C.muted, "left", 600);
     // Speedometer.
     panel(br, 1048, 560, 204, 134);
@@ -638,14 +638,14 @@ export class LowlineHUD extends Node2D {
       tc.rect(457, 58, 360 * (r.busted > 0 ? r.busted / 5 : r.escape / 8), 4, r.busted > 0 ? C.coral : C.mint);
       this.sirens(screen, W, H);
     }
-    if (r.noticeTime > 0) {
+    if (r.noticeTime > 0 && (r.mission !== 0 || !!r.heat || r.touch)) {
       const a = Math.min(1, r.noticeTime * 2);
       bc.sprite("ll.ui.shadow", 640, 533, { sx: 740 / 36, sy: 50 / 36, alpha: 0.5 * a, smooth: true });
       bc.rect(280, 512, 720, 40, C.ink, 0.9 * a);
       bc.rect(280, 512, 720, 1, C.gold, 0.6 * a);
       text(bc, r.notice, 640, 525, 13, C.paper, "center", 700, a);
     }
-    if (!r.freeRoam && r.mission !== 2) {
+    if (r.marked && r.mission !== 2) {
       const { x: sx, y: sy } = g.toUI(...g.camera.worldToScreen(r.objective.x, r.objective.y));
       if (sx < 50 || sx > W - 280 || sy < 100 || sy > H - 190) this.pointer(ctx, sx, sy, Math.max(72, Math.min(W - 330, sx)), Math.max(125, Math.min(H - 240, sy)));
     }
@@ -664,6 +664,10 @@ export class LowlineHUD extends Node2D {
   /** What to do next, in the words of the controls in hand. */
   private detail(touch: boolean): string {
     const r = this.game.run;
+    if (r.freeRoam && r.marked) {
+      if (r.parcel) return touch ? "Avoid damage. Tap DELIVER at Records." : "Avoid damage. Press E at Northstar Records.";
+      return touch ? "Tap COLLECT for a fragile delivery." : "Press E at the market for a fragile delivery.";
+    }
     if (r.freeRoam) return touch ? "Drive any civilian car. Pause for a new dispatch." : "Drive any civilian car. H horn / R new dispatch.";
     return r.mission === 0
       ? touch
@@ -768,7 +772,7 @@ export class LowlineHUD extends Node2D {
     text(screen, r.freeRoam ? "FREE ROAM" : "DISPATCH  /  " + String(Math.min(r.mission + 1, 4)).padStart(2, "0"), dx + 20, labelY, 11, C.mint, "left", 800);
     if (!r.freeRoam)
       for (let i = 0; i < 4; i++) screen.rect(dx + dw - 22 - (4 - i) * 20, labelY + 5, 14, 4, i < r.mission ? C.mint : i === r.mission ? C.gold : 0x33465a);
-    text(screen, r.freeRoam ? "Explore the city" : r.objectiveText, dx + 20, dy + (compact ? 29 : 37), compact ? 20 : 24, C.paper, "left", 800);
+    text(screen, r.objectiveText, dx + 20, dy + (compact ? 29 : 37), compact ? 20 : 24, C.paper, "left", 800);
     text(screen, this.detail(touch), dx + 20, dy + (compact ? 58 : 78), 13, C.muted, "left", 600);
     // Pursuit bar: between pause and cash where there is room, else under the dispatch card.
     if (r.heat) {
@@ -786,7 +790,7 @@ export class LowlineHUD extends Node2D {
       this.sirens(screen, W, H);
     }
     // Notices sit low between the thumbs, wrapped to the room there.
-    if (r.noticeTime > 0) {
+    if (r.noticeTime > 0 && (r.mission !== 0 || !!r.heat || r.touch)) {
       const a = Math.min(1, r.noticeTime * 2),
         left = il + (touch ? 240 : m),
         right = W - ir - (touch ? 300 : m),
@@ -806,7 +810,7 @@ export class LowlineHUD extends Node2D {
       lines.forEach((line, i) => text(screen, line, nx + nw / 2, ny + 11 + i * lh, 13, head && i === 0 ? C.gold : C.paper, "center", head && i === 0 ? 800 : 700, a));
     }
     // The objective badge keeps to the open middle of the screen.
-    if (!r.freeRoam && r.mission !== 2) {
+    if (r.marked && r.mission !== 2) {
       const { x: sx, y: sy } = g.toUI(...g.camera.worldToScreen(r.objective.x, r.objective.y)),
         x0 = cx + cw + 50,
         x1 = W - ir - (touch ? 320 : m + 50),

@@ -15,8 +15,8 @@ func blackironLog(_ message: String) {
     func now() -> Double
     func log(_ level: String, _ message: String)
     func storageGet(_ key: String) -> JSValue
-    func storageSet(_ key: String, _ value: String)
-    func storageRemove(_ key: String)
+    func storageSet(_ key: String, _ value: String) -> Bool
+    func storageRemove(_ key: String) -> Bool
     func loadBytes(_ path: String) -> JSValue
     func loadText(_ path: String) -> JSValue
     func loadImage(_ path: String) -> JSValue
@@ -135,8 +135,15 @@ func blackironLog(_ message: String) {
         return JSValue(nullIn: context)
     }
 
-    func storageSet(_ key: String, _ value: String) { defaults.set(value, forKey: "blackiron." + key) }
-    func storageRemove(_ key: String) { defaults.removeObject(forKey: "blackiron." + key) }
+    func storageSet(_ key: String, _ value: String) -> Bool {
+        defaults.set(value, forKey: "blackiron." + key)
+        // UserDefaults accepts changes synchronously and persists them asynchronously.
+        return defaults.string(forKey: "blackiron." + key) == value
+    }
+    func storageRemove(_ key: String) -> Bool {
+        defaults.removeObject(forKey: "blackiron." + key)
+        return defaults.object(forKey: "blackiron." + key) == nil
+    }
 
     private func resourceURL(_ path: String) -> URL? {
         guard let base = Bundle.main.resourceURL else { return nil }

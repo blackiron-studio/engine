@@ -110,6 +110,30 @@ async function run(): Promise<void> {
     if (renderer.stats3D.shadowDrawCalls < 1) errors.push("No shadow draws");
     const withShadows = new Uint8Array(800 * 600 * 4);
     gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, withShadows);
+    // A cached courtyard plus the dynamic sphere must match a full depth pass.
+    const scenery = scene.world3D.findAll(Mesh3D).filter(m => m.geometry === cube);
+    const setCache = (enabled: boolean) => {
+      for (const mesh of scenery) mesh.staticShadow = enabled;
+    };
+    const compareDepth = (reference: Uint8Array, label: string) => {
+      const actual = new Uint8Array(reference.length);
+      gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, actual);
+      if (actual.some((v, i) => Math.abs(v - reference[i]) > 1)) errors.push(label);
+    };
+    setCache(true);
+    draw();
+    draw();
+    if (renderer.stats3D.shadowDrawCalls !== 1) errors.push("Static casters resubmitted");
+    compareDepth(withShadows, "Cached depth changed scene pixels");
+    scenery[0].position.x += 1.25;
+    draw();
+    if (renderer.stats3D.shadowDrawCalls < 2) errors.push("Caster motion did not invalidate cache");
+    const moved = new Uint8Array(withShadows.length);
+    gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, moved);
+    setCache(false);
+    draw();
+    compareDepth(moved, "Rebuilt static depth differs from full pass");
+    scenery[0].position.x -= 1.25;
     scene.environment.shadows = false;
     draw();
     const withoutShadows = new Uint8Array(withShadows.length);

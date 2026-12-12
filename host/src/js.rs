@@ -258,6 +258,7 @@ impl Js {
             Val::Obj(vec![("geometries".into(), Val::Num(g as f64)), ("textures".into(), Val::Num(t as f64)), ("meshBytes".into(), Val::Num(bytes as f64))])
         }));
         let st = state.clone();
+        reg(e, "__blackironHost", "meshProtocol", Box::new(|_| Val::Num(2.0)));
         reg(e, "__blackironHost", "submit3D", Box::new(move |a| {
             let next=arg(a,0).text();let mut state=st.borrow_mut();
             state.mesh_packet=Some(match state.mesh_packet.take(){Some(previous)=>match blackiron_kernel::render::coalesce_mesh_packets(&previous,&next){Ok(packet)=>packet,Err(error)=>{log::error!("3D pending submission: {error}");next}},None=>next});

@@ -1,7 +1,7 @@
 import { Rng } from "@blackiron-studio/engine/core";
 import {
   Anchor, AnimatedSprite, AnimationPlayer, Area2D, Button, CharacterBody2D, Label, LightLayer, Light2D, Node2D,
-  RichText, RigidBody2D, Scene, ScrollContainer, Sprite, StateMachine, StaticBody2D, Tooltip,
+  RichText, RigidBody2D, Scene, ScrollContainer, Sprite, StateMachine, StaticBody2D, Tooltip, TouchControls,
 } from "@blackiron-studio/engine/scene";
 import { TitleScene, saves } from "./title.ts";
 
@@ -122,10 +122,14 @@ export class PlayScene extends Scene {
     const top = this.ui.add(new Anchor({ x: "left", y: "top", safe: 16 }));
     this.scoreLabel = top.add(new Label(`${this.playerName}   stars 0   crates 0`, 0, 0, { shadow: 0x000000 }));
     const right = this.ui.add(new Anchor({ x: "right", y: "top", safe: 16 }));
-    const menu = right.add(new Button("MENU", -120, 0, 120, 40, { onPress: () => this.app.scenes.change(new TitleScene(), { transition: "fade", duration: 0.6 }) }));
+    const menu = right.add(new Button("MENU", -120, 0, 120, 58, { onPress: () => this.app.scenes.change(new TitleScene(), { transition: "fade", duration: 0.6 }) }));
     this.ui.add(new Tooltip(menu, "Back to the title", { side: "below" }));
     const bottom = this.ui.add(new Anchor({ x: "right", y: "bottom", safe: 16 }));
     this.log = bottom.add(new ScrollContainer(-300, -170, 300, 150, { contentWidth: 280 }));
+    const controls=this.ui.add(new TouchControls({size:60,always:true,font:{family:"Instrument Sans",size:15},stick:{left:"left",right:"right",up:"up",down:"down"},buttons:[{action:"jump",label:"JUMP"}]}));
+    const layout=()=>{controls.visible=this.app.screen.touch;bottom.visible=!controls.visible;};
+    layout();
+    this.onResize=layout;
     this.addLog(`[b]${this.playerName}[/b] enters the yard.`);
     this.addLog("Click or tap to drop a [icon=crate] crate. R resets.");
   }
@@ -159,6 +163,10 @@ export class PlayScene extends Scene {
 
   override onPointerDown(x: number, y: number): void {
     if (this.hoveredControl) return;
+    if(this.app.pointer.type==="touch"){
+      const p=this.toUI(x,y);
+      if((p.x<this.uiWidth/2 && p.y>this.uiHeight*0.3) || (p.x>this.uiWidth-125 && p.y>this.uiHeight-125))return;
+    }
     const [wx, wy] = this.camera.screenToWorld(x, y);
     if (wx < TILE || wx > WORLD_W - TILE || wy > WORLD_H - TILE * 2) return;
     const crate = this.spawnCrate(wx, wy);

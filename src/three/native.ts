@@ -10,6 +10,9 @@ import {
 } from "./math.ts";
 /** Versioned retained-resource protocol consumed by Blackiron's wgpu stage, independent of the 2D vertex ABI. */
 export class Native3DEncoder {
+  constructor(private readonly protocol: 1 | 2 = 1) {}
+  private readonly inverse = mat4Identity();
+  private readonly scratch = Array.from({length: 4}, () => new Float64Array(8));
   private geometryVersions = new Map<Geometry3D, number>();
   private textureVersions = new Map<Texture3D, number>();
   encode(frame: RenderFrame3D | null): string {
@@ -60,14 +63,45 @@ export class Native3DEncoder {
         return score(b) - score(a);
       })
       .slice(0, 8);
-    const meshes = [];
+    type Entry = {
+      geometry: number; maps: number[]; uniforms: number[]; blend: boolean;
+      shadow: boolean; viewmodel: boolean; depth: number; instances?: number[];
+    };
+    const meshes: Entry[] = [];
+    let previous: (typeof frame.meshes)[number] | undefined;
     for (const mesh of frame.meshes) {
       const viewmodel = mesh.renderLayer === "viewmodel";
       const g = mesh.geometry,
         m = mesh.material;
       if (g.disposed || m.opacity <= 0 || mesh.opacity <= 0) continue;
-      const inverse = mat4Identity();
-      if (!mat4Invert(inverse, mesh.worldMatrix)) continue;
+      const inverse = this.inverse;
+      if (!mat4Invert(inverse, mesh.worldMatrix, this.scratch)) continue;
+      const base = meshes[meshes.length - 1];
+      // V2 keeps one complete record per compatible opaque run. Every following
+      // transform is a 32-bit change mask and its float values relative to that
+      // first record. Blended entries must remain independent until depth sort.
+      if (this.protocol === 2 && previous && !base.blend &&
+          previous.geometry === g && previous.material === m &&
+          previous.renderLayer === mesh.renderLayer &&
+          previous.receiveShadow === mesh.receiveShadow && previous.castShadow === mesh.castShadow &&
+          previous.tint === mesh.tint && previous.opacity === mesh.opacity &&
+          previous.glow === mesh.glow && mesh.uvRect.every((v, i) => previous!.uvRect[i] === v) &&
+          mirrored(mesh.worldMatrix) === (base.uniforms[107] === 1)) {
+        const run = base.instances ??= [];
+        const at = run.length;
+        run.push(0);
+        let mask = 0;
+        for (let i = 0; i < 32; i++) {
+          const value = i < 16 ? mesh.worldMatrix[i] : inverse[(i % 4) * 4 + ((i - 16) >> 2)];
+          if (value !== base.uniforms[i + 16]) {
+            mask |= 1 << i;
+            run.push(value);
+          }
+        }
+        run[at] = mask >>> 0;
+        continue;
+      }
+      previous = mesh;
       usedGeometry.add(g);
       if (this.geometryVersions.get(g) !== g.version) {
         geometries.push({
@@ -103,7 +137,7 @@ export class Native3DEncoder {
         return t.id;
       });
       // Uniform vectors: viewProjection, model, normal matrix, light matrix, then 16-byte fields.
-      const u = new Float32Array(160);
+      const u = new Float32Array(180);
       u.set(frame.camera.viewProjection, 0);
       u.set(mesh.worldMatrix, 16);
       for (let col = 0; col < 4; col++)
@@ -142,14 +176,10 @@ export class Native3DEncoder {
         maps.map((id) => (id ? 1 : 0)),
         100,
       );
-      const mm = mesh.worldMatrix,
-        det =
-          mm[0] * (mm[5] * mm[10] - mm[9] * mm[6]) -
-          mm[4] * (mm[1] * mm[10] - mm[9] * mm[2]) +
-          mm[8] * (mm[1] * mm[6] - mm[5] * mm[2]);
+      const mm = mesh.worldMatrix;
       const blend = m.opacity < 1 || m.alphaMode === "BLEND" || mesh.opacity < 1;
       u.set(
-        [lights.length, blend ? 1 : 0, m.doubleSided ? 1 : 0, det < 0 ? 1 : 0],
+        [lights.length, blend ? 1 : 0, m.doubleSided ? 1 : 0, mirrored(mm) ? 1 : 0],
         104,
       );
       for (let i = 0; i < lights.length; i++) {
@@ -161,8 +191,7 @@ export class Native3DEncoder {
       }
       // Point colors have a separate vector array in the packet (the uniform is extended below),
       // then the per-instance texture window and glow.
-      const uniforms = new Float32Array(180);
-      uniforms.set(u.subarray(0, 140));
+      const uniforms = u;
       for (let i = 0; i < lights.length; i++)
         uniforms.set(rgb(lights[i].color, lights[i].intensity), 140 + i * 4);
       uniforms.set(mesh.uvRect, 172);
@@ -186,7 +215,7 @@ export class Native3DEncoder {
         Number(a.viewmodel) - Number(b.viewmodel) || Number(a.blend) - Number(b.blend) || (a.blend ? b.depth - a.depth : 0),
     );
     return JSON.stringify({
-      version: 1,
+      version: this.protocol,
       geometries,
       textures,
       meshes,
@@ -194,4 +223,10 @@ export class Native3DEncoder {
       shadowSize: Math.min(4096, Math.max(128, Math.round(e.shadowMapSize))),
     });
   }
+}
+
+function mirrored(m: ArrayLike<number>): boolean {
+  return m[0] * (m[5] * m[10] - m[9] * m[6]) -
+         m[4] * (m[1] * m[10] - m[9] * m[2]) +
+         m[8] * (m[1] * m[6] - m[5] * m[2]) < 0;
 }

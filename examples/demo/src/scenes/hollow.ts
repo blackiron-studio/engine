@@ -5,7 +5,7 @@
 import { Rng } from "@blackiron-studio/engine/core";
 import { CloudShadows, Light2D, LightLayer, LightOccluder2D, Node2D, Sprite } from "@blackiron-studio/engine/scene";
 import { GROUND_GRID, GROUND_TILE } from "../look.ts";
-import { DARK_ID, type GameState, PATH_ID, WORLD, WORLD_H, WORLD_W } from "../game.ts";
+import { SHRINE, DARK_ID, type GameState, PATH_ID, WORLD, WORLD_H, WORLD_W } from "../game.ts";
 import { Fireflies, FogBanks, Pulse } from "../scenery.ts";
 
 export interface Hollow {
@@ -20,7 +20,7 @@ export interface Hollow {
 }
 
 /** Where the moon shrine stands. */
-export const SHRINE = { x: WORLD_W / 2, y: WORLD_H / 2 - 100 } as const;
+export { SHRINE };
 
 const hashOf = (x: number, y: number): number => Math.abs(Math.floor(x * 19 + y * 7)) >>> 0;
 
@@ -97,6 +97,20 @@ export function buildHollow(parent: Node2D, state: GameState, ambient = 0x5a7294
   }
   const nearTrail = (x: number, y: number, pad: number): boolean => Math.abs(y - trailY(x)) < pad;
 
+  for (const sign of [-1, 1]) {
+    const x = SHRINE.x + sign * 238,
+      y = SHRINE.y + 15;
+    parent.add(new Sprite("wh.pool", x, y));
+    for (let i = 0; i < 3; i++) {
+      const ripple = parent.add(new Sprite("wh.ripple", x + sign * (i - 1) * 52, y - 8 + (i % 2) * 14));
+      ripple.emissive = true;
+      ripple.update = () => {
+        const f = (state.time * 0.45 + i / 3) % 1;
+        ripple.scale = 0.16 + f;
+        ripple.alpha = 0.65 * (1 - f);
+      };
+    }
+  }
   // The moon shrine's dais and runes sit on the ground.
   const dais = parent.add(new Sprite("shrine.dais", SHRINE.x, SHRINE.y + 4));
   void dais;
@@ -155,6 +169,37 @@ export function buildHollow(parent: Node2D, state: GameState, ambient = 0x5a7294
     }
   }
 
+  const dial = actors.add(new Sprite("wh.dial", SHRINE.x, SHRINE.y - 17));
+  dial.emissive = true;
+  dial.update = (dt) => {
+    const behind = Math.abs(state.player.x - dial.x) < 165 && state.player.y < dial.y && state.player.y > dial.y - 206;
+    dial.alpha += ((behind ? 0.32 : 1) - dial.alpha) * Math.min(1, dt * 10);
+  };
+  for (let i = 0; i < 3; i++) {
+    const x = SHRINE.x + (i - 1) * 64,
+      y = SHRINE.y - (i === 1 ? 180 : 129);
+    const star = actors.add(new Sprite("wh.ui.ember", x, y));
+    star.emissive = true;
+    star.update = () => {
+      star.alpha = state.score - state.offerings > i ? 1 : 0.19;
+    };
+    star.scale = 0.72;
+  }
+  for (const s of [-1, 1]) {
+    lights.add(new Light2D({ radius: 178, color: 0x41ecff, intensity: 1.15, flicker: 0.06 }, SHRINE.x + s * 238, SHRINE.y + 10));
+    for (let j = 0; j < 4; j++)
+      actors.add(new Sprite("wh.bells", SHRINE.x + s * (124 + j * 63), SHRINE.y + 48 + Math.sin(j) * 20)).emissive = true;
+  }
+  const flowers = new Rng(state.seed + ":bells");
+  for (let i = 0; i < 116; i++) {
+    const x = flowers.range(24, WORLD_W - 24),
+      y = flowers.range(0, WORLD_H);
+    if (nearTrail(x, y, 32) || nearShrine(x, y, 110) || blocked(x, y, 12)) continue;
+    const b = actors.add(new Sprite("wh.bells", x, y));
+    b.scale = flowers.range(0.4, 0.94);
+    b.emissive = true;
+    b.alpha = flowers.range(0.44, 0.85);
+  }
   // The shrine's standing stone and its guardian menhirs.
   actors.add(new Sprite("shrine.stone", SHRINE.x, SHRINE.y + 2));
   const stoneGlow = actors.add(new Pulse("shrine.glow", SHRINE.x, SHRINE.y + 2.01, 0.85, 0.15, 1.2));

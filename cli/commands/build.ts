@@ -21,7 +21,7 @@ export interface BuildOutput {
 }
 
 /**
- * Paint the project's art once and write it next to the page as `assets/atlas.json` plus packed
+ * Paint the project's art once and write it next to the page as `assets/atlas-<hash>.json` plus packed
  * RGBA, so the page loads the atlas instead of painting it at boot. Returns where the entry
  * should look for it, or null for a project without art.
  */
@@ -32,14 +32,18 @@ async function prebakeWebAtlas(project: Project, dist: string): Promise<Prebaked
   const atlas = bakeAtlas({ images: await resolveAssets(new HeadlessPlatform({ root: project.root })) });
   const data = Bun.gzipSync(filterAtlasRows(atlas.data, atlas.width), { level: 9 });
   const normals = atlas.normals ? Bun.gzipSync(filterAtlasRows(atlas.normals, atlas.width), { level: 9 }) : null;
-  const id = `${atlas.width}x${atlas.height}-${Bun.hash(data).toString(36)}`;
-  await Bun.write(resolve(dist, "assets", "atlas.pack"), data);
-  if (normals) await Bun.write(resolve(dist, "assets", "atlas_n.pack"), normals);
-  await Bun.write(resolve(dist, "assets", "atlas.json"), JSON.stringify({ id, ...atlasManifest(atlas) }));
+  const manifest = atlasManifest(atlas);
+  const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(manifest)).update(data);
+  if (normals) hash.update(normals);
+  const id = hash.digest("hex");
+  const base = "atlas-" + id;
+  await Bun.write(resolve(dist, "assets", base + ".pack"), data);
+  if (normals) await Bun.write(resolve(dist, "assets", base + "_n.pack"), normals);
+  await Bun.write(resolve(dist, "assets", base + ".json"), JSON.stringify({ id, ...manifest }));
   console.log(
     `  prebaked ${atlas.all().filter((x) => !x.name.startsWith("__")).length} sprites into ${atlas.width}x${atlas.height} (${kb(data.length + (normals?.length ?? 0))}) in ${(performance.now() - t).toFixed(0)} ms`,
   );
-  return { base: "./assets/atlas", id };
+  return { base: "./assets/" + base, id };
 }
 
 export async function buildProject(
@@ -60,9 +64,11 @@ export async function buildProject(
       const r = await bundle(project, {
         minify: true,
         sourcemap: "linked",
+        split: opts.prebake !== false,
         entry,
       });
       await Bun.write(resolve(dist, "assets", "game.js"), r.js);
+      for (const chunk of r.chunks) await Bun.write(resolve(dist, "assets", chunk.path), chunk.bytes);
       if (r.map) await Bun.write(resolve(dist, "assets", "game.js.map"), r.map);
       const html = pageHtml({
         title: project.config.name,
@@ -86,6 +92,9 @@ export async function buildProject(
         console.log(
           `  game.js   ${kb(r.js.length)} raw, ${kb(gzipSize(r.js))} gzipped`,
         );
+        for (const chunk of r.chunks) {
+          if (chunk.path.endsWith(".js")) console.log(`  ${chunk.path}   ${kb(chunk.bytes.length)} raw, ${kb(Bun.gzipSync(chunk.bytes).length)} gzipped`);
+        }
         console.log(
           `  index.html ${kb(html.length)} raw, ${kb(gzipSize(html))} gzipped`,
         );

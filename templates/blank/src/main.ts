@@ -11,12 +11,14 @@ class Main extends Scene {
 
   override ready(): void {
     this.background = 0x1b2434;
+    this.camera.x = this.width / 2;
+    this.camera.y = this.height / 2;
     this.hero = this.world.add(new Sprite("hero", this.width / 2, this.height / 2));
     this.star = this.world.add(new Sprite("star", this.width / 2, this.height / 2 - 80));
     this.star.additive = true;
     this.star.emissive = true;
     const top = this.ui.add(new Anchor({ x: "center", y: "top", safe: 16 }));
-    top.add(new Label("Arrows or WASD to move", 0, 0, { font: UI, align: "center", shadow: 0x000000 }));
+    top.add(new Label(this.screenInfo.touch ? "Drag the stick to move" : "Arrows or WASD to move", 0, 0, { font: UI, align: "center", shadow: 0x000000 }));
     this.ui.add(new TouchControls({ stick: { left: "left", right: "right", up: "up", down: "down" } }));
   }
 

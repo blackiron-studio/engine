@@ -247,3 +247,33 @@ test("disposed glTF instances release owned skin and animation references after 
   expect(model.player.playing).toBe(false);
   expect(() => model.dispose()).not.toThrow();
 });
+
+test("native v2 opaque runs reconstruct v1 transforms and preserve material, blend and winding boundaries", () => {
+  const scene = new Scene3D(),
+    g = Geometry3D.box(),
+    m = new Material3D();
+  for (let i = 0; i < 10; i++) {
+    const mesh = scene.world3D.add(new Mesh3D(g, m));
+    mesh.setPosition(i, 2, i - 5).setScale(i < 6 ? 1 : -2, 1, 0.6);
+    mesh.rotation.set(i, i / 2, 0.1);
+    if (i === 4) mesh.tint = 0xff33bb;
+    if (i >= 8) mesh.opacity = 0.4;
+  }
+  const frame = scene.collectFrame3D();
+  const old = JSON.parse(new Native3DEncoder().encode(frame));
+  const packet = JSON.parse(new Native3DEncoder(2).encode(frame));
+  expect(packet.version).toBe(2);
+  expect(packet.meshes.length).toBe(6);
+  const expanded = [];
+  for (const mesh of packet.meshes) {
+    expanded.push(mesh.uniforms);
+    const run = mesh.instances ?? [];
+    for (let j = 0; j < run.length; ) {
+      const mask = run[j++],
+        u = mesh.uniforms.slice();
+      for (let i = 0; i < 32; i++) if (mask & (1 << i)) u[16 + i] = run[j++];
+      expanded.push(u);
+    }
+  }
+  expect(expanded).toEqual(old.meshes.map((mesh: { uniforms: number[] }) => mesh.uniforms));
+});

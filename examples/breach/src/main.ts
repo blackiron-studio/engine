@@ -162,18 +162,19 @@ export class BreachScene extends Scene3D {
       groundColor: 0x3a3438,
       sunColor: 0xffb47c,
       sunIntensity: 3.1,
-      fogColor: 0x5a5665,
-      fogDensity: 0.0115,
+      fogColor: 0x344763,
+      fogDensity: 0.0092,
       exposure: 1.2,
       shadows: true,
-      shadowMapSize: 2048,
+      shadowMapSize: 1024,
+      shadowFilter: "linear",
       shadowExtent: 34,
       shadowBias: 0.0007,
     });
     this.environment.sunDirection.set(-0.78, 0.46, -0.42);
     this.environment.shadowTarget.set(0, 1, -3);
     Object.assign(this.post, {
-      bloom: 0.62,
+      bloom: 0.79,
       bloomThreshold: 0.7,
       bloomPasses: 3,
       vignette: 0.36,
@@ -856,7 +857,7 @@ export class BreachScene extends Scene3D {
       )
         this.nearestRelay = i;
     }
-    this.art.rotor.rotation.y = s.time * 0.2;
+    this.art.rotor.rotation.y += dt * (0.2 + s.relays.filter(Boolean).length * 0.85);
     this.art.animate(s.time);
     for (const r of this.art.relays) {
       const ring = r.children.find(

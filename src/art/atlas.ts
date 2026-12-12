@@ -1,11 +1,32 @@
 // Bakes every registered sprite, the font, and a few engine built-ins into one RGBA
 // texture with shelf packing. Runs anywhere: browser, tests, CLI.
 
+import { animationDefs, defineAnimation } from "./sprites.ts";
+import { defineRigManifest, rigEntries } from "./rigs.ts";
+import { defineAnimationSet, defineHitbox, definePoints, spriteSetMetadata } from "./spritesets.ts";
 import { Painter } from "./painter.ts";
 import { Pen } from "./vector.ts";
 import { FONT_CHARS, FONT_H, FONT_W, glyphKey, glyphRows } from "./font.ts";
 import { type SpriteDef, paintContextFor, spriteDefs } from "./sprites.ts";
 import { type SpriteStyle, applyStyle } from "./style.ts";
+
+// Source loaders register more than pixels. Preserve this state even when the
+// runtime does not decode a single source sheet (web packs and native builds).
+function atlasRuntime() {
+  return { version: 1 as const, rigs: rigEntries(), animations: animationDefs(), ...spriteSetMetadata() };
+}
+type AtlasRuntime = ReturnType<typeof atlasRuntime>;
+
+function installRuntime(data: AtlasRuntime): void {
+  if (data.version !== 1) throw Error("Unsupported atlas runtime metadata");
+  const sets = data.sets.map(set => ({ ...set, events: new Map(set.events) }));
+  for (const [name, rig] of data.rigs) defineRigManifest(name, rig);
+  for (const [name, rect] of data.hitboxes) defineHitbox(name, rect);
+  for (const [name, points] of data.points) definePoints(name, points);
+  for (const set of sets) defineAnimationSet(set);
+  // A set also defines plain clips. Restore precise frame durations last.
+  for (const a of data.animations) defineAnimation(a.name, a.frames, a.fps, a.loop, a.durations);
+}
 
 export interface Region {
   name: string;
@@ -151,7 +172,7 @@ export class Atlas {
   }
 
   /** Rebuild an atlas from a manifest plus raw RGBA, for prebaked art shipped with a native build. */
-  static fromManifest(manifest: { width: number; height: number; sprites: Record<string, { x: number; y: number; w: number; h: number; ox: number; oy: number; density?: number; smooth?: boolean }>; normals?: boolean }, data: Uint8ClampedArray, normals: Uint8ClampedArray | null = null): Atlas {
+  static fromManifest(manifest: { width: number; height: number; sprites: Record<string, { x: number; y: number; w: number; h: number; ox: number; oy: number; density?: number; smooth?: boolean }>; normals?: boolean; runtime?: AtlasRuntime }, data: Uint8ClampedArray, normals: Uint8ClampedArray | null = null): Atlas {
     const regions: Region[] = [];
     for (const [name, s] of Object.entries(manifest.sprites)) {
       const d = s.density ?? 1;
@@ -160,6 +181,7 @@ export class Atlas {
       if (s.smooth) region.smooth = true;
       regions.push(region);
     }
+    if (manifest.runtime) installRuntime(manifest.runtime);
     return new Atlas(manifest.width, manifest.height, data, regions, normals);
   }
 
@@ -410,7 +432,7 @@ export function bakeAtlas(opts: BakeOptions = {}): Atlas {
 }
 
 /** Serialisable description of an atlas layout, written next to the PNG by the CLI. */
-export function atlasManifest(atlas: Atlas): { width: number; height: number; sprites: Record<string, Omit<Region, "name" | "u0" | "v0" | "u1" | "v1">>; normals: boolean } {
+export function atlasManifest(atlas: Atlas): { width: number; height: number; sprites: Record<string, Omit<Region, "name" | "u0" | "v0" | "u1" | "v1">>; normals: boolean; runtime: AtlasRuntime } {
   const sprites: Record<string, Omit<Region, "name" | "u0" | "v0" | "u1" | "v1">> = {};
   for (const r of atlas.all()) {
     const s: Omit<Region, "name" | "u0" | "v0" | "u1" | "v1"> = { x: r.x, y: r.y, w: r.w, h: r.h, ox: r.ox, oy: r.oy };
@@ -418,5 +440,5 @@ export function atlasManifest(atlas: Atlas): { width: number; height: number; sp
     if (r.smooth) s.smooth = true;
     sprites[r.name] = s;
   }
-  return { width: atlas.width, height: atlas.height, sprites, normals: !!atlas.normals };
+  return { width: atlas.width, height: atlas.height, sprites, normals: !!atlas.normals, runtime: atlasRuntime() };
 }

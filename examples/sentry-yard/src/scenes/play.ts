@@ -1,3 +1,4 @@
+import { Rng } from "@blackiron-studio/engine/core";
 // Sentry Yard's play scene: draws the yard simulation and feeds it input. Mouse and right
 // stick aim (twin-stick, with aim assist on the stick), the cursor picks the ground on the
 // height map so shots rise onto raised pads, grenades show their arc before they leave the
@@ -62,6 +63,7 @@ interface Pop {
 }
 
 export class PlayScene extends Scene {
+  private readonly effectRng = new Rng("yard-effects");
   readonly yard: Yard;
   private map!: IsoTileMap;
   private hero!: AnimatedSprite;
@@ -464,9 +466,9 @@ export class PlayScene extends Scene {
     const back = Math.atan2(f.y0 - f.y1, f.x0 - f.x1);
     const sparks = f.hit === "sentry" ? 8 : f.hit === "operative" ? 3 : 5;
     for (let i = 0; i < sparks; i++) {
-      const a = back + (Math.random() - 0.5) * 1.8;
-      const v = 60 + Math.random() * 110;
-      this.fx.spawn({ sprite: bolt ? "bolt.streak" : "spark.streak", x: f.x1, y: f.y1, z: f.z1, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 30 + Math.random() * 70, life: 0.15 + Math.random() * 0.15, scale: bolt ? 0.45 : 0.6 + Math.random() * 0.4, align: "velocity", stretch: 0.012 });
+      const a = back + (this.effectRng.next() - 0.5) * 1.8;
+      const v = 60 + this.effectRng.next() * 110;
+      this.fx.spawn({ sprite: bolt ? "bolt.streak" : "spark.streak", x: f.x1, y: f.y1, z: f.z1, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 30 + this.effectRng.next() * 70, life: 0.15 + this.effectRng.next() * 0.15, scale: bolt ? 0.45 : 0.6 + this.effectRng.next() * 0.4, align: "velocity", stretch: 0.012 });
     }
     if (f.hit === "brick" || f.hit === "wall") this.burst(f.x1, f.y1, f.z1, 3, "chip", 70);
     if (f.hit === "crate") this.burst(f.x1, f.y1, f.z1, 3, "splinter", 70);
@@ -484,31 +486,31 @@ export class PlayScene extends Scene {
 
   private burst(x: number, y: number, z: number, count: number, sprite: string, speed: number): void {
     for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const v = speed * (0.3 + Math.random() * 0.7);
-      this.debris.spawn({ sprite, x, y, z, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 60 + Math.random() * 120, vrot: (Math.random() - 0.5) * 20, life: 0.6 + Math.random() * 0.5 });
+      const a = this.effectRng.next() * Math.PI * 2;
+      const v = speed * (0.3 + this.effectRng.next() * 0.7);
+      this.debris.spawn({ sprite, x, y, z, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 60 + this.effectRng.next() * 120, vrot: (this.effectRng.next() - 0.5) * 20, life: 0.6 + this.effectRng.next() * 0.5 });
     }
   }
 
   private puff(x: number, y: number, z: number, count: number): void {
     for (let i = 0; i < count; i++) {
-      this.smoke.spawn({ x: x + (Math.random() - 0.5) * 20, y: y + (Math.random() - 0.5) * 20, z: z + Math.random() * 10, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20, vz: 10, life: 1 + Math.random() * 0.6, scale: 0.8 + Math.random() * 0.8, alpha: 0.7 });
+      this.smoke.spawn({ x: x + (this.effectRng.next() - 0.5) * 20, y: y + (this.effectRng.next() - 0.5) * 20, z: z + this.effectRng.next() * 10, vx: (this.effectRng.next() - 0.5) * 20, vy: (this.effectRng.next() - 0.5) * 20, vz: 10, life: 1 + this.effectRng.next() * 0.6, scale: 0.8 + this.effectRng.next() * 0.8, alpha: 0.7 });
     }
   }
 
   private explosion(x: number, y: number, z: number, radius: number): void {
     const k = radius / 96;
     for (let i = 0; i < Math.round(26 * k); i++) {
-      const a = Math.random() * Math.PI * 2;
-      const v = radius * (0.4 + Math.random() * 0.9);
-      this.fx.spawn({ sprite: "flame", x, y, z: z + 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 40 + Math.random() * 140, life: 0.25 + Math.random() * 0.25, scale: (0.8 + Math.random() * 1.2) * k });
+      const a = this.effectRng.next() * Math.PI * 2;
+      const v = radius * (0.4 + this.effectRng.next() * 0.9);
+      this.fx.spawn({ sprite: "flame", x, y, z: z + 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 40 + this.effectRng.next() * 140, life: 0.25 + this.effectRng.next() * 0.25, scale: (0.8 + this.effectRng.next() * 1.2) * k });
     }
     this.fx.spawn({ sprite: "flame", x, y, z: z + 14, life: 0.18, scale: 4 * k });
     this.puff(x, y, z + 8, Math.round(10 * k));
     this.burst(x, y, z + 4, Math.round(10 * k), "chip", radius * 1.6);
-    const sx = x + (Math.random() - 0.5) * 6;
-    const sy = y + (Math.random() - 0.5) * 6;
-    this.decals.mark(sx, sy, this.yard.heightAt(sx, sy), { sprite: "scorch.flat", scale: (radius / 52) * (0.8 + Math.random() * 0.3), randomRot: true, alpha: 0.85, stay: 40, fade: 8 });
+    const sx = x + (this.effectRng.next() - 0.5) * 6;
+    const sy = y + (this.effectRng.next() - 0.5) * 6;
+    this.decals.mark(sx, sy, this.yard.heightAt(sx, sy), { sprite: "scorch.flat", scale: (radius / 52) * (0.8 + this.effectRng.next() * 0.3), randomRot: true, alpha: 0.85, stay: 40, fade: 8 });
     this.lights.flash(x, y, z + 12, { color: 0xff9a4a, radius: radius * 3.2, intensity: 1, life: 0.45, curve: "quad" });
   }
 
@@ -523,7 +525,7 @@ export class PlayScene extends Scene {
     }
     p.label.text = text;
     p.label.color = color;
-    p.label.setPosition(x + (Math.random() - 0.5) * 8, y);
+    p.label.setPosition(x + (this.effectRng.next() - 0.5) * 8, y);
     p.label.z = z;
     p.label.depthBias = 60;
     p.label.visible = true;

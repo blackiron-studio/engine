@@ -83,7 +83,7 @@ export class PlayScene extends Scene {
   }
 
   override ready(): void {
-    const s = (this.state = createGame(Date.now()));
+    const s = (this.state = createGame(this.app.rng.int(0, 0x7fffffff)));
     this.camera.followRate = 0;
     this.camera.x = this.width / 2;
     this.camera.y = this.height / 2;
@@ -105,11 +105,11 @@ export class PlayScene extends Scene {
     panel.add(new Panel(0, 0, PANEL_W, ph));
     this.phaseLabel = panel.add(new Label("", 20, 18, { font: UI, color: 0xffe08a, shadow: 0x000000 }));
     this.infoLabel = panel.add(new Label("", 20, 90, { font: UI_SMALL, color: 0xd9d6ec, shadow: 0x000000, wrap: PANEL_W - 40 }));
-    this.endButton = panel.add(new Button("END TURN", 20, ph - 66, PANEL_W - 40, 46, { action: "endTurn", style: { font: BUTTON } }));
+    this.endButton = panel.add(new Button("END TURN", 20, ph - 108, PANEL_W - 40, 88, { action: "endTurn", style: { font: BUTTON } }));
     const head = this.ui.add(new Anchor({ x: "left", y: "top", dx: ORIGIN.x, dy: 24 }));
     head.add(new Label("SKIRMISH", 0, 0, { font: DISPLAY_SMALL, color: 0xffe08a, shadow: 0x3a1c0a }));
     const foot = this.ui.add(new Anchor({ x: "left", y: "bottom", dx: ORIGIN.x, safe: 24 }));
-    foot.add(new Label("Click a unit, then a tile to move or an enemy to attack. E ends the turn.", 0, 0, { font: UI_SMALL, color: 0xaaa6c8, shadow: 0x000000 }));
+    foot.add(new Label("Select a unit, then a tile or an enemy.", 0, 0, { font: UI_SMALL, color: 0xaaa6c8, shadow: 0x000000 }));
     this.refresh();
   }
 

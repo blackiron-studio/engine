@@ -60,6 +60,7 @@ export class PlayScene extends Scene {
   private rig!: Rig2D;
   private keeper!: LanternKeeper;
   /** Lantern glow and sparks, following whichever hero is showing. */
+  private ward!: Sprite;
   private heroFx!: Node2D;
   /** The knight as a cutout rig (default), the knight's sheet, or the painted hero. K cycles. */
   private heroMode: "vector" | "rig" | "sheet" | "painted" = "vector";
@@ -76,6 +77,7 @@ export class PlayScene extends Scene {
   private emberLights = new Map<number, Light2D>();
   private wispTrails = new Map<number, ParticleEmitter>();
   private hearts: Sprite[] = [];
+  private route!: Label;
   private score!: Label;
   private best!: Label;
   private pausePanel!: Node2D;
@@ -113,6 +115,8 @@ export class PlayScene extends Scene {
     this.pool.scaleX = 7;
     this.pool.scaleY = 4.6;
     this.heroFx = this.hollow.actors.add(new Node2D());
+    this.ward = this.heroFx.add(new Sprite("wh.ripple", 0, -4));
+    this.ward.emissive = this.ward.additive = true;
     this.heroLight = this.heroFx.add(new Sprite("__blob", 12, -12));
     this.heroLight.tint = 0xffc070;
     this.heroLight.additive = true;
@@ -170,7 +174,7 @@ export class PlayScene extends Scene {
     compass.add(new EmberCompass(this.state));
     const pillW = compact ? 188 : 168;
     compass.add(new NineSlice("wh.ui.pill", -pillW / 2, 36, pillW, 28, 12));
-    compass.add(new Label("FOLLOW THE EMBERS", 0, compact ? 42 : 43, { font: caption, align: "center", color: 0xd8e8dc }));
+    this.route = compass.add(new Label("FOLLOW THE EMBERS", 0, compact ? 42 : 43, { font: caption, align: "center", color: 0xd8e8dc }));
     // Key hints, for keys: hidden while the player is on touch, where the stick and buttons sit in the corners.
     const hint = this.ui.add(new Anchor({ x: "left", y: "bottom", safe: 16, dy: -34, safeArea: true }));
     let hx = 0;
@@ -298,6 +302,9 @@ export class PlayScene extends Scene {
     const p = s.player;
     this.hero.x = this.rig.x = this.keeper.x = this.heroFx.x = p.x;
     this.hero.y = this.rig.y = this.keeper.y = this.heroFx.y = p.y;
+    this.ward.visible = s.blessing > 0;
+    this.ward.alpha = Math.min(1, s.blessing * 2);
+    this.ward.scale = 1.24 + 0.13 * Math.sin(s.time * 6);
     const rigMode = this.heroMode === "rig";
     if (rigMode) {
       this.rig.face(p.facing);
@@ -367,6 +374,7 @@ export class PlayScene extends Scene {
     // HUD.
     this.keyHints.visible = !this.touchHud();
     for (let i = 0; i < this.hearts.length; i++) this.hearts[i].sprite = i < p.lives ? "heart" : "heart.empty";
+    this.route.text = s.score-s.offerings >= 3 ? "RETURN TO SHRINE" : "FOLLOW THE EMBERS";
     this.score.text = `${s.score}`;
     if (s.score > this.bestScore) {
       this.best.text = "NEW BEST";
@@ -377,6 +385,11 @@ export class PlayScene extends Scene {
   private handle(ev: GameEvent): void {
     const app = this.app;
     switch (ev.type) {
+      case "blessing":
+        this.bursts.burst(48, ev.x, ev.y - 30);
+        app.audio.play("collect", { pitch: 1.65 });
+        app.haptic("light");
+        break;
       case "collect": {
         this.bursts.burst(16, ev.x, ev.y);
         app.audio.play("collect", { pitch: 1 + Math.min(0.5, ev.score * 0.01) });

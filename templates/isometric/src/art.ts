@@ -713,3 +713,77 @@ defineSprite("ui.sun", { w: 48, h: 48, origin: [0.5, 0.5], density: 4 }, (p) => 
   v.ring(24, 24, 8.4, 0.8, "#fff3c0", { opacity: 0.6 });
   p.bevel({ size: 1.6, strength: 0.4, highlight: "#ffffff", shadow: "#8a4a0a" });
 });
+
+// Sun mill. The sails turn about the pin above the arched door.
+defineSprite("mill.tower", { w: 104, h: 154, origin: [0.5, 0.94], density: D }, (p) => {
+  const v = pen(p);
+  v.ellipse(52, 142, 40, 9, "#59442677");
+  v.fill(
+    path().moveTo(18, 134).lineTo(29, 48).lineTo(75, 48).lineTo(86, 134).quadTo(52, 152, 18, 134).close(),
+    linear(22, 0, 85, 0, [
+      [0, "#fff8df"],
+      [0.4, "#ffeab9"],
+      [0.72, "#d7ae77"],
+      [1, "#965840"],
+    ]),
+  );
+  for (let i = 0; i < 8; i++) {
+    const y = 61 + i * 10;
+    v.stroke(
+      path()
+        .moveTo(28 - i, y)
+        .quadTo(52, y + 13, 76 + i, y),
+      0.9,
+      "#93613b55",
+    );
+    v.line(42 + (i % 2) * 13, y + 5, 42 + (i % 2) * 13, y + 15, 0.8, "#93613b55");
+  }
+  for (const x of [37, 65]) v.roundRect(x - 4, 83, 8, 16, 4, "#244955");
+  v.roundRect(41, 109, 22, 32, 8, "#71432c");
+  v.roundRect(44, 111, 16, 30, 7, "#27515d");
+  v.circle(56, 130, 1.5, "#ffd854");
+  v.fill(
+    path().moveTo(16, 54).quadTo(25, 27, 52, 10).quadTo(79, 24, 88, 54).quadTo(52, 73, 16, 54).close(),
+    linear(19, 43, 86, 42, [
+      [0, "#ff9b54"],
+      [0.5, "#d74b32"],
+      [1, "#812d36"],
+    ]),
+  );
+  for (let i = 0; i < 4; i++)
+    v.stroke(
+      path()
+        .moveTo(17 + i * 6, 53 - i * 10)
+        .quadTo(52, 70 - i * 11, 87 - i * 6, 53 - i * 10),
+      2,
+      "#933335",
+    );
+  v.circle(52, 10, 5, "#ffce5c");
+});
+defineSprite("mill.sails", { w: 132, h: 132, density: 2 }, (p) => {
+  const v = pen(p);
+  for (let i = 0; i < 4; i++) {
+    v.save()
+      .translate(66, 66)
+      .rotate((i * Math.PI) / 2);
+    v.fill(path().moveTo(0, -16).lineTo(0, -61).lineTo(17, -58).lineTo(11, -23).close(), "#fff2c5");
+    v.line(0, 0, 0, -62, 3.8, "#753f26");
+    v.line(13, -23, 18, -58, 1.8, "#905231");
+    for (let j = 0; j < 5; j++) v.line(1, -23 - j * 9, 13 + j * 1.25, -22 - j * 9, 1.4, "#ad6841");
+    v.line(1, -55, 16, -53, 6, "#d95536");
+    v.restore();
+  }
+  v.circle(66, 66, 8, "#733922");
+  v.circle(65, 65, 5, "#ffd65e");
+});
+defineSprite("terrace.sun", { w: 64, h: 32, density: D }, (p) => {
+  const v = pen(p);
+  v.ellipse(32, 16, 28, 14, "#277c80");
+  v.ellipse(32, 16, 25, 12, "#ffd378");
+  v.ellipse(32, 16, 23, 11, "#32696b");
+  for (let j = 0; j < 12; j++) {
+    const a = (j * Math.PI) / 6;
+    v.line(32 + Math.cos(a) * 11, 16 + Math.sin(a) * 5, 32 + Math.cos(a) * 19, 16 + Math.sin(a) * 9, 1.8, "#ffd378");
+  }
+  v.ellipse(32, 16, 8, 4, "#ffbf57");
+});

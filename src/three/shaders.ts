@@ -80,7 +80,7 @@ uniform float uExposure;
 uniform int uPointCount;
 uniform vec4 uPointPositionRange[8];
 uniform vec3 uPointColor[8];
-uniform sampler2D uShadow;
+uniform highp sampler2DShadow uShadow;
 uniform float uShadowEnabled;
 uniform float uShadowTexel;
 uniform float uShadowBias;
@@ -119,9 +119,15 @@ float shadow(vec3 N){
   vec3 p=vShadow.xyz/vShadow.w*0.5+0.5;
   if(p.z<=0.0||p.z>=1.0||any(lessThan(p.xy,vec2(0.0)))||any(greaterThan(p.xy,vec2(1.0))))return 1.0;
   float bias=max(uShadowBias*(1.0-dot(N,uSunDirection)),uShadowBias*0.25);
-  float lit=0.0;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){float d=texture(uShadow,p.xy+vec2(float(x),float(y))*uShadowTexel).r;lit+=p.z-bias<=d?1.0:0.0;}
-  return lit/9.0;
+  if(uShadowTexel==0.0)return texture(uShadow,vec3(p.xy,p.z-bias));
+  // Four bilinear comparisons cover the old 3x3 footprint at texel centres,
+  // with continuous interpolation between samples as silhouettes move.
+  vec2 stepUV=vec2(0.6666667,-0.6666667)*uShadowTexel;
+  float refZ=p.z-bias;
+  return 0.25*(texture(uShadow,vec3(p.xy+stepUV.xx,refZ))
+              +texture(uShadow,vec3(p.xy+stepUV.xy,refZ))
+              +texture(uShadow,vec3(p.xy+stepUV.yx,refZ))
+              +texture(uShadow,vec3(p.xy+stepUV.yy,refZ)));
 }
 vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
 // All modes finish in linear color so fog/post behavior stays consistent. Materials

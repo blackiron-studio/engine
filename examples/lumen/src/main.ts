@@ -1,3 +1,4 @@
+import { sundial } from "./garden.ts";
 import { createSceneRegistry, parseSceneDocument } from "@blackiron-studio/engine/content";
 import gateDocument from "../assets/scenes/main.blackiron.json";
 import type { App } from "@blackiron-studio/engine/app";
@@ -91,8 +92,12 @@ export class SalvageScene extends Scene3D {
   private viewLabel!: Label;
   private notification!: Label;
   private noticeTime = 0;
+  private garden!: ReturnType<typeof sundial>;
+  private scarf!: Mesh3D;
+  private readonly canopies: {x:number; z:number; crowns: Mesh3D[]}[] = [];
   private stride = 0;
   private moving = 0;
+  private lastLanding = -1;
   private dash = false;
   private dashFill!: Graphics2D;
   private dashLabel!: Label;
@@ -102,7 +107,7 @@ export class SalvageScene extends Scene3D {
     const key = `sphere:${radius}`;
     let g = this.primitiveCache.get(key);
     if (!g) {
-      g = Geometry3D.sphere(radius);
+      g = Geometry3D.sphere(radius, 26, 16);
       this.primitiveCache.set(key, g);
     }
     return g;
@@ -120,7 +125,7 @@ export class SalvageScene extends Scene3D {
     const key = `torus:${radius}:${tube}`;
     let g = this.primitiveCache.get(key);
     if (!g) {
-      g = Geometry3D.torus(radius, tube);
+      g = Geometry3D.torus(radius, tube, 44, 12);
       this.primitiveCache.set(key, g);
     }
     return g;
@@ -178,10 +183,11 @@ export class SalvageScene extends Scene3D {
     env.sunIntensity = 3.4;
     env.sunDirection.set(-0.62, 0.72, 0.42);
     env.fogColor = 0xdbe5e3;
-    env.fogDensity = 0.0042;
+    env.fogDensity = 0.0028;
     env.exposure = 0.98;
     env.shadows = true;
-    env.shadowMapSize = 2048;
+    env.shadowMapSize = 1024;
+    env.shadowFilter = "linear";
     env.shadowExtent = 21;
     env.shadowBias = 0.0012;
     this.camera3D.fov = 46;
@@ -204,7 +210,7 @@ export class SalvageScene extends Scene3D {
       const lift = noise.smoothstep(17, 70, r);
       return -1.25 + lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) + noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r);
     };
-    const land = w.add(new Mesh3D(terrainGeometry({ width: 220, depth: 220, segments: 110, height: hill, uvScale: 0.22 }), m.grass));
+    const land = w.add(new Mesh3D(terrainGeometry({ width: 220, depth: 220, segments: 132, height: hill, uvScale: 0.22 }), m.grass));
     land.castShadow = false;
     this.scatter(w, hill, m);
     // The courtyard: a stone plinth, a tiled terrace, a low parapet, planters and a gate.
@@ -249,6 +255,8 @@ export class SalvageScene extends Scene3D {
         bush.position.set(sign * 11.45, 0.36, z);
       }
     }
+    for (const mesh of w.findAll(Mesh3D)) mesh.staticShadow = mesh.castShadow;
+    this.garden = sundial(w, m.brass, m.stone);
     // An articulated courier built entirely from primitives.
     w.add(this.hero);
     this.contact = this.mesh(w, Geometry3D.ring(0.65, 0.56), palette.teal, 0, 0.045, 0);
@@ -269,6 +277,9 @@ export class SalvageScene extends Scene3D {
     }
     for (const x of [-0.49, 0.49])
       this.mesh(this.hero, this.sphere(0.17), palette.stone, x, 0.92, 0);
+    this.mesh(this.hero, this.torus(0.39, 0.073), 0xcf3c29, 0, 1.12, 0).rotation.x = Math.PI / 2;
+    this.scarf = this.box(this.hero, 0.21, 1, -0.65, 0.25, 0.075, 0.74, 0xcf3c29);
+    for(const x of [-0.17,0.17]) this.mesh(this.hero, this.torus(0.118,0.027), palette.gold,x,1.42,0.42);
     this.rotor = this.box(this.hero, 0, 1.98, 0, 1, 0.045, 0.11, palette.gold);
     this.box(this.hero, 0, 1.8, 0, 0.06, 0.4, 0.06, palette.dark);
     for (const [i, p] of CORES.entries()) {
@@ -321,7 +332,7 @@ export class SalvageScene extends Scene3D {
       bark: surfaceMaterial("planks", { seed: 10, color: "#6b5039", accent: "#3a2a1d", repeat: 6, size: 128 }),
       leaf: surfaceMaterial("grass", { seed: 11, color: "#4e8a55", accent: "#7fae5a", size: 128, bump: 1.6 }),
       leafLight: surfaceMaterial("grass", { seed: 12, color: "#79a85a", accent: "#b5c46a", size: 128, bump: 1.6 }),
-      bloom: surfaceMaterial("grass", { seed: 13, color: "#c98fa6", accent: "#f0c4a8", size: 128, bump: 1.4 }),
+      bloom: surfaceMaterial("grass", { seed: 13, color: "#dd5772", accent: "#ffc4af", size: 128, bump: 1.4 }),
       pine: surfaceMaterial("grass", { seed: 14, color: "#2f5a45", accent: "#4e7552", size: 128, bump: 1.8 }),
       brass: new Material3D({ color: 0xd9ad5f, metallic: 0.85, roughness: 0.3 }),
     };
@@ -363,18 +374,32 @@ export class SalvageScene extends Scene3D {
   }
   private tree(x: number, z: number, m: ReturnType<SalvageScene["buildMaterials"]>): void {
     const w = this.world3D;
-    const trunk = w.add(new Mesh3D(Geometry3D.cylinder(0.14, 2.2, 10), m.bark));
+    const trunk = w.add(new Mesh3D(this.cylinder(0.16, 2.2), m.bark));
     trunk.position.set(x, 2.1, z);
     const seed = Math.round(x * 7 + z * 13);
-    for (const [dx, y, dz, r, light] of [
-      [0, 3.45, 0, 1.15, 0],
-      [-0.7, 3.0, 0.2, 0.85, 1],
-      [0.72, 3.2, -0.1, 0.9, 0],
-      [0.1, 3.95, 0.15, 0.75, 1],
-      [-0.2, 3.1, -0.65, 0.7, 0],
-    ] as const) {
-      const crown = w.add(new Mesh3D(blobGeometry({ radius: r, roughness: 0.28, frequency: 1.8, detail: 3, seed: seed + Math.round(r * 10), scaleY: 0.85, uvScale: 1.5 }), light ? m.leafLight : m.leaf));
-      crown.position.set(x + dx, y, z + dz);
+    const crowns: Mesh3D[] = [];
+    this.canopies.push({ x, z, crowns });
+    for (let i = 0; i < 16; i++) {
+      const a = i * 2.39996 + seed;
+      const radius = i < 5 ? 0.84 : 0.42;
+      const reach = i === 0 ? 0 : i < 5 ? 0.84 : 1.24;
+      const y = i === 0 ? 4.12 : 3.28 + 0.38 * Math.sin(i * 12 + seed);
+      const key = "canopy:" + (i % 3) + (i < 5 ? "large" : "small");
+      let g = this.primitiveCache.get(key);
+      if (!g) {
+        g = blobGeometry({ radius: 1, roughness: 0.34, frequency: 2.6, detail: i < 5 ? 3 : 2, seed: 9 + (i % 3), scaleY: 0.78, uvScale: 1.6 });
+        this.primitiveCache.set(key, g);
+      }
+      const crown = w.add(new Mesh3D(g, i % 5 === 4 ? m.leaf : m.bloom));
+      crown.position.set(x + reach * Math.sin(a), y, z + reach * Math.cos(a));
+      crown.setScale(radius * 1.14, radius, radius);
+      crown.rotation.y = a;
+      crowns.push(crown);
+      if (i > 0 && i < 5) {
+        const branch = w.add(new Mesh3D(this.cylinder(0.095, 1.52), m.bark));
+        branch.position.set(x + 0.4 * Math.sin(a), 2.56, z + 0.4 * Math.cos(a));
+        branch.rotation.set(0.7, a, 0);
+      }
     }
   }
   /** Rocks, pines and shrubs on the land around the courtyard, kept clear of the plinth. */
@@ -713,6 +738,7 @@ export class SalvageScene extends Scene3D {
     }
     if (beforeY > 0.02 && this.state.y === 0 && !event.hurt) {
       this.debris.burst({ x: this.state.x, y: 0.12, z: this.state.z, color: palette.stone, count: 7, speed: 1.4, lifetime: 0.3, size: 0.08 });
+      this.lastLanding = this.state.time;
       this.app.audio.play("land");
     }
     this.shake.update(dt);
@@ -723,7 +749,12 @@ export class SalvageScene extends Scene3D {
   private sync(dt: number): void {
     const s = this.state,
       t = s.time;
+    this.garden(t, s.collected);
+    this.scarf.rotation.x = -0.31 + this.moving * 0.35 + Math.sin(t * 7) * 0.16;
+    this.scarf.rotation.y = Math.sin(t * 4) * 0.2;
     this.hero.position.set(s.x, s.y, s.z);
+    const landing = Math.max(0, 1 - (t - this.lastLanding) / 0.23);
+    this.hero.setScale(1 + 0.08 * landing, 1 - 0.16 * landing, 1 + 0.08 * landing);
     this.contact.position.set(s.x, 0.05, s.z);
     this.contact.setScale(1 + s.y * 0.1);
     for (let i = 0; i < this.legs.length; i++) {
@@ -742,6 +773,16 @@ export class SalvageScene extends Scene3D {
       this.drones[i].rotation.y = -t * 0.4 - i * Math.PI;
     }
     this.placeCamera();
+    // Thin a crown only where it crosses the sightline to the courier.
+    const cam = this.camera3D;
+    const ortho = cam.projection === "orthographic";
+    const dx = cam.position.x - (ortho ? cam.target.x : s.x);
+    const dz = cam.position.z - (ortho ? cam.target.z : s.z);
+    const h = (3.4 - s.y - 1) / (cam.position.y - (ortho ? cam.target.y : s.y + 1));
+    for (const tree of this.canopies) {
+      const hides = h > 0 && Math.hypot(tree.x - s.x - h * dx, tree.z - s.z - h * dz) < 2.05;
+      for (const crown of tree.crowns) crown.opacity = hides ? 0.18 : 1;
+    }
     const count = s.collected.filter(Boolean).length;
     this.status.text = `${String(count).padStart(2, "0")} / 06`;
     this.objective.text = count === 6 ? "RETURN TO THE CENTRAL BEACON" : "FIND THE SIX GOLDEN SIGNALS";

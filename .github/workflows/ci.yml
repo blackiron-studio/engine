@@ -21,3 +21,12 @@ jobs:
       - run: bun test
       - name: Reproducible example web builds
         run: bun run check:reproducible
+      - name: Play the exported gallery in Chrome
+        run: bun run check:gallery
+      - name: WebGL regression scenes
+        run: bun run check:3d
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Kernel regression tests
+        working-directory: kernel
+        run: cargo test --locked --lib --features physics,physics3d,render,codecs

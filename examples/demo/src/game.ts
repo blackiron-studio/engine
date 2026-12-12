@@ -7,6 +7,7 @@ export const WORLD = { cols: 80, rows: 45, tile: 32 } as const;
 export const WORLD_W = WORLD.cols * WORLD.tile;
 export const WORLD_H = WORLD.rows * WORLD.tile;
 
+export const SHRINE = { x: WORLD_W / 2, y: WORLD_H / 2 - 100 } as const;
 export const RULES = {
   playerSpeed: 210,
   playerRadius: 10,
@@ -65,6 +66,7 @@ export interface Player {
 }
 
 export type GameEvent =
+  | { type: "blessing"; x: number; y: number }
   | { type: "collect"; x: number; y: number; score: number }
   | { type: "hurt"; x: number; y: number; lives: number }
   | { type: "wispSpawn"; x: number; y: number; id: number }
@@ -80,6 +82,8 @@ export interface GameState {
   embers: Ember[];
   wisps: Wisp[];
   score: number;
+  offerings: number;
+  blessing: number;
   time: number;
   nextId: number;
   over: boolean;
@@ -160,6 +164,8 @@ export function createGame(seed: string | number = "hollow"): GameState {
     embers: [],
     wisps: [],
     score: 0,
+    offerings: 0,
+    blessing: 0,
     time: 0,
     nextId: 1,
     over: false,
@@ -216,6 +222,7 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
   const events: GameEvent[] = [];
   if (s.over || !Number.isFinite(dt) || dt <= 0) return events;
   s.time += dt;
+  s.blessing = Math.max(0, s.blessing - dt);
   const p = s.player;
 
   // Movement with obstacle push-out and world bounds.
@@ -247,7 +254,7 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
     const min = o.r + RULES.playerRadius;
     if (d < min && d > 0) {
       p.x += (dx / d) * (min - d);
-      p.y += ((dy / 1.6) / d) * (min - d);
+      p.y += (dy / 1.6 / d) * (min - d);
     }
   }
   p.x = clamp(p.x, 16, WORLD_W - 16);
@@ -262,6 +269,13 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
       s.score++;
       events.push({ type: "collect", x: e.x, y: e.y, score: s.score });
     }
+  }
+  // Once per three embers. Keep the score (and difficulty) intact.
+  if (s.score - s.offerings >= 3 && Math.hypot(p.x - SHRINE.x, p.y - SHRINE.y) <= 68) {
+    s.offerings += 3;
+    p.lives = Math.min(RULES.lives, p.lives + 1);
+    s.blessing = 3;
+    events.push({ type: "blessing", ...SHRINE });
   }
   while (s.embers.length < RULES.emberCount) {
     const e = spawnEmber(s);
@@ -296,7 +310,7 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
         w.y += (oy / od) * (28 - od) * 0.5;
       }
     }
-    if (p.hurt <= 0 && Math.hypot(w.x - p.x, w.y - (p.y - 16)) < RULES.wispRadius + RULES.playerRadius) {
+    if (s.blessing <= 0 && p.hurt <= 0 && Math.hypot(w.x - p.x, w.y - (p.y - 16)) < RULES.wispRadius + RULES.playerRadius) {
       p.lives--;
       p.hurt = RULES.invulnerable;
       const kx = (p.x - w.x) / d;

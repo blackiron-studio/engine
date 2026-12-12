@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.0 — Richer showcases and lighter web startup (2026-12-12)
+
+- Web builds split optional physics into a separate module. Keep all generated JavaScript files under assets when deploying. Single-file web and native bundles remain self-contained.
+- Prebaked atlases now carry rigs, hitboxes, animation timing, events and points. The manifest, color pack and normal pack share a content hash. Rebuild the page and packs together. Run `bun run check:gallery` to test all 13 packaged games.
+- WebGL allocates focus surfaces and normal attachments on demand, tracks memory more fully and skips unchanged UV uploads during skinning. Mesh3D.staticShadow opts opaque scenery into a light-space cache.
+- Native hosts can advertise mesh protocol 2 for compact repeated transforms. Older hosts retain protocol 1. NavigationGrid3D.search reports the visit budget separately from an unreachable goal.
+- Store.loadResult reports migration, invalid and future data. The desktop host refuses writes to unreadable saves. The audio callback reuses a bounded command queue.
+- Wisp Hollow has a shrine blessing, Lumen Salvage a six-channel sundial, Lowline a rainy city with an optional record delivery, Signal Breach illuminated gantries and Highground a working windmill. Highground and Crate Yard have touch movement. Tactics uses the application seed.
+
 ## 0.24.0 — Layouts that follow the screen (2026-11-28)
 
 Four things other engines have for small screens and we did not.

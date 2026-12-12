@@ -27,6 +27,8 @@ export class Mesh3D extends Node3D {
    * or a flipbook frame without a material of its own, so the meshes still batch.
    */
   readonly uvRect: [number, number, number, number] = [0, 0, 1, 1];
+  /** Opt opaque scenery into a shared depth cache. Moving or replacing a caster invalidates it. */
+  staticShadow = false;
   castShadow = true;
   receiveShadow = true;
   /** Disable bounding-sphere frustum rejection for special procedural geometry. */
@@ -61,6 +63,8 @@ export interface Environment3D {
   exposure: number;
   shadows: boolean;
   shadowMapSize: number;
+  /** WebGL depth comparison filter. Linear uses one hardware-filtered lookup per pixel. */
+  shadowFilter?: "smooth" | "linear";
   /** Half-width of the directional shadow volume in world units. */
   shadowExtent: number;
   shadowTarget: Vec3;

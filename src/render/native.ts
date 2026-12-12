@@ -75,6 +75,7 @@ export interface BlackironHostApi {
   uploadTexture(slot: number, width: number, height: number, rgba: Uint8Array): void;
   /** Present the frame the kernel just produced: `vertexCount` vertices and `commandCount` command words. */
   submit(post: Float32Array, vertexCount: number, commandCount: number): void;
+  meshProtocol?(): number;
   submit3D?(packet: string): void;
   physics3D?(command: string): string;
   rendererDiagnostics?(): { geometries: number; textures: number; meshBytes: number };
@@ -241,7 +242,7 @@ export class NativeRenderer implements Renderer {
 
   get diagnostics() { return { mesh: this.host.rendererDiagnostics?.() ?? { geometries: 0, textures: 0, meshBytes: 0 }, gpu: { supported: false, samples: 0, pending: 0, medianMs: null, p95Ms: null } }; }
   private meshFrame: RenderFrame3D | null = null;
-  private meshEncoder = new Native3DEncoder();
+  private readonly meshEncoder: Native3DEncoder;
   private hadMeshes = false;
   render3D(frame: RenderFrame3D): void {
     if (!this.host.submit3D) throw new Error("Native host lacks mesh protocol v1");
@@ -270,6 +271,7 @@ export class NativeRenderer implements Renderer {
     opts: RendererOptions = {},
     kernel?: Kernel,
   ) {
+    this.meshEncoder = new Native3DEncoder(host.meshProtocol?.() === 2 ? 2 : 1);
     this.width = width;
     this.height = height;
     this.scaleMode = opts.scale ?? (opts.renderScale ? Math.max(1, Math.floor(opts.renderScale)) : "native");

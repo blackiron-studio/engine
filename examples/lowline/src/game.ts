@@ -14,7 +14,13 @@ import {
   YS,
   type Car,
 } from "./city.ts";
+// South entrance of the Night Market, on the sidewalk facing the waterfront road.
+export const MARKET = { x: 448, y: 1624 };
 export class CityRun {
+  parcel: { deadline: number; health: number } | null = null;
+  parcelDelivered = false;
+  get marked() { return !this.freeRoam || !this.parcelDelivered; }
+  get parcelTime() { return Math.max(0, Math.ceil((this.parcel?.deadline ?? this.time) - this.time)); }
   phase: "title" | "playing" | "paused" | "won" | "lost" = "title";
   player = { ...START };
   angle = 0;
@@ -37,6 +43,8 @@ export class CityRun {
   /** What the interact key (or the touch action button) would do right now, or "". */
   get context(): "collect" | "deliver" | "exit" | "enter" | "" {
     if (this.phase !== "playing") return "";
+    if (this.freeRoam && !this.parcelDelivered && distance(this.position, this.objective) < 78)
+      return this.parcel ? "deliver" : "collect";
     if (this.mission === 1 && distance(this.position, PICKUP) < 90) return "collect";
     if (this.mission === 3 && distance(this.position, DROP) < 100) return "deliver";
     if (this.vehicle) return Math.abs(this.vehicle.motor.speed) > 45 ? "" : "exit";
@@ -46,6 +54,7 @@ export class CityRun {
     return this.vehicle?.motor ?? this.player;
   }
   get objective() {
+    if (this.freeRoam) return this.parcel ? PICKUP : MARKET;
     return this.mission === 0
       ? { x: 777, y: 1260 }
       : this.mission === 1
@@ -53,6 +62,7 @@ export class CityRun {
         : DROP;
   }
   get objectiveText() {
+    if (this.freeRoam) return this.parcelDelivered ? "Explore the city" : this.parcel ? "Northstar · " + this.parcelTime + "s" : "Night Market · Optional";
     return [
       "Find the amber coupe",
       "Collect the archive",
@@ -70,6 +80,20 @@ export class CityRun {
   }
   interact() {
     if (this.phase !== "playing") return;
+    if (this.freeRoam && !this.parcelDelivered && distance(this.position, this.objective) < 78) {
+      if (!this.parcel) {
+        this.parcel = { deadline: this.time + 45, health: this.health };
+        this.say("FRAGILE / Take the record to Northstar in 45s. Avoid damage.");
+        this.event = "pickup";
+      } else {
+        this.parcelDelivered = true;
+        this.parcel = null;
+        this.cash += 900;
+        this.say("SPECIAL DELIVERY / Record intact. $900 earned.");
+        this.event = "win";
+      }
+      return;
+    }
     if (this.mission === 1 && distance(this.position, PICKUP) < 90) {
       this.mission = 2;
       this.heat = 2;
@@ -297,9 +321,17 @@ export class CityRun {
         this.escape = 0;
         this.busted = 0;
         if (this.mission === 2) this.mission = 3;
-        this.say("PURSUIT LOST / Deliver the archive to Pier 09.");
+        this.say(this.mission === 3 ? "PURSUIT LOST / Deliver the archive to Pier 09." : "PURSUIT LOST");
         this.event = "clear";
       }
+    }
+    if (this.parcel && (this.health < this.parcel.health || this.time >= this.parcel.deadline)) {
+      this.say(
+        this.health < this.parcel.health
+          ? "RECORD DAMAGED / Pick up another copy at the Night Market."
+          : "WINDOW CLOSED / Try again at the Night Market.",
+      );
+      this.parcel = null;
     }
     if (this.health <= 0 || this.busted >= 5) {
       this.phase = "lost";
