@@ -5,6 +5,24 @@ import { tmpdir } from "node:os";
 
 const engine = resolve(import.meta.dir, "..");
 const targets = process.argv.slice(2);
+const profile3D = targets[0] === "--profile";
+if (profile3D) {
+  targets.shift();
+  if (!targets.length) targets.push("examples/lumen", "examples/breach");
+}
+const frames = profile3D ? Number(process.env.PROFILE_FRAMES ?? 300) : 0;
+const width = profile3D ? Number(process.env.PROFILE_WIDTH ?? 1280) : 1280;
+const quality = process.env.PROFILE_QUALITY ?? "cinematic";
+if (
+  profile3D &&
+  (!Number.isInteger(frames) ||
+    frames < 60 ||
+    frames > 3600 ||
+    ![1280, 1920, 2560].includes(width) ||
+    !["portable", "high", "cinematic", "ultra"].includes(quality))
+)
+  throw Error("Invalid 3D profile options");
+const query = profile3D ? (quality === "ultra" ? "?quality=cinematic&detail=ultra" : "?quality=" + quality) : "";
 if (!targets.length)
   targets.push(
     ...["demo", "knight", "lumen", "lowline", "breach", "sentry-yard", "bench"].map((name) => "examples/" + name),
@@ -16,12 +34,21 @@ const chrome =
 const probe = `<script>
   window.BLACKIRON_CONFIG.fonts = [];
   window.BLACKIRON_CONFIG.fps = false;
+  const sampleCount=${frames};
+  if(sampleCount){
+    const c=window.BLACKIRON_CONFIG;
+    c.render={...c.render,scale:${width}/1280};
+    c.seed=7;
+  }
+  const intervals=[],cpu=[],calls=[];
+  let previous=0,drops=0;
+  const p95=a=>a.length?a.sort((x,y)=>x-y)[Math.ceil(.95*a.length)-1]:null;
   const errors = [];
   onerror = m => errors.push(String(m));
   onunhandledrejection = e => errors.push(String(e.reason));
   const key = (code,type) => window.dispatchEvent(new KeyboardEvent(type,{code,key:code,bubbles:true}));
   let ticks = 0;
-  function wait() {
+  function wait(now) {
     const app = window.blackiron;
     if (app?.scene && app.frames > 2) {
       if (ticks === 0) key("Enter","keydown");
@@ -30,10 +57,20 @@ const probe = `<script>
         if ([50, 60, 70, 80].includes(ticks)) key("KeyK","keydown");
         if ([51, 61, 71, 81].includes(ticks)) key("KeyK","keyup");
       }
+      if(sampleCount){
+        if(ticks===0)app.renderer.profiling=true;
+        if(ticks>=40){
+          const d=app.renderer.diagnostics;
+          intervals.push(now-previous);cpu.push(d.stats.frameMs);calls.push(d.stats.drawCalls);
+          drops=Math.max(drops,d.dropped);
+        }
+        previous=now;
+      }
       ticks++;
     }
-    if (errors.length || ticks > 90) {
+    if (errors.length || ticks >= (sampleCount?40+sampleCount:91)) {
       fetch("/finish",{method:"POST",body:JSON.stringify({
+        profile:sampleCount&&app?{samples:intervals.length,intervalP95Ms:p95(intervals),renderCpuP95Ms:p95(cpu),drawCallsP95:p95(calls),drops,diagnostics:app.renderer.diagnostics}:undefined,
         errors, frames:app?.frames, scene:app?.scene?.name, gl:app?.canvas.getContext("webgl2")?.getError(),
       })});
       return;
@@ -58,7 +95,13 @@ for (const target of targets) {
   const profile = await mkdtemp(join(tmpdir(), "blackiron-gallery-"));
   const scripts = new Set<string>();
   let baked = false;
-  const result = Promise.withResolvers<{ errors: string[]; frames: number; scene: string; gl: number }>();
+  const result = Promise.withResolvers<{
+    errors: string[];
+    frames: number;
+    scene: string;
+    gl: number;
+    profile?: { samples: number; drops: number; diagnostics: { stats: { targetWidth: number } } };
+  }>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -93,11 +136,11 @@ for (const target of targets) {
       "--mute-audio",
       "--user-data-dir=" + profile,
       "--window-size=1280,807",
-      "http://127.0.0.1:" + server.port + "/preview/",
+      "http://127.0.0.1:" + server.port + "/preview/" + query,
     ],
     { stdout: "ignore", stderr: "ignore" },
   );
-  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), 45000);
+  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), 45000 + frames * 125);
   try {
     const check = await result.promise;
     let gzip = 0;
@@ -105,6 +148,10 @@ for (const target of targets) {
     console.log(JSON.stringify({ target, check, baked, gzip, scripts: [...scripts].map((s) => s.slice(dist.length)) }));
     const light = ["examples/demo", "examples/lumen", "examples/lowline", "templates/isometric"].includes(target);
     if (
+      (profile3D &&
+        (check.profile?.samples !== frames ||
+          check.profile.drops ||
+          check.profile.diagnostics.stats.targetWidth !== width)) ||
       check.errors.length ||
       !(check.frames >= 90) ||
       check.gl !== 0 ||

@@ -1161,3 +1161,50 @@ export const BELLFLOWERS = defineSprite("wh.bells", { w: 82, h: 50, density: 2, 
 export const MOON_RIPPLE = defineSprite("wh.ripple", { w: 60, h: 22, density: 2 }, (p) => {
   pen(p).stroke(path().ellipseArc(30, 11, 28, 9, 0, TAU), 1.5, "#94faff");
 });
+
+// Drooping elder branches with pendant seed lanterns. Two layers can sway independently.
+defineSprite("wh.elder", {w:286,h:252,density:2,origin:[.5,.94]},(p,{rng})=>{
+ const v=pen(p);
+ v.ellipse(86,233,74,14,"#0412219a");
+ const bark=linear(35,0,87,0,[[0,"#102d40"],[.5,"#5e567b"],[1,"#192039"]]);
+ for(const x of [18,48,105,159]){
+   v.stroke(path().moveTo(68,175).quadTo(66,228,x,234),13,bark);
+   v.stroke(path().moveTo(64,175).quadTo(64,221,x,231),2,"#bea172");
+ }
+ v.fill(path().moveTo(42,231).quadTo(75,159,42,99).quadTo(66,120,72,151).quadTo(101,63,211,66).quadTo(92,88,87,175).quadTo(77,211,115,233).close(),bark);
+ v.stroke(path().moveTo(59,223).quadTo(65,86,170,75),3,"#ca9961");
+ for(let j=0;j<14;j++){
+   const x=rng.range(29,249),y=55+Math.abs(126-x)*.28;
+   v.stroke(path().moveTo(118,81).quadTo(x,y-35,x,y),6,"#392947");
+   for(let q=0;q<4;q++){
+     const px=x+rng.range(-22,22),h=rng.range(35,95);
+     v.line(px,y,px+5,y+h,1.3,"#537985");
+     for(let k=0;k<12;k++){
+       const t=k/12;
+       leaf(v,px+5*t,y+t*h,13-t*5,4,1.56+(k%2?-.67:.67),["#36396e","#655396","#8368cb","#e2aade"][Math.floor(t*4)],.92);
+     }
+   }
+ }
+ for(let q=0;q<155;q++){
+   const x=rng.range(28,253),y=30+Math.abs(133-x)*.32+rng.range(-9,18);
+   v.fill(lumpy(x,y,24,16,10,q),["#112f41","#214460","#3d517b","#526593"][q%4]);
+   for(let j=0;j<8;j++)leaf(v,x+rng.range(-15,15),y-rng.range(2,15),6,2.4,rng.range(-.9,.9),j%3?"#7496b1":"#9ddef1",.64);
+ }
+});
+defineSprite("wh.seedlamp",{w:38,h:103,density:2,origin:[.5,.05]},p=>{
+ const v=pen(p);
+ v.line(19,1,19,65,1.3,"#eab670");
+ for(const y of [26,35,43,50,91,97])v.circle(19,y,2,"#f8cb88");
+ v.fill(path().moveTo(19,53).lineTo(32,67).lineTo(19,89).lineTo(6,67).close(),"#cc7841");
+ v.ellipse(19,70,8,13,"#fff196");
+ v.ellipse(18,68,4,10,"#fffce0");v.line(5,66,33,66,2,"#fbc464");
+});
+defineSprite("wh.moth",{w:25,h:20,density:2},p=>{
+ const v=pen(p);
+ for(const x of [6,19]){
+   v.ellipse(x,6,5.6,5,"#c0f6ff");
+   v.ellipse(x,6,3,3,"#7da4ff");
+   v.ellipse(x,13,3,4,"#fac3fa");
+ }
+ v.ellipse(12,9,2,6,"#fff6b8");
+});

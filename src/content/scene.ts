@@ -307,6 +307,8 @@ export function createSceneRegistry(): SceneRegistry {
         color: number(p, "color", 0xffffff),
         roughness: number(p, "roughness", 0.65),
         metallic: number(p, "metallic", 0),
+        emissive:number(p,"emissive",0),
+        emissiveIntensity:number(p,"emissiveIntensity",0),
         shading: shading as "standard" | "lambert" | "unlit",
         toneMapped: p.toneMapped !== false,
       };

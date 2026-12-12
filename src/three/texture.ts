@@ -1,3 +1,4 @@
+import {compressBC1} from "./bc1.ts";
 import { glyphRows } from "../art/font.ts";
 import type { GlyphBitmap, BlackironHostApi } from "../render/native.ts";
 import type { Platform } from "../platform/types.ts";
@@ -62,8 +63,7 @@ export class Texture3D {
     const family = options.family ?? "Arial",
       weight = options.weight ?? 700,
       padding = options.padding ?? 12;
-    if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= width)
-      throw RangeError("Invalid text padding");
+    if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= width) throw RangeError("Invalid text padding");
     const color = options.color ?? 0xffffff,
       background = options.background ?? 0x000000;
     const host = (globalThis as { __blackironHost?: BlackironHostApi }).__blackironHost;
@@ -80,13 +80,7 @@ export class Texture3D {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(text, width / 2, height / 2 + 4, width - padding * 2);
-      return new Texture3D(
-        width,
-        height,
-        ctx.getImageData(0, 0, width, height).data,
-        "linear",
-        "clamp",
-      );
+      return new Texture3D(width, height, ctx.getImageData(0, 0, width, height).data, "linear", "clamp");
     }
     if (!paint)
       paint = (_family, px, _weight, _style, ch) => {
@@ -96,11 +90,7 @@ export class Texture3D {
           data = new Uint8Array(w * h),
           rows = glyphRows(ch);
         for (let y = 0; y < h; y++)
-          for (let x = 0; x < w; x++)
-            data[y * w + x] =
-              rows[Math.floor(y / unit)][Math.floor(x / unit)] === "#"
-                ? 255
-                : 0;
+          for (let x = 0; x < w; x++) data[y * w + x] = rows[Math.floor(y / unit)][Math.floor(x / unit)] === "#" ? 255 : 0;
         return {
           w,
           h,
@@ -121,11 +111,7 @@ export class Texture3D {
     const total = glyphs.reduce((n, g) => n + g.advance, 0),
       scale = Math.min(1, (width - padding * 2) / Math.max(1, total));
     const rgba = new Uint8Array(width * height * 4);
-    const bg = [
-        (background >> 16) & 255,
-        (background >> 8) & 255,
-        background & 255,
-      ],
+    const bg = [(background >> 16) & 255, (background >> 8) & 255, background & 255],
       fg = [(color >> 16) & 255, (color >> 8) & 255, color & 255];
     for (let i = 0; i < rgba.length; i += 4) {
       rgba.set(bg, i);
@@ -138,23 +124,14 @@ export class Texture3D {
     for (const g of glyphs) {
       const left = pen + g.left * scale,
         top = baseline + g.top * scale;
-      for (
-        let y = Math.max(0, Math.floor(top));
-        y < Math.min(height, Math.ceil(top + g.h * scale));
-        y++
-      )
-        for (
-          let x = Math.max(0, Math.floor(left));
-          x < Math.min(width, Math.ceil(left + g.w * scale));
-          x++
-        ) {
+      for (let y = Math.max(0, Math.floor(top)); y < Math.min(height, Math.ceil(top + g.h * scale)); y++)
+        for (let x = Math.max(0, Math.floor(left)); x < Math.min(width, Math.ceil(left + g.w * scale)); x++) {
           const sx = Math.floor((x - left) / scale),
             sy = Math.floor((y - top) / scale);
           if (sx < 0 || sy < 0 || sx >= g.w || sy >= g.h) continue;
           const alpha = g.data[sy * g.w + sx] / 255,
             i = (y * width + x) * 4;
-          for (let c = 0; c < 3; c++)
-            rgba[i + c] = Math.round(fg[c] * alpha + rgba[i + c] * (1 - alpha));
+          for (let c = 0; c < 3; c++) rgba[i + c] = Math.round(fg[c] * alpha + rgba[i + c] * (1 - alpha));
         }
       pen += g.advance * scale;
     }
@@ -164,9 +141,19 @@ export class Texture3D {
     const image = await platform.loadImage(url);
     return new Texture3D(image.width, image.height, image.data);
   }
+  blocks: Uint8Array[] | null = null;
+  /** Opt in during loading. Returns false for alpha, NPOT and tiny images. */
+  compress() {
+    if (this.disposed) return false;
+    if (!this.blocks) {
+      this.blocks = compressBC1(this.width, this.height, this.data, this.minFilter.includes("mipmap"));
+      if (this.blocks) this.version++;
+    }
+    return !!this.blocks;
+  }
   update(rgba: ArrayLike<number>): void {
-    if (this.disposed || rgba.length !== this.data.length)
-      throw new Error("Cannot update disposed or differently sized texture");
+    if (this.disposed || rgba.length !== this.data.length) throw new Error("Cannot update disposed or differently sized texture");
+    this.blocks = null;
     this.data.set(rgba);
     this.version++;
   }

@@ -1,0 +1,101 @@
+// The world is stored in scene-linear light. Keep the HUD and 2D grading in their
+// existing display-space path. The second attachment stores world normals and gloss.
+export const RESOLVE_VERT = `#version 300 es
+out vec2 uv;
+void main(){
+ uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+ gl_Position=vec4(uv*2.-1.,0.,1.);
+}`;
+export const RESOLVE_FRAG = `#version 300 es
+precision highp float;
+in vec2 uv;
+out vec4 outColor;
+uniform sampler2D hdr, depthMap, surface, history;
+uniform highp sampler2DShadow shadowMap;
+uniform mat4 invVP, vp, prevVP, lightVP;
+uniform vec3 sun, eye, haze;
+uniform vec2 pixel;
+uniform float ao, rays, temporal, reflections, exposure, grade, ortho;
+uniform vec3 forward;
+vec3 world(vec2 p,float d){
+ vec4 w=invVP*vec4(p*2.-1.,(d-.02)/.49-1.,1.);
+ return w.xyz/w.w;
+}
+vec3 project(vec3 w){
+ vec4 p=vp*vec4(w,1.);
+ return p.xyz/p.w*vec3(.5,.5,.49)+vec3(.5,.5,.51);
+}
+float inside(vec2 p){return step(max(abs(p.x-.5),abs(p.y-.5)),.499);}
+vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+void main(){
+ float d=texture(depthMap,uv).r;
+ vec4 normal=texture(surface,uv);
+ vec3 c=texture(hdr,uv).rgb;
+ vec3 w=world(uv,d);
+ bool valid=d>.02001 && d<1. && normal.a>0.;
+ vec3 N=normal.xyz*2.-1.;
+ vec3 V=ortho>.5?-forward:normalize(eye-w);
+ float dist=length(eye-w);
+ float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+ if(valid && ao>0.){
+   float radius=clamp(1.2*length(project(w+vec3(0.,.6,0.)).xy-uv),.008,.07);
+   float occ=0.;
+   vec2 dir=vec2(cos(noise*6.283),sin(noise*6.283));
+   int samples=reflections>0.?10:6;
+   for(int i=0;i<10;i++){
+     if(i>=samples)break;
+     dir=mat2(-.737,.676,-.676,-.737)*dir;
+     vec2 q=uv+dir*radius*(float(i)+1.)/float(samples)*vec2(pixel.x/pixel.y,1.);
+     float z=texture(depthMap,q).r;
+     vec3 delta=world(q,z)-w;
+     float len=length(delta);
+     occ+=inside(q)*step(.02,z)*max(dot(N,delta)/max(len,.001)-.08,0.)*(1.-smoothstep(.15,1.3,len));
+   }
+   c*=1.-min(.66,occ*ao*1.9/float(samples));
+   // Short sun contact rays catch feet, leaf clusters and joints missed by the depth bias.
+   if(reflections>0. && dot(N,sun)>.05){
+     for(int i=1;i<=5;i++){
+       vec3 t=w+N*.023+sun*(float(i)+noise)*.075;
+       vec3 q=project(t);
+       float z=texture(depthMap,q.xy).r;
+       if(inside(q.xy)>.5 && z>.02 && z<q.z && distance(world(q.xy,z),t)<.16){c*=1.-.26*ao;break;}
+     }
+   }
+ }
+ if(valid && reflections>0. && normal.a>.26){
+   vec3 R=reflect(-V,N);
+   for(int i=1;i<=14;i++){
+     float stepLen=.045*float(i*i)+.1;
+     vec3 t=w+N*.04+R*stepLen;
+     vec3 q=project(t);
+     if(inside(q.xy)<.5 || q.z>=1. || q.z<=.02)break;
+     float z=texture(depthMap,q.xy).r;
+     if(z>.02 && z<q.z && distance(t,world(q.xy,z))<.09+stepLen*.08){
+       float edge=1.-smoothstep(.35,.5,max(abs(q.x-.5),abs(q.y-.5)));
+       c=mix(c,texture(hdr,q.xy).rgb,reflections*normal.a*edge*(.68-.45*max(dot(N,V),0.)));
+       break;
+     }
+   }
+ }
+ if(d>.02 && rays>0.){
+   float scatter=0.;
+   vec3 start=ortho>.5?world(uv,.02):eye;
+   for(int i=0;i<8;i++){
+     vec3 p=mix(start,w,(float(i)+noise)*.125);
+     vec3 q=(lightVP*vec4(p,1.)).xyz*.5+.5;
+     scatter+=inside(q.xy)*texture(shadowMap,q);
+   }
+   c+=haze*scatter*rays*.125*(1.-exp(-dist*.045))*(.25+pow(max(dot(-V,sun),0.),4.));
+ }
+ vec3 rgb=pow(aces(max(c*exposure,vec3(0.))),vec3(1./2.2));
+ float luma=dot(rgb,vec3(.2126,.7152,.0722));
+ rgb=mix(rgb,(rgb-.45)*1.07+.45+(rgb-luma)*.12+mix(vec3(-.018,.006,.02),vec3(.022,.007,-.021),luma),grade);
+ if(temporal>0. && valid){
+   vec4 prev=prevVP*vec4(w,1.);
+   vec2 q=prev.xy/prev.w*.5+.5;
+   vec4 h=texture(history,q);
+   float trust=inside(q)*step(0.,prev.w)*step(abs(h.a-sqrt(clamp(1.-(.51+.49*prev.z/prev.w),0.,1.))),.006);
+   rgb=mix(rgb,clamp(h.rgb,rgb-.135,rgb+.135),temporal*trust);
+ }
+ outColor=vec4(rgb,sqrt(max(0.,1.-d)));
+}`;

@@ -279,6 +279,24 @@ export class PlayScene extends Scene {
       if (data.get(c, r + 1) === WATER && cellHash(c, r, 7) < 0.5) this.addCellProp(key, this.prop("fence.x", x, y + CELL / 2 - 2, z));
       if (data.get(c + 1, r) === WATER && cellHash(c, r, 8) < 0.5) this.addCellProp(key, this.prop("fence.y", x + CELL / 2 - 2, y, z));
     }
+    // Orchard plots and sailboats use independent placement, so coin and fog progression are unchanged.
+    const moorings:number[][]=[];
+    for(let r=1;r<ROWS-1;r++)for(let c=1;c<COLS-1;c++){
+      const key=r*COLS+c,id=data.get(c,r),[x,y]=this.map.cellCenter(c,r);
+      if(id===WATER && cellHash(c,r,426)<.18 && !moorings.some(([a,b])=>Math.hypot(a-c,b-r)<7.8)){
+        if(data.get(c+1,r)!==WATER||data.get(c,r+1)!==WATER)continue;
+        moorings.push([c,r]);
+        const boat=this.prop("harbor.dhow",x,y,.6);
+        boat.scale=.75;
+        boat.update=()=>{boat.rotation=.04*Math.sin(this.elapsed*1.7+c);boat.z=1.6+Math.sin(this.elapsed*2.4+r);};
+        this.addCellProp(key,boat);
+      }
+      if(id!==GRASS||occupied.has(key)||coinLocations.has(key)||key===mill||this.cellProps.has(key))continue;
+      if(Math.abs(c-origin.col)<=1&&Math.abs(r-origin.row)<=1)continue;
+      const z=this.map.heightAt(x,y);
+      if(cellHash(c,r,718)<.27)this.addCellProp(key,this.prop("terrace.harvest",x,y,z));
+      else if((c+r)%8===0)this.addCellProp(key,this.prop("terrace.bunting",x,y,z));
+    }
     // Sun glints wink on the open sea.
     this.glints = this.world.add(new SpritePool({ capacity: 48, sprite: "glint", additive: true, smooth: true }));
     const glintRng = new Rng(this.mapSeed ^ 0x611e);

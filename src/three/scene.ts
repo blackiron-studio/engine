@@ -29,6 +29,7 @@ export class Mesh3D extends Node3D {
   readonly uvRect: [number, number, number, number] = [0, 0, 1, 1];
   /** Opt opaque scenery into a shared depth cache. Moving or replacing a caster invalidates it. */
   staticShadow = false;
+  selectDetail(_eye: Readonly<Vec3>): void {}
   castShadow = true;
   receiveShadow = true;
   /** Disable bounding-sphere frustum rejection for special procedural geometry. */
@@ -50,6 +51,22 @@ export class PointLight3D extends Node3D {
   }
 }
 export interface Environment3D {
+  /** Desktop WebGL enhancements. Missing float support falls back to the portable path. */
+  occluders?: { min: Vec3; max: Vec3 }[];
+  /** Render the world at this fraction of the output, then temporally resolve before UI. */
+  resolutionScale?: number;
+  /** Single shadowed local projector in cinematic mode. Positions in world space. */
+  projector?: { position: Vec3; target: Vec3; color: number; power: number; range: number; fov: number };
+  quality?: "portable" | "high" | "cinematic";
+  reflectionMap?: import("./texture.ts").Texture3D;
+  indirectIntensity?: number;
+  contactOcclusion?: number;
+  lightShafts?: number;
+  colorGrade?: number;
+  temporalWeight?: number;
+  windTime?: number;
+  cascadeTarget?: Vec3;
+  irradiance?: { map: import("./texture.ts").Texture3D; extent: number };
   ambient: number;
   ambientIntensity: number;
   groundColor: number;
@@ -112,11 +129,20 @@ export class Scene3D extends Scene {
     if (this.physics3D) return Promise.resolve(this.physics3D);
     if (this.physicsPending) return this.physicsPending;
     const epoch = ++this.physicsEpoch;
-    const pending = createPhysics3D(gravity).then(physics => {
-      if (epoch !== this.physicsEpoch) { physics.dispose(); throw new Error("Scene detached while initializing 3D physics"); }
-      this.physics3D = physics; return physics;
-    }).finally(() => { if (this.physicsPending === pending) this.physicsPending = null; });
-    this.physicsPending = pending; return pending;
+    const pending = createPhysics3D(gravity)
+      .then((physics) => {
+        if (epoch !== this.physicsEpoch) {
+          physics.dispose();
+          throw new Error("Scene detached while initializing 3D physics");
+        }
+        this.physics3D = physics;
+        return physics;
+      })
+      .finally(() => {
+        if (this.physicsPending === pending) this.physicsPending = null;
+      });
+    this.physicsPending = pending;
+    return pending;
   }
   override updateTree(dt: number): void {
     const attached = this.attachedApp;
@@ -124,7 +150,10 @@ export class Scene3D extends Scene {
     if (attached === this.attachedApp && this.worldStep > 0 && !this.world3D.paused) this.physics3D?.step(this.worldStep);
   }
   override detach(): void {
-    this.physicsEpoch++; this.physicsPending = null; this.physics3D?.dispose(); this.physics3D = null;
+    this.physicsEpoch++;
+    this.physicsPending = null;
+    this.physics3D?.dispose();
+    this.physics3D = null;
     super.detach();
   }
   readonly world3D = new Node3D();
@@ -137,24 +166,23 @@ export class Scene3D extends Scene {
     this.world3D.name = "world3D";
     this.add(this.world3D);
   }
-  collectFrame3D(): RenderFrame3D {
-    const prepare = (node: Node): void => { if (node instanceof Node3D) node.prepareRender3D(); for (const c of node.children) prepare(c); };
+  collectFrame3D(gpuSkinning = false): RenderFrame3D {
+    const prepare = (node: Node): void => {
+      if (node instanceof Node3D) node.prepareRender3D(gpuSkinning);
+      for (const c of node.children) prepare(c);
+    };
     prepare(this.world3D);
     this.world3D.updateWorldTree();
     this.camera3D.updateMatrices(this.width / this.height);
     this.meshList.length = 0;
     this.lightList.length = 0;
+    const eye = this.camera3D.getWorldPosition();
     const visit = (node: Node): void => {
       if (!node.visible) return;
-      if (
-        node instanceof Mesh3D &&
-        !node.geometry.disposed &&
-        node.material.opacity > 0 &&
-        node.opacity > 0
-      )
+      if (node instanceof Mesh3D) node.selectDetail(eye);
+      if (node instanceof Mesh3D && !node.geometry.disposed && node.material.opacity > 0 && node.opacity > 0)
         this.meshList.push(node);
-      if (node instanceof PointLight3D && node.intensity > 0 && node.range > 0)
-        this.lightList.push(node);
+      if (node instanceof PointLight3D && node.intensity > 0 && node.range > 0) this.lightList.push(node);
       for (const child of node.children) visit(child);
     };
     visit(this.world3D);
@@ -168,10 +196,8 @@ export class Scene3D extends Scene {
   override drawTree(ctx: DrawContext): void {
     if (!this.visible) return;
     if (!ctx.renderer.features.mesh3D || !ctx.renderer.render3D)
-      throw new Error(
-        `Scene3D requires a renderer with mesh3D support; ${ctx.renderer.kind} does not support it`,
-      );
-    ctx.renderer.render3D(this.collectFrame3D());
+      throw new Error(`Scene3D requires a renderer with mesh3D support; ${ctx.renderer.kind} does not support it`);
+    ctx.renderer.render3D(this.collectFrame3D(ctx.renderer.kind === "webgl2"));
     super.drawTree(ctx);
   }
 }
@@ -182,26 +208,15 @@ export function frustumPlanes(matrix: Mat4): Float32Array {
     for (let side = 0; side < 2; side++) {
       const sign = side === 0 ? 1 : -1,
         offset = (axis * 2 + side) * 4;
-      for (let c = 0; c < 4; c++)
-        out[offset + c] = matrix[c * 4 + 3] + sign * matrix[c * 4 + axis];
+      for (let c = 0; c < 4; c++) out[offset + c] = matrix[c * 4 + 3] + sign * matrix[c * 4 + axis];
       const len = Math.hypot(out[offset], out[offset + 1], out[offset + 2]);
       for (let c = 0; c < 4; c++) out[offset + c] /= len;
     }
   return out;
 }
-export function sphereInFrustum(
-  planes: ArrayLike<number>,
-  center: Readonly<Vec3>,
-  radius: number,
-): boolean {
+export function sphereInFrustum(planes: ArrayLike<number>, center: Readonly<Vec3>, radius: number): boolean {
   for (let p = 0; p < 24; p += 4)
-    if (
-      planes[p] * center.x +
-        planes[p + 1] * center.y +
-        planes[p + 2] * center.z +
-        planes[p + 3] <
-      -radius
-    )
+    if (planes[p] * center.x + planes[p + 1] * center.y + planes[p + 2] * center.z + planes[p + 3] < -radius)
       return false;
   return true;
 }

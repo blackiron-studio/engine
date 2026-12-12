@@ -787,3 +787,65 @@ defineSprite("terrace.sun", { w: 64, h: 32, density: D }, (p) => {
   }
   v.ellipse(32, 16, 8, 4, "#ffbf57");
 });
+
+defineSprite("harbor.dhow", { w: 90, h: 98, density: D, origin: [0.5, 0.87] }, (p) => {
+  const v = pen(p);
+  v.ellipse(45, 85, 41, 9, "#17576777");
+  v.stroke(path().ellipseArc(45, 85, 42, 10, 0.14, 2.95), 1.4, "#d6fff5c3");
+  v.fill(path().moveTo(5, 68).quadTo(44, 91, 85, 63).lineTo(75, 82).quadTo(47, 97, 17, 83).close(), "#8f4323");
+  v.stroke(path().moveTo(5, 68).quadTo(44, 91, 85, 63), 4, "#ffc272");
+  v.stroke(path().moveTo(11, 76).quadTo(49, 95, 80, 73), 2, "#f5a64a");
+  v.line(46, 8, 46, 79, 3, "#693727");
+  v.fill(
+    path().moveTo(43, 15).quadTo(5, 39, 12, 65).lineTo(43, 72).close(),
+    linear(10, 30, 44, 30, [
+      [0, "#ffca73"],
+      [0.38, "#fff9e0"],
+      [1, "#e99251"],
+    ]),
+  );
+  v.stroke(path().moveTo(41, 32).quadTo(22, 46, 27, 64), 6, "#d64435");
+  v.fill(path().moveTo(50, 22).lineTo(80, 61).lineTo(49, 69).close(), "#fff2c6");
+  v.fill(path().moveTo(46, 6).quadTo(59, 12, 72, 6).lineTo(46, 16).close(), "#e4482b");
+});
+defineSprite("terrace.harvest", { w: 66, h: 58, density: D, origin: [0.5, 0.9] }, (p) => {
+  const v = pen(p);
+  v.ellipse(35, 47, 29, 8, "#3e381f62");
+  for (let i = 0; i < 6; i++)
+    for (let j = 0; j < 4; j++) {
+      const x = 11 + i * 7.7 + j * 1.7,
+        y = 36 + i * 2 - j * 2.7;
+      const h = 14 + 6 * Math.cos(i * j + 2);
+      v.line(x, y, x + 2, y - h, 1.3, "#8e7628");
+      v.line(x, y - 2, x - 3, y - 9, 1.3, "#b2ac3d");
+      v.ellipse(x + 2, y - h, 2.8, 5, j % 2 ? "#ffbb34" : "#ffd05a");
+      v.line(x + 1, y - h, x + 2, y - h - 4, 1, "#fff6bb");
+    }
+  v.line(5, 34, 51, 53, 3.8, "#9f5c2f");
+  v.line(5, 33, 51, 52, 1.6, "#f0ab5a");
+  for (const [x, y] of [
+    [7, 39],
+    [50, 56],
+  ])
+    v.roundRect(x - 2, y - 14, 4, 14, 1, "#8d562e");
+});
+defineSprite("terrace.bunting", { w: 98, h: 67, density: D, origin: [0.5, 0.91] }, (p) => {
+  const v = pen(p);
+  for (const x of [6, 91]) {
+    v.line(x, 7, x, 62, 3, "#7a452a");
+    v.circle(x, 6, 3, "#ffb949");
+  }
+  v.stroke(path().moveTo(6, 9).quadTo(44, 34, 91, 9), 1.2, "#633f28");
+  for (let j = 0; j < 7; j++) {
+    const x = 14 + j * 11.4,
+      y = 9 + (x - 6) * (91 - x) * 0.00685;
+    v.fill(
+      path()
+        .moveTo(x - 5, y - 1)
+        .lineTo(x + 5, y - 1)
+        .lineTo(x + 1, y + 11)
+        .close(),
+      ["#dc4b37", "#ffbd39", "#288f93", "#fff6ca"][j % 4],
+    );
+  }
+});

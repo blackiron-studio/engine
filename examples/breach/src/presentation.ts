@@ -1,3 +1,4 @@
+import { refinery } from "./refinery.ts";
 import { buildGantries } from "./gantries.ts";
 import {
   Geometry3D,
@@ -5,6 +6,7 @@ import {
   Mesh3D,
   Node3D,
   PointLight3D,
+  Vec3 as BoundsPoint,
   Texture3D,
   SkyDome3D,
   skyTexture,
@@ -306,8 +308,19 @@ export class BreachArt {
         seed: 21,
         resolution: 1024,
       });
+    scene.environment.reflectionMap = sky;
+    scene.environment.occluders = SOLIDS.filter((s) => s.kind === "wall").map((s) => ({
+      min: new BoundsPoint(s.x - s.w * 0.48, s.y - s.h * 0.48, s.z - s.d * 0.48),
+      max: new BoundsPoint(s.x + s.w * 0.48, s.y + s.h * 0.48, s.z + s.d * 0.48),
+    }));
+    if (scene.environment.quality !== "portable") s.concrete.map?.compress();
+    s.floor.roughness = 0.29;
+    s.floor.metallic = 0.63;
+    s.floor.detailMap = s.concrete.map;
+    s.floor.detailScale = 1.8;
+    s.ocean.water = 0.14;
     root.add(new SkyDome3D(scene.camera3D, sky));
-    const sea = root.add(new Mesh3D(own(terrainGeometry({ width: 700, depth: 700, segments: 2, uvScale: 0.035 })), s.ocean)).setPosition(0, -14, 0);
+    const sea = root.add(new Mesh3D(own(terrainGeometry({ width: 700, depth: 700, segments: 84, uvScale: 0.035 })), s.ocean)).setPosition(0, -14, 0);
     sea.castShadow = sea.receiveShadow = false;
 
     // ------------------------------------------------------------ authored solids
@@ -567,7 +580,7 @@ export class BreachArt {
     this.sign("NO ENTRY", 0, 7.4, 23.72, 3.2, 0.5, P.red, P.black, true);
     for (const sg of [-1, 1]) this.sign(sg < 0 ? "DECK A" : "DECK B", sg * 23.42, 5.1, 9.5, 2.6, 0.55, P.cyan, P.black, false, sg);
 
-    // ------------------------------------------------------------ lights (<= 8 total)
+    refinery(scene,s);
     root.add(new PointLight3D(P.cyan, 16, 11)).setPosition(0, 4.2, -5);
     root.add(new PointLight3D(0xffa860, 14, 12)).setPosition(0, 6.8, 21);
     for (const sg of [-1, 1]) root.add(new PointLight3D(0x9fd8ff, 9, 9)).setPosition(sg * 22.5, 4.6, 8);
@@ -627,6 +640,7 @@ export class BreachArt {
 
   /** Animated accents: beacons blink, relay beams pulse. */
   animate(time: number): void {
+    this.scene.environment.windTime=time;
     this.gantries.animate(time);
     const on = Math.sin(time * 3.1) > 0.55;
     for (const b of this.beacons) b.visible = on;

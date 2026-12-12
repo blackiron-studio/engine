@@ -2,6 +2,8 @@
 
 A single-player 3D FPS inside an offshore relay station. Defeat three security waves and reboot three relays to restore the signal. Built with Blackiron's reusable first-person input, capsule controller, weapon, combat, projectile and navigation systems.
 
+The station adds service ducts, illuminated walkways and towers. Cinematic enables reflections on wet surfaces and a shadowed projector. Try `?quality=cinematic` for full effects or `?quality=portable` to reduce GPU time. See the [graphics guide](../../docs/GRAPHICS-0.26.md).
+
 Run `bun run dev` here, or `bun run gallery` from the engine. This first release targets desktop browsers with WebGL2. Click **Enter the station** to request mouse capture. If the browser cannot capture the mouse, hold the **right mouse button and drag to aim**, and **left-click to fire** (including while aiming). Chrome supports the normal unrestricted FPS mouse controls. Press Enter to start with keyboard aiming; click the game to attempt capture or activate the mouse fallback.
 
 | Control | Action |

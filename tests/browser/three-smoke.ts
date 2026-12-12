@@ -6,6 +6,9 @@ import { WebGL2Renderer } from "../../src/render/webgl2.ts";
 import { defaultPost } from "../../src/render/types.ts";
 import {
   Scene3D,
+  Skin3D,
+  Node3D,
+  mat4Identity,
   Geometry3D,
   Material3D,
   Mesh3D,
@@ -34,13 +37,9 @@ async function run(): Promise<void> {
     scene.environment.shadows = false;
     scene.environment.fogDensity = 0;
     const cube = Geometry3D.box();
-    const red = scene.world3D
-      .add(new Mesh3D(cube, new Material3D({ color: 0xff0000, unlit: true })))
-      .setScale(2);
+    const red = scene.world3D.add(new Mesh3D(cube, new Material3D({ color: 0xff0000, unlit: true }))).setScale(2);
     red.z = 1;
-    const blue = scene.world3D
-      .add(new Mesh3D(cube, new Material3D({ color: 0x0000ff, unlit: true })))
-      .setScale(2);
+    const blue = scene.world3D.add(new Mesh3D(cube, new Material3D({ color: 0x0000ff, unlit: true }))).setScale(2);
     blue.z = -2;
     const post = defaultPost();
     function draw() {
@@ -72,10 +71,7 @@ async function run(): Promise<void> {
     scene.environment.shadows = true;
     scene.environment.fogDensity = 0.008;
     const ground = scene.world3D.add(
-      new Mesh3D(
-        Geometry3D.plane(18, 18),
-        new Material3D({ color: 0x718a81, roughness: 0.9 }),
-      ),
+      new Mesh3D(Geometry3D.plane(18, 18), new Material3D({ color: 0x718a81, roughness: 0.9 })),
     );
     ground.castShadow = false;
     const mat = new Material3D({
@@ -90,12 +86,7 @@ async function run(): Promise<void> {
           .setPosition(x * 2, 0.8, z * 2)
           .setScale(0.85, 1.6, 0.85);
     scene.world3D
-      .add(
-        new Mesh3D(
-          Geometry3D.sphere(),
-          new Material3D({ color: 0xffb856, metallic: 0.75, roughness: 0.15 }),
-        ),
-      )
+      .add(new Mesh3D(Geometry3D.sphere(), new Material3D({ color: 0xffb856, metallic: 0.75, roughness: 0.15 })))
       .setPosition(0, 3, 0)
       .setScale(3);
     scene.world3D.add(new PointLight3D(0x35dcff, 35, 10)).setPosition(-4, 3, 2);
@@ -103,15 +94,13 @@ async function run(): Promise<void> {
     post.bloom = 0.2;
     post.vignette = 0.22;
     draw();
-    if (renderer.stats3D.culled !== 1)
-      errors.push("Culling failed " + renderer.stats3D.culled);
-    if (renderer.stats3D.drawCalls !== 3)
-      errors.push("Instancing failed " + renderer.stats3D.drawCalls);
+    if (renderer.stats3D.culled !== 1) errors.push("Culling failed " + renderer.stats3D.culled);
+    if (renderer.stats3D.drawCalls !== 3) errors.push("Instancing failed " + renderer.stats3D.drawCalls);
     if (renderer.stats3D.shadowDrawCalls < 1) errors.push("No shadow draws");
     const withShadows = new Uint8Array(800 * 600 * 4);
     gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, withShadows);
     // A cached courtyard plus the dynamic sphere must match a full depth pass.
-    const scenery = scene.world3D.findAll(Mesh3D).filter(m => m.geometry === cube);
+    const scenery = scene.world3D.findAll(Mesh3D).filter((m) => m.geometry === cube);
     const setCache = (enabled: boolean) => {
       for (const mesh of scenery) mesh.staticShadow = enabled;
     };
@@ -150,8 +139,7 @@ async function run(): Promise<void> {
         25
       )
         shadowPixels++;
-    if (shadowPixels < 100)
-      errors.push("Shadow map did not darken scene pixels " + shadowPixels);
+    if (shadowPixels < 100) errors.push("Shadow map did not darken scene pixels " + shadowPixels);
     scene.environment.shadows = true;
     draw();
     // Effect sprites: 240 of mixed cells, opacities and glows draw as one blended batch, and each
@@ -180,8 +168,21 @@ async function run(): Promise<void> {
         glow: i % 3,
       });
     }
-    fx.decal({ texture: "scorch", position: { x: 2.4, y: -1.8, z: -2 }, normal: { x: 0, y: 0, z: 1 }, lifetime: 10, size: 0.5, colors: [0x101010] });
-    const probe = fx.spawn({ texture: "glow", position: { x: 0, y: 0, z: 0 }, lifetime: 10, size: 1.2, colors: [0x804020] });
+    fx.decal({
+      texture: "scorch",
+      position: { x: 2.4, y: -1.8, z: -2 },
+      normal: { x: 0, y: 0, z: 1 },
+      lifetime: 10,
+      size: 0.5,
+      colors: [0x101010],
+    });
+    const probe = fx.spawn({
+      texture: "glow",
+      position: { x: 0, y: 0, z: 0 },
+      lifetime: 10,
+      size: 1.2,
+      colors: [0x804020],
+    });
     fx.update(0.016);
     draw();
     const effectCalls = renderer.stats3D.drawCalls,
@@ -203,14 +204,77 @@ async function run(): Promise<void> {
     draw();
     const emptyCell = pixel(400, 300);
     // The probe is a dim orange (0x804020) over the dark clear colour.
-    if (!(solid[0] > 100 && solid[0] > solid[1] * 1.6 && solid[1] > solid[2])) errors.push("Effect sprite colour " + solid);
+    if (!(solid[0] > 100 && solid[0] > solid[1] * 1.6 && solid[1] > solid[2]))
+      errors.push("Effect sprite colour " + solid);
     if (!(faded[0] < solid[0] - 30 && faded[0] > 30)) errors.push("Per-sprite opacity " + faded + " vs " + solid);
-    if (!(glowing[0] > solid[0] + 40 && glowing[1] > solid[1] + 20)) errors.push("Per-sprite glow " + glowing + " vs " + solid);
+    if (!(glowing[0] > solid[0] + 40 && glowing[1] > solid[1] + 20))
+      errors.push("Per-sprite glow " + glowing + " vs " + solid);
     if (!(emptyCell[0] < 40)) errors.push("Per-sprite texture window " + emptyCell);
+    const finalStats = { ...renderer.stats3D };
+    scene.world3D.clear();
+    const actor = scene.world3D.add(new Mesh3D(Geometry3D.box(), new Material3D({ unlit: true, color: 0xff5522 })));
+    const joint = scene.world3D.add(new Node3D());
+    joint.position.set(0.35, 0.25, 0);
+    const attributes = new Float32Array((actor.geometry.positions.length / 3) * 4);
+    const skin = new Skin3D(
+      actor,
+      [joint],
+      [mat4Identity()],
+      attributes,
+      attributes.map((_, i) => +(i % 4 === 0)),
+    );
+    skin.update(false);
+    draw();
+    const cpuPixels = new Uint8Array(800 * 600 * 4);
+    gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, cpuPixels);
+    skin.update(true);
+    draw();
+    compareDepth(cpuPixels, "WebGL GPU and CPU skinning differ");
+    // Exercise many independent poses with non-rigid weights and a shared source mesh.
+    const rigs: Skin3D[] = [];
+    const shell = Geometry3D.sphere(0.23, 24, 16),
+      weights = new Float32Array((shell.positions.length / 3) * 4);
+    const indices = weights.slice();
+    for (let i = 0; i < weights.length; i += 4) {
+      weights[i] = 0.5 - shell.positions[(i / 4) * 3 + 1] * 2;
+      weights[i + 1] = 1 - weights[i];
+      indices[i + 1] = 1;
+    }
+    for (let i = 0; i < 64; i++) {
+      const n = scene.world3D.add(new Mesh3D(shell, new Material3D({ color: 0xb8cdde })));
+      n.setPosition(((i % 8) - 3.5) * 0.57, ((i >> 3) - 3.5) * 0.55, 0);
+      const hip = n.add(new Node3D()),
+        shoulder = n.add(new Node3D());
+      rigs.push(new Skin3D(n, [hip, shoulder], [mat4Identity(), mat4Identity()], indices, weights));
+    }
+    scene.environment.quality = "cinematic";
+    scene.environment.shadows = true;
+    for (let i = 0; i < 128; i++)
+      scene.world3D.add(new PointLight3D(0x88ccff, 0.8, 2)).setPosition(((i % 16) - 8) * 0.2, ((i % 8) - 4) * 0.35, 0);
+    for (let t = 0; t < 6; t++) {
+      rigs.forEach((rig, i) => {
+        rig.joints[1].rotation.z = 0.31 * Math.sin(t + i);
+        rig.update(true);
+      });
+      draw();
+    }
+    const crowd = { ...renderer.stats3D };
+    if (crowd.meshes < 65) errors.push("Missing GPU skinning instances");
+    scene.environment.resolutionScale = 0.72;
+    draw();
+    scene.environment.resolutionScale = 1;
+    draw();
+    if (gl.getError() !== gl.NO_ERROR) errors.push("Advanced renderer error");
+    scene.environment.quality = "portable";
+    draw();
+    if (gl.getError() !== gl.NO_ERROR) errors.push("Portable renderer restoration error");
+    for (const rig of rigs) rig.dispose();
+    skin.dispose();
     const result = {
       graphics,
       palette,
       content,
+      crowd,
       shadowPixels,
       status: errors.length ? "FAIL" : "PASS",
       errors,
@@ -218,14 +282,10 @@ async function run(): Promise<void> {
       second,
       hud,
       effects: { calls: effectCalls, meshes: effectMeshes, solid, faded, glowing, emptyCell },
-      stats: renderer.stats3D,
+      stats: finalStats,
       renderer: gl.getParameter(gl.RENDERER),
     };
-    document.querySelector("pre")!.textContent = JSON.stringify(
-      result,
-      null,
-      2,
-    );
+    document.querySelector("pre")!.textContent = JSON.stringify(result, null, 2);
     document.body.dataset.status = result.status;
   } catch (error) {
     document.querySelector("pre")!.textContent = String(error);

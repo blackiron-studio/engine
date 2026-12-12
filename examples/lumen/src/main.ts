@@ -1,3 +1,5 @@
+import { orchard } from "./orchard.ts";
+import { desktopQuality,Ribbon3D,WorldStream3D,loadGltf,computeNormals,twoBoneIK,shadowResolution } from "@blackiron-studio/engine/three";
 import { sundial } from "./garden.ts";
 import { createSceneRegistry, parseSceneDocument } from "@blackiron-studio/engine/content";
 import gateDocument from "../assets/scenes/main.blackiron.json";
@@ -93,7 +95,9 @@ export class SalvageScene extends Scene3D {
   private notification!: Label;
   private noticeTime = 0;
   private garden!: ReturnType<typeof sundial>;
-  private scarf!: Mesh3D;
+  private scarf!: Ribbon3D;
+  private arms:{root:Vec3;elbow:Mesh3D;hand:Mesh3D;links:Mesh3D[]}[]=[];
+  private scarfWind=new Vec3();
   private readonly canopies: {x:number; z:number; crowns: Mesh3D[]}[] = [];
   private stride = 0;
   private moving = 0;
@@ -186,7 +190,8 @@ export class SalvageScene extends Scene3D {
     env.fogDensity = 0.0028;
     env.exposure = 0.98;
     env.shadows = true;
-    env.shadowMapSize = 1024;
+    env.quality = desktopQuality();
+    env.shadowMapSize = shadowResolution();
     env.shadowFilter = "linear";
     env.shadowExtent = 21;
     env.shadowBias = 0.0012;
@@ -201,15 +206,33 @@ export class SalvageScene extends Scene3D {
     this.post.saturation = 1.1;
     this.post.contrast = 1.1;
     const w = this.world3D;
-    w.add(new SkyDome3D(this.camera3D, { zenith: "#4f86c4", horizon: "#e4ecea", ground: "#8a9384", sunDirection: env.sunDirection, sunColor: "#ffe7c2", sunSize: 2.4, sunGlow: 0.5, clouds: 0.42, seed: 7 }));
+    const sky = w.add(
+      new SkyDome3D(this.camera3D, {
+        zenith: "#4f86c4",
+        horizon: "#e4ecea",
+        ground: "#8a9384",
+        sunDirection: env.sunDirection,
+        sunColor: "#ffe7c2",
+        sunSize: 2.4,
+        sunGlow: 0.5,
+        clouds: 0.42,
+        seed: 7,
+      }),
+    );
+    env.reflectionMap = sky.material.map!;
+    env.indirectIntensity = 0.64;
+    env.lightShafts = 0.092;
+    env.cascadeTarget = this.hero.position;
     w.add(this.debris);
     const m = this.materials();
     // The land the courtyard sits on: a meadow that rolls up into hills, rocks and pines.
     const hill = (x: number, z: number) => {
       const r = Math.hypot(x, z);
       const lift = noise.smoothstep(17, 70, r);
-      return -1.25 + lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) + noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r);
+      return -1.25 + .96*noise.smoothstep(18,25,r+1.6*Math.sin(x*.49)*Math.sin(z*.53)) + lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) + noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r);
     };
+    m.grass.terrainLayer=m.rock.map;
+    m.grass.shoreline=-.48;
     const land = w.add(new Mesh3D(terrainGeometry({ width: 220, depth: 220, segments: 132, height: hill, uvScale: 0.22 }), m.grass));
     land.castShadow = false;
     this.scatter(w, hill, m);
@@ -256,6 +279,42 @@ export class SalvageScene extends Scene3D {
       }
     }
     for (const mesh of w.findAll(Mesh3D)) mesh.staticShadow = mesh.castShadow;
+    orchard(this, this.canopies, hill);
+    if (this.app.platform.kind !== "headless") {
+      const platform = this.app.platform;
+      // The sky cell streams independently so a slow request cannot block input.
+      const birds = this.resources.own(
+        new WorldStream3D(
+          w,
+          64,
+          async () => {
+            const model = await loadGltf(platform, "assets/sunbird.glb");
+            const bird = model.instantiate();
+            bird.name = "Sunbird";
+            bird.setScale(1.34);
+            for (const m of bird.findAll(Mesh3D)) m.castShadow = false;
+            bird.update = () => {
+              const t = this.state.time;
+              const a = t * 0.22 + 0.46;
+              bird.setPosition(15 * Math.sin(a), 3.7 + 0.61 * Math.sin(1.4 * t), 15 * Math.cos(a));
+              bird.rotation.y = a - Math.PI / 2;
+              bird.rotation.z = 0.29 * Math.sin(a * 2);
+              for (const clip of bird.clips) clip.sample(t % clip.duration);
+            };
+            bird.update(0);
+            return {
+              root: bird,
+              dispose() {
+                bird.dispose();
+                model.dispose();
+              },
+            };
+          },
+          (e) => console.warn("Could not stream the sunbird", e),
+        ),
+      );
+      birds.focus(0, 0, 0);
+    }
     this.garden = sundial(w, m.brass, m.stone);
     // An articulated courier built entirely from primitives.
     w.add(this.hero);
@@ -275,10 +334,17 @@ export class SalvageScene extends Scene3D {
       this.box(leg, 0, 0.08, 0.1, 0.27, 0.16, 0.43, palette.stone);
       this.legs.push(leg);
     }
-    for (const x of [-0.49, 0.49])
-      this.mesh(this.hero, this.sphere(0.17), palette.stone, x, 0.92, 0);
+    for (const x of [-0.49, 0.49]) {
+      const root = new Vec3(x, 0.94, 0);
+      this.mesh(this.hero, this.sphere(0.156), palette.stone, x, 0.94, 0);
+      const hand = this.mesh(this.hero, this.sphere(0.135), palette.stone, x, 0.48, 0);
+      const elbow = this.mesh(this.hero, this.sphere(0.1), palette.gold, x, 0.72, 0);
+      const links = [0, 1].map(() => this.mesh(this.hero, this.cylinder(0.072, 1), palette.dark, x, 0.7, 0));
+      this.arms.push({ root, elbow, hand, links });
+    }
     this.mesh(this.hero, this.torus(0.39, 0.073), 0xcf3c29, 0, 1.12, 0).rotation.x = Math.PI / 2;
-    this.scarf = this.box(this.hero, 0.21, 1, -0.65, 0.25, 0.075, 0.74, 0xcf3c29);
+    this.scarf = this.hero.add(new Ribbon3D(.25,1.14,new Material3D({color:0xe54a32,doubleSided:true})));
+    this.scarf.setPosition(.21,1.04,-.29);
     for(const x of [-0.17,0.17]) this.mesh(this.hero, this.torus(0.118,0.027), palette.gold,x,1.42,0.42);
     this.rotor = this.box(this.hero, 0, 1.98, 0, 1, 0.045, 0.11, palette.gold);
     this.box(this.hero, 0, 1.8, 0, 0.06, 0.4, 0.06, palette.dark);
@@ -404,13 +470,35 @@ export class SalvageScene extends Scene3D {
   }
   /** Rocks, pines and shrubs on the land around the courtyard, kept clear of the plinth. */
   private scatter(w: Node3D, hill: (x: number, z: number) => number, m: ReturnType<SalvageScene["buildMaterials"]>): void {
-    const rocks = [0, 1, 2, 3].map((i) => blobGeometry({ radius: 1, roughness: 0.32, frequency: 1.4, detail: 2, seed: 30 + i, scaleY: 0.6, flattenBelow: 0.3, uvScale: 0.6 }));
-    const pineCrown = [Geometry3D.cone(1.6, 3.2, 9), Geometry3D.cone(1.25, 2.6, 9), Geometry3D.cone(0.85, 2, 9)];
+    const rocks = [0, 1, 2, 3].map((i) =>
+      blobGeometry({ radius: 1, roughness: 0.32, frequency: 1.4, detail: 2, seed: 30 + i, scaleY: 0.6, flattenBelow: 0.3, uvScale: 0.6 }),
+    );
+    // Split needle skirts into irregular overlapping boughs, reusing three silhouettes.
+    const pineCrown = [1.6, 1.25, 0.85].map((r, layer) => {
+      const p: number[] = [],
+        idx: number[] = [],
+        uv: number[] = [];
+      for (let j = 0; j < 7; j++) {
+        const y = j / 6;
+        for (let i = 0; i <= 42; i++) {
+          const a = (i / 42) * Math.PI * 2 + 0.16 * j,
+            hash = noise.hash01(i % 42, j, layer);
+          const k = r * (1 - y) * (0.83 + hash * 0.36) * (j % 2 ? 0.83 : 1);
+          p.push(Math.cos(a) * k, (2 * y - 1) * r - (1 - y) * hash * 0.46, Math.sin(a) * k);
+          uv.push(i / 14, y * 2);
+          const v = j * 43 + i;
+          if (i && j) idx.push(v - 44, v - 1, v, v - 44, v, v - 43);
+        }
+      }
+      return new Geometry3D(p, computeNormals(p, idx), idx, uv);
+    });
     const pineTrunk = Geometry3D.cylinder(0.22, 1.6, 8);
-    const bush = [0, 1, 2].map((i) => blobGeometry({ radius: 0.9, roughness: 0.3, frequency: 1.9, detail: 2, seed: 50 + i, scaleY: 0.75, uvScale: 1 }));
-    for (let i = 0; i < 230; i++) {
+    const bush = [0, 1, 2].map((i) =>
+      blobGeometry({ radius: 0.9, roughness: 0.3, frequency: 1.9, detail: 2, seed: 50 + i, scaleY: 0.75, uvScale: 1 }),
+    );
+    for (let i = 0; i < 380; i++) {
       const a = noise.hash01(i, 1, 77) * Math.PI * 2;
-      const r = 17 + Math.pow(noise.hash01(i, 2, 77), 0.7) * 70;
+      const r = 21 + Math.pow(noise.hash01(i, 2, 77), 1.42) * 65;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
       const y = hill(x, z);
@@ -429,6 +517,7 @@ export class SalvageScene extends Scene3D {
           const c = w.add(new Mesh3D(g, m.pine));
           c.position.set(x, y + (2.4 + j * 1.25) * k, z);
           c.scale.set(k, k, k);
+          c.tint = [0x92b2ad, 0xb4d5a5, 0xe9f9b9][j];
         });
       } else {
         const b = w.add(new Mesh3D(bush[i % 3], i % 2 ? m.leaf : m.leafLight));
@@ -749,8 +838,9 @@ export class SalvageScene extends Scene3D {
   private sync(dt: number): void {
     const s = this.state,
       t = s.time;
+    this.environment.windTime=t;
     this.garden(t, s.collected);
-    this.scarf.rotation.x = -0.31 + this.moving * 0.35 + Math.sin(t * 7) * 0.16;
+    this.scarf.simulate(dt,this.scarfWind.set(Math.sin(t*7)*4,-6+Math.cos(t*9)*3,-5-this.moving*19));
     this.scarf.rotation.y = Math.sin(t * 4) * 0.2;
     this.hero.position.set(s.x, s.y, s.z);
     const landing = Math.max(0, 1 - (t - this.lastLanding) / 0.23);
@@ -760,6 +850,20 @@ export class SalvageScene extends Scene3D {
     for (let i = 0; i < this.legs.length; i++) {
       this.legs[i].z = Math.sin(this.stride + i * Math.PI) * 0.18 * this.moving;
       this.legs[i].y = Math.max(0, Math.cos(this.stride + i * Math.PI)) * 0.08 * this.moving;
+    }
+    for (const { root, elbow, hand, links } of this.arms) {
+      const swing = Math.sign(root.x) * this.moving * Math.sin(this.stride);
+      const target = new Vec3(root.x * 1.16, 0.52 + 0.17 * Math.abs(swing) + 0.18 * Math.min(1, s.y), 0.08 + swing * 0.32);
+      const pose = twoBoneIK(root, target, new Vec3(root.x * 2, 0.68, -0.6), 0.29, 0.27);
+      elbow.position.copy(pose.joint);
+      hand.position.copy(pose.end);
+      const points = [root, pose.joint, pose.end];
+      for (const [i, link] of links.entries()) {
+        const delta = points[i + 1].clone().sub(points[i]);
+        link.position.copy(points[i]).lerp(points[i + 1], 0.5);
+        link.scale.y = delta.length;
+        link.rotation.set(Math.atan2(delta.z, delta.y), 0, -Math.asin(Math.max(-1, Math.min(1, delta.x / delta.length))));
+      }
     }
     this.hero.visible = s.invulnerable <= 0 || Math.floor(t * 12) % 2 === 0;
     this.rotor.rotation.y = t * 14;

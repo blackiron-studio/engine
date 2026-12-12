@@ -1,5 +1,7 @@
 # Basic 3D in Blackiron
 
+For the WebGL2 High and Cinematic presets, animation tools and world streaming, see the [0.26 graphics guide](GRAPHICS-0.26.md).
+
 `@blackiron-studio/engine/three` adds a mesh world to the existing scene lifecycle. Y is up; X/Z is the ground plane. The world renders before the usual 2D world and HUD, through the existing post-processing pipeline. No external game engine is involved.
 
 ```ts
@@ -63,7 +65,7 @@ robot.tint = 0x8debd9;
 
 `Mesh3D.opacity`, `glow` and `uvRect` (0.22) are per-instance too: opacity multiplies the material's, glow adds the mesh's own colour as emission so it feeds bloom, and `uvRect` picks the texture window it shows. A mesh below full opacity draws blended.
 
-The renderer supports a directional sun, up to eight ranked point lights, and distance fog. Transparent meshes sort back to front and do not write depth; intersecting transparent geometry still needs care. Since 0.22, neighbours in that back-to-front order that share geometry, material and flags draw as one instanced batch, so effect sprites from one atlas cost one draw call. See [3D effects](EFFECTS3D.md).
+The portable renderer supports a directional sun, up to eight ranked point lights, and distance fog. Transparent meshes sort back to front and do not write depth; intersecting transparent geometry still needs care. Since 0.22, neighbours in that back-to-front order that share geometry, material and flags draw as one instanced batch, so effect sprites from one atlas cost one draw call. See [3D effects](EFFECTS3D.md).
 
 A `PointLight3D(color, intensity, range)` is a regular 3D node. `environment.shadows` enables the directional depth map with PCF filtering. Tune `shadowMapSize`, `shadowExtent`, `shadowTarget` and `shadowBias` for the visible scene. This is one directional shadow volume, not cascaded shadows. Opaque rendering uses real GPU depth testing. WebGL2 supports up to 4× MSAA according to GPU support; the current native mesh pass is single-sample.
 
@@ -79,7 +81,7 @@ The ground helpers in this module operate on X/Z positions independently of the 
 
 ## Content, physics and diagnostics (0.14)
 
-See [Foundation upgrade](FOUNDATION-UPGRADE.md) for loading glTF/GLB, scene ownership, persistent editing and validation commands. Geometry accepts UVs; Texture3D supplies base-colour, normal, metallic/roughness and emissive maps. Materials support opaque, mask and blend alpha modes. Imported animations support STEP, LINEAR and CUBICSPLINE tracks and four-weight CPU skinning.
+See [Foundation upgrade](FOUNDATION-UPGRADE.md) for loading glTF/GLB, scene ownership, persistent editing and validation commands. Geometry accepts UVs; Texture3D supplies base-colour, normal, metallic/roughness and emissive maps. Materials support opaque, mask and blend alpha modes. Imported animations support STEP, LINEAR and CUBICSPLINE tracks and four-weight skinning with GPU acceleration on WebGL2.
 
 Scene3D.enablePhysics3D() owns a Rapier 3D world on web and native. It supports dynamic/fixed/kinematic bodies, primitive shapes, fixed triangle meshes, CCD, sensors, events, raycasts and visual transform binding. Physics steps with scene time and disposes on detach. Visual bindings require identity parent transforms and explicit world-unit collider dimensions. The existing ground helpers remain useful for Lumen's deliberately planar movement.
 
@@ -88,8 +90,8 @@ Scene3D.enablePhysics3D() owns a Rapier 3D world on web and native. It supports 
 - WebGL2 and the native wgpu host render mesh worlds. Canvas reports unsupported 3D; the headless fake records frames.
 - Native meshes currently use one draw per mesh and single-sample rendering; WebGL2 supports instancing and MSAA. Native GPU timing is unavailable.
 - One 3D world can render per frame. Pause/settings overlays work; multiple composed 3D worlds need a render-pass API.
-- glTF coverage is a defined subset: no morph targets, compressed primitives, alternate UV sets, texture transforms or animation retargeting. Vertex colour/occlusion omissions produce warnings. See the upgrade report for sampler limits.
-- CPU skinning is intended for modest animated-model counts. No animation graph editor, navmesh, GI, shader graph or general character controller is supplied.
+- glTF supports position and normal morph targets and a second UV set for occlusion. Compressed primitives, texture transforms and animation retargeting remain unsupported. See the upgrade report for sampler limits.
+- CPU skinning is intended for modest animated-model counts. The animation graph is code-driven. Dynamic global illumination and visual shader graphs remain outside this release.
 
 Run `bun run check:3d` for actual GPU depth, shadows, instancing, texture orientation, alpha-mask, skin deformation and 100 uploaded-resource unload cycles. `bun run check:native-content` compares a textured/skinned GLB and physics scene across browser/native. `bun run check:showcases` exercises all three existing games.
 

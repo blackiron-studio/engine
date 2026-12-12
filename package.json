@@ -1,6 +1,6 @@
 {
   "name": "@blackiron-studio/engine",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "Blackiron Engine: TypeScript 2D, projected 2.5D and basic 3D game engine with web and native hosts.",
   "type": "module",
   "private": true,
@@ -37,6 +37,7 @@
     "typecheck": "tsc --noEmit",
     "demo": "cd examples/demo && bun run dev",
     "gallery": "bun cli/blackiron.ts gallery",
+    "profile:3d": "bun scripts/check-gallery.ts --profile",
     "check:gallery": "bun scripts/check-gallery.ts",
     "check:showcases": "bun scripts/check-showcases.ts",
     "check:3d": "bun scripts/check-webgl3d.ts",

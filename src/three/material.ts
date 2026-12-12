@@ -4,6 +4,16 @@ export type Shading3D = "standard" | "lambert" | "unlit";
 
 export interface Material3DOptions {
   color?: number;
+  occlusionMap?: Texture3D | null;
+  occlusionUV?: 0 | 1;
+  occlusionStrength?: number;
+  detailMap?: Texture3D | null;
+  detailScale?: number;
+  /** Blend a secondary terrain layer over slopes and exposed banks. */
+  terrainLayer?: Texture3D | null;
+  shoreline?: number;
+  wind?: number;
+  water?: number;
   map?: Texture3D | null;
   normalMap?: Texture3D | null;
   metallicRoughnessMap?: Texture3D | null;
@@ -33,6 +43,15 @@ export interface Material3DOptions {
 export class Material3D {
   readonly id = nextMaterial++;
   color = 0xffffff;
+  occlusionMap: Texture3D | null = null;
+  occlusionUV: 0 | 1 = 0;
+  occlusionStrength = 1;
+  detailMap: Texture3D | null = null;
+  detailScale = 1;
+  terrainLayer: Texture3D | null = null;
+  shoreline = -10000;
+  wind = 0;
+  water = 0;
   map: Texture3D | null = null;
   normalMap: Texture3D | null = null;
   metallicRoughnessMap: Texture3D | null = null;

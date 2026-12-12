@@ -372,6 +372,32 @@ class Skyline extends Node2D {
       if (roof.s === "ll.roof.b") for (const x of [129, 159]) for (const y of [210, 236]) spin(x, y, 0.77);
       if (roof.s === "ll.roof.d") for (const x of [40, 80, 120]) spin(x, 240, 1);
     }
+    for (const roof of this.roofs) {
+      if (!near(roof.x, roof.y)) continue;
+      if (roof.s === "ll.roof.c") {
+        const x = roof.x + 95,
+          y = roof.y + 102;
+        ctx.sprite("ll.airtaxi", x + 5, y + 7, { rot: -0.63, alpha: 0.58, tint: 0x020912 });
+        ctx.sprite("ll.airtaxi", x, y, { rot: -0.63, smooth: true });
+        ctx.sprite("ll.rotor", x, y, { rot: this.t * 13, smooth: true, alpha: 0.75 });
+        if (Math.sin(this.t * 5) > 0.38) ctx.sprite("ll.fx.dot", x - 44, y + 32, { emissive: true, tint: 0xff3e59 });
+      }
+      if (roof.s === "ll.roof.d") {
+        ctx.sprite("ll.atrium", roof.x + 94, roof.y + 174, { smooth: true, emissive: true, alpha: 0.88 });
+        ctx.sprite("ll.fx.softbox", roof.x + 94, roof.y + 184, { sx: 4, sy: 1.55, tint: 0xff8a48, emissive: true, alpha: 0.32, additive: true });
+      }
+    }
+    // Pedestrians stay on the walkways and turn back before each crossing.
+    for (const x0 of XS.slice(0, -1))
+      for (const y0 of YS)
+        for (let i = 0; i < 7; i++) {
+          const t = this.t * (0.075 + 0.013 * (i % 4)) + x0 * 1.44 + y0 + i * 4.12;
+          const x = x0 + 240 + Math.sin(t) * 145,
+            y = y0 + (i % 2 ? 1 : -1) * (68 + (i % 3) * 6) + Math.sin(t * 7) * 2;
+          if (!near(x, y, 20)) continue;
+          ctx.sprite("ll.umbrella", x + 4, y + 6, { tint: 0x090b20, alpha: 0.67 });
+          ctx.sprite("ll.umbrella", x, y, { tint: [0xff6682, 0x52d6d3, 0xf5c256, 0x8782c2][i % 4], smooth: true, rot: 0.4 * Math.sin(t * 6) });
+        }
     // Lit skylights, neon billboards and aircraft warning lights glow through the dark.
     for (const g of this.glows) {
       if (!near(g.x, g.y)) continue;

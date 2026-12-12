@@ -37,10 +37,11 @@ interface Primitive {
   indices?: number;
   material?: number;
   mode?: number;
-  targets?: unknown;
+  targets?:{POSITION?:number;NORMAL?:number;TANGENT?:number}[];
   extensions?: unknown;
 }
 interface GltfNode {
+  weights?:number[];
   name?: string;
   children?: number[];
   mesh?: number;
@@ -80,13 +81,13 @@ interface Gltf {
     normalTexture?: TextureInfo;
     emissiveTexture?: TextureInfo;
     emissiveFactor?: number[];
-    occlusionTexture?: TextureInfo;
+    occlusionTexture?: TextureInfo & { strength?: number };
     doubleSided?: boolean;
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     alphaCutoff?: number;
     extensions?: { KHR_materials_unlit?: object };
   }[];
-  meshes?: { primitives: Primitive[] }[];
+  meshes?: { primitives: Primitive[]; weights?:number[] }[];
   nodes?: GltfNode[];
   skins?: { joints: number[]; inverseBindMatrices?: number }[];
   animations?: {
@@ -111,6 +112,7 @@ export interface GltfLoadOptions {
   /** Override embedded-image decoding for native hosts or custom codecs. */
   decodeImage?: (bytes: Uint8Array, mime: string) => Promise<DecodedImage>;
   maxBytes?: number;
+  compressColorMaps?:boolean;
 }
 const components: Record<string, number> = {
   SCALAR: 1,
@@ -198,17 +200,20 @@ export class GltfInstance extends Node3D {
   readonly player = new AnimationPlayer3D();
   clips: AnimationClip3D[] = [];
   skins: Skin3D[] = [];
+  morphs:{update:()=>void;geometry:Geometry3D}[]=[];
   disposed = false;
   constructor() {
     super();
     this.add(this.player);
   }
   /** Runs after animation updates and before either renderer collects meshes. */
-  override prepareRender3D(): void {
-    this.updateSkins();
+  override prepareRender3D(gpu=false): void {
+    this.updateSkins(gpu);
   }
-  updateSkins(): void {
-    if (!this.disposed) for (const skin of this.skins) skin.update();
+  updateSkins(gpu=false): void {
+    if(this.disposed)return;
+    for(const morph of this.morphs)morph.update();
+    for(const skin of this.skins)skin.update(gpu);
   }
   dispose(): void {
     if (this.disposed) return;
@@ -229,6 +234,8 @@ export class GltfInstance extends Node3D {
     this.player.playing = false;
     this.player.clip = null;
     this.player.onFinished = null;
+    for(const m of this.morphs)m.geometry.dispose();
+    this.morphs.length=0;
     this.skins.length = 0;
     this.clips.length = 0;
     this.clear();
@@ -254,8 +261,31 @@ export async function loadGltf(
     consumed += n;
     if (consumed > limit) throw new Error("glTF exceeds resource byte budget");
   };
-  const bytes = new Uint8Array(await platform.loadBytes(url));
+  let bytes = new Uint8Array(await platform.loadBytes(url));
   account(bytes.length);
+  if (bytes[0] === 31 && bytes[1] === 139) {
+    if (typeof DecompressionStream === "undefined") throw Error("This host needs an uncompressed GLB");
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        account(value.byteLength);
+        parts.push(value);
+        size += value.byteLength;
+      }
+    } finally {
+      await reader.cancel();
+    }
+    bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+  }
   let json: Gltf, binary: Uint8Array | undefined;
   if (
     bytes.length >= 12 &&
@@ -494,9 +524,9 @@ export async function loadGltf(
         ),
       );
     }
-    const map = (info?: TextureInfo) => {
+    const map = (info?: TextureInfo, allowSecondary=false) => {
       if (!info) return null;
-      if ((info.texCoord ?? 0) !== 0 || info.extensions)
+      if (((info.texCoord ?? 0) !== 0 && !(allowSecondary&&info.texCoord===1)) || info.extensions)
         throw new Error("Only untransformed TEXCOORD_0 is supported");
       return index(textures, info.index, "texture");
     };
@@ -504,9 +534,10 @@ export async function loadGltf(
       const p = m.pbrMetallicRoughness ?? {},
         base = finite(p.baseColorFactor ?? [1, 1, 1, 1], 4, "base color"),
         emissive = finite(m.emissiveFactor ?? [0, 0, 0], 3, "emissive");
-      if (m.occlusionTexture)
-        warnings.push("Occlusion texture is not currently applied");
       return new Material3D({
+        occlusionMap: map(m.occlusionTexture,true),
+        occlusionUV:m.occlusionTexture?.texCoord===1?1:0,
+        occlusionStrength: m.occlusionTexture?.strength ?? 1,
         color: srgbColor(base),
         opacity: base[3],
         roughness: p.roughnessFactor ?? 1,
@@ -523,11 +554,12 @@ export async function loadGltf(
         shading: m.extensions?.KHR_materials_unlit ? "unlit" : "standard",
       });
     });
+    if(options.compressColorMaps)for(const m of materials){m.map?.compress();m.emissiveMap?.compress();}
     const meshes = (json.meshes ?? []).map((mesh) =>
       mesh.primitives.map((p) => {
-        if ((p.mode ?? 4) !== 4 || p.targets || p.extensions)
+        if ((p.mode ?? 4) !== 4 || p.extensions)
           throw new Error(
-            "Only uncompressed triangle primitives without morph targets are supported",
+            "Only uncompressed triangle primitives are supported",
           );
         let positions = accessor(p.attributes.POSITION, "VEC3"),
           ids =
@@ -601,15 +633,29 @@ export async function loadGltf(
           ids,
           attribute("TEXCOORD_0", "VEC2"),
         );
+        g.uv1=attribute("TEXCOORD_1","VEC2");
+        if(g.uv1 && (g.uv1.length!==g.uvs.length||g.uv1.some(x=>!Number.isFinite(x))))throw Error("Invalid secondary texture coordinates");
+        if(p.material!==undefined&&materials[p.material]?.occlusionUV===1&&!g.uv1)throw Error("Missing TEXCOORD_1 for occlusion");
         geometries.push(g);
         if (p.attributes.COLOR_0 !== undefined)
           warnings.push("Vertex colors are not currently applied");
         return {
           geometry: g,
-          material:
-            p.material === undefined
-              ? new Material3D()
-              : index(materials, p.material, "material"),
+          targets: (p.targets ?? []).map((t) => {
+            const delta = (id?: number) => {
+              if (id === undefined) return;
+              const a = accessor(id, "VEC3");
+              if (a.length !== index(json.accessors, p.attributes.POSITION, "position").count * 3 || a.some((x) => !Number.isFinite(x)))
+                throw Error("Invalid morph data");
+              if (!remap) return a;
+              const flat = new Float32Array(remap.length * 3);
+              for (let i = 0; i < remap.length; i++) flat.set(a.subarray(remap[i] * 3, remap[i] * 3 + 3), i * 3);
+              return flat;
+            };
+            if (t.TANGENT !== undefined) warnings.push("Morph tangents are derived from normals and UVs");
+            return { position: delta(t.POSITION), normal: delta(t.NORMAL) };
+          }),
+          material: p.material === undefined ? new Material3D() : index(materials, p.material, "material"),
           joints: attribute("JOINTS_0", "VEC4"),
           weights: attribute("WEIGHTS_0", "VEC4"),
         };
@@ -646,8 +692,6 @@ export async function loadGltf(
       name: a.name ?? `animation.${i}`,
       channels: a.channels.map((c) => {
         index(nodes, c.target.node, "animation target");
-        if (c.target.path === "weights")
-          throw new Error("Morph animation is not supported");
         if (nodes[c.target.node].matrix)
           throw new Error("Animated nodes must use TRS transforms");
         const s = index(a.samplers, c.sampler, "animation sampler"),
@@ -660,7 +704,7 @@ export async function loadGltf(
           times: accessor(s.input, "SCALAR"),
           values: accessor(
             s.output,
-            c.target.path === "rotation" ? "VEC4" : "VEC3",
+            c.target.path==="weights"?"SCALAR":c.target.path === "rotation" ? "VEC4" : "VEC3",
           ),
           interpolation,
         };
@@ -699,6 +743,11 @@ export async function loadGltf(
               node.quaternion = normalizeQuaternion(
                 finite(n.rotation, 4, "rotation"),
               );
+            if (n.mesh !== undefined) {
+              const count = index(meshes, n.mesh, "mesh")[0]?.targets.length ?? 0;
+              const weights = n.weights ?? json.meshes![n.mesh].weights ?? new Array(count).fill(0);
+              node.morphWeights = Array.from(finite(weights, count, "morph weights"));
+            }
             return node;
           });
         for (let i = 0; i < nodes.length; i++) {
@@ -707,6 +756,7 @@ export async function loadGltf(
           for (const c of n.children ?? []) node.add(live[c]);
           if (n.mesh !== undefined)
             for (const p of index(meshes, n.mesh, "mesh")) {
+              if(p.targets.length!==node.morphWeights.length)throw Error("Inconsistent morph target count");
               const mesh = node.add(new Mesh3D(p.geometry, p.material));
               if (n.skin !== undefined) {
                 const s = index(skins, n.skin, "skin");
@@ -727,6 +777,37 @@ export async function loadGltf(
                     p.weights,
                   ),
                 );
+              }
+              if (p.targets.length) {
+                const skin = n.skin !== undefined ? instance.skins.at(-1) : undefined;
+                const src = p.geometry,
+                  g = new Geometry3D(src.positions, src.normals, src.indices, src.uvs);
+                g.uv1 = src.uv1;
+                if (!skin) mesh.geometry = g;
+                mesh.frustumCulled = false;
+                let last: number[] = [];
+                instance.morphs.push({
+                  geometry: g,
+                  update() {
+                    const weights = node.morphWeights;
+                    if (last.length === weights.length && last.every((v, i) => v === weights[i])) return;
+                    last = [...weights];
+                    g.positions.set(src.positions);
+                    g.normals.set(src.normals);
+                    for (let j = 0; j < p.targets.length; j++) {
+                      const d = p.targets[j],
+                        k = weights[j];
+                      if (!Number.isFinite(k)) throw Error("Invalid morph weight");
+                      if (!k) continue;
+                      for (let i = 0; i < g.positions.length; i++) {
+                        if (d.position) g.positions[i] += d.position[i] * k;
+                        if (d.normal) g.normals[i] += d.normal[i] * k;
+                      }
+                    }
+                    g.touch(false);
+                    skin?.setBindPose(g);
+                  },
+                });
               }
             }
         }

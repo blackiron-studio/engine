@@ -1,3 +1,4 @@
+import { desktopQuality,shadowResolution } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
 import { Node, VirtualSticks, type DrawContext } from "@blackiron-studio/engine/scene";
 import { NativePointerLockInput, PointerLockInput } from "@blackiron-studio/engine/input";
@@ -163,10 +164,15 @@ export class BreachScene extends Scene3D {
       sunColor: 0xffb47c,
       sunIntensity: 3.1,
       fogColor: 0x344763,
-      fogDensity: 0.0092,
+      fogDensity: 0.0058,
+      lightShafts: 0.026,
+      contactOcclusion: 1.24,
+      indirectIntensity: 0.8,
+      cascadeTarget: this.camera3D.position,
       exposure: 1.2,
       shadows: true,
-      shadowMapSize: 1024,
+      quality: desktopQuality(),
+      shadowMapSize: shadowResolution(),
       shadowFilter: "linear",
       shadowExtent: 34,
       shadowBias: 0.0007,

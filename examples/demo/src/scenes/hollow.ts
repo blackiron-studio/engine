@@ -6,7 +6,7 @@ import { Rng } from "@blackiron-studio/engine/core";
 import { CloudShadows, Light2D, LightLayer, LightOccluder2D, Node2D, Sprite } from "@blackiron-studio/engine/scene";
 import { GROUND_GRID, GROUND_TILE } from "../look.ts";
 import { SHRINE, DARK_ID, type GameState, PATH_ID, WORLD, WORLD_H, WORLD_W } from "../game.ts";
-import { Fireflies, FogBanks, Pulse } from "../scenery.ts";
+import { MoonMoths, Fireflies, FogBanks, Pulse } from "../scenery.ts";
 
 export interface Hollow {
   ground: Node2D;
@@ -186,6 +186,27 @@ export function buildHollow(parent: Node2D, state: GameState, ambient = 0x5a7294
     star.scale = 0.72;
   }
   for (const s of [-1, 1]) {
+    const x = SHRINE.x + s * 288,
+      y = SHRINE.y - 19;
+    const tree = actors.add(new Sprite("wh.elder", x, y));
+    tree.scaleX = -s;
+    tree.emissive = true;
+    const fade = () => (Math.abs(state.player.x - x) < 139 && state.player.y < y && state.player.y > y - 226 ? 0.24 : 1);
+    tree.update = (dt) => {
+      tree.alpha += (fade() - tree.alpha) * Math.min(1, 12 * dt);
+    };
+    for (let i = 0; i < 3; i++) {
+      const lx = x + s * (64 - i * 62),
+        ly = y - 138 + Math.abs(i - 1) * 21;
+      const lamp = parent.add(new Sprite("wh.seedlamp", lx, ly));
+      lamp.emissive = true;
+      lamp.scale = 0.85 + i * 0.12;
+      lamp.update = () => {
+        lamp.rotation = 0.095 * Math.sin(state.time * 1.64 + i * 1.6);
+        lamp.alpha = tree.alpha;
+      };
+      lights.add(new Light2D({ radius: 86, color: 0xff9b54, intensity: 0.83, flicker: 0.065 }, lx, ly + 53));
+    }
     lights.add(new Light2D({ radius: 178, color: 0x41ecff, intensity: 1.15, flicker: 0.06 }, SHRINE.x + s * 238, SHRINE.y + 10));
     for (let j = 0; j < 4; j++)
       actors.add(new Sprite("wh.bells", SHRINE.x + s * (124 + j * 63), SHRINE.y + 48 + Math.sin(j) * 20)).emissive = true;
@@ -238,6 +259,7 @@ export function buildHollow(parent: Node2D, state: GameState, ambient = 0x5a7294
   }
 
   // Atmosphere over everything: drifting fog and fireflies.
+  parent.add(new MoonMoths());
   parent.add(new FogBanks(WORLD_W, WORLD_H, 14, 31));
   parent.add(new Fireflies(WORLD_W, WORLD_H, 110, 17));
 

@@ -153,3 +153,28 @@ export class EmberCompass extends Node2D {
     ctx.text(`${Math.round(d / 32)}m`, 0, 1, { align: "center", color: 0xffe3ae, font: UI_SMALL, shadow: 0x02060c });
   }
 }
+
+export class MoonMoths extends Node2D {
+  private elapsed = 0;
+  override update(dt: number) {
+    this.elapsed += dt;
+  }
+  override render(ctx: DrawContext) {
+    const t = this.elapsed;
+    for (let j = 0; j < 26; j++) {
+      const a = j * 7.7 + t * (0.24 + (j % 4) * 0.11),
+        side = j % 2 ? 1 : -1;
+      const x = SHRINE.x + side * (237 + Math.sin(a) * 114),
+        y = SHRINE.y - 27 + Math.cos(a * 1.6) * 39;
+      const k = 0.31 + (j % 6) * 0.064;
+      ctx.sprite("__blob", x, y, { sx: 3 * k, sy: 3 * k, alpha: 0.115, tint: 0x97eaff, emissive: true, additive: true });
+      ctx.sprite("wh.moth", x, y, {
+        sx: k * (0.22 + 0.78 * Math.abs(Math.cos(t * 10 + j))),
+        sy: k,
+        rot: Math.sin(a) * 0.65,
+        emissive: true,
+        smooth: true,
+      });
+    }
+  }
+}

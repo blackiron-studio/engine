@@ -7,6 +7,9 @@ export class Geometry3D {
   readonly normals: Float32Array;
   readonly indices: Uint32Array;
   readonly uvs: Float32Array;
+  /** Optional per-instance joint palette. The CPU path leaves enabled false. */
+  skin?: { indices:Float32Array; weights:Float32Array; palette:Float32Array; enabled:boolean; revision:number };
+  uv1?: Float32Array;
   version = 1;
   uvVersion = 1;
   readonly center = new Vec3();

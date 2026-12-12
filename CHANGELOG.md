@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.0 — Cinematic rendering and scene authoring (2026-12-12)
+
+- Added optional High and Cinematic WebGL2 presets with HDR, clustered lighting, temporal accumulation, ambient occlusion and grading. Cinematic adds layered shadows, a projector, shafts and reflections. Existing scenes default to Portable.
+- Added distance-based detail, asynchronous cell streaming, opaque box culling, wind and water materials, texture compression, Blender export and optional gzip model loading.
+- Added GPU skinning, CPU morph targets, animation transitions and graphs, two-bone IK and flexible strips.
+- Extended the editor with materials, lights, prefabs, diagnostics and standalone HTML export.
+- Updated Lumen Salvage, Signal Breach, Wisp Hollow, Lowline and Highground. See the [graphics guide](docs/GRAPHICS-0.26.md) for performance tradeoffs and platform boundaries.
+
 ## 0.25.0 — Richer showcases and lighter web startup (2026-12-12)
 
 - Web builds split optional physics into a separate module. Keep all generated JavaScript files under assets when deploying. Single-file web and native bundles remain self-contained.

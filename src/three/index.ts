@@ -21,3 +21,4 @@ export * from "./effect-sprites.ts";
 export * from "./light-pool.ts";
 export * from "./debris.ts";
 export * from "./shape-builder.ts";
+export * from "./world.ts";

@@ -21,3 +21,6 @@ kernel/dist/
 
 # Historical generated caches retained during migration
 .kiln/
+
+# Blender exporter Python bytecode
+__pycache__/

@@ -425,7 +425,7 @@ function bakeSky(o: SkyOptions): Texture3D {
       data[i + 3] = 255;
     }
   }
-  return new Texture3D(W, H, data, "linear", "repeat", "clamp", "linear");
+  return new Texture3D(W, H, data, "linear", "repeat", "clamp", "linear-mipmap-linear");
 }
 
 /**

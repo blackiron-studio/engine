@@ -1344,3 +1344,87 @@ defineSprite("ll.extractor", { w: 20, h: 20, density: 2 }, (p) => {
   }
   v.circle(10, 10, 2, "#f6d29a");
 });
+
+defineSprite("ll.airtaxi", { w: 112, h: 66, density: 3, origin: [0.63, 0.5] }, (p) => {
+  const v = pen(p);
+  for (const y of [15, 51]) {
+    v.roundRect(45, y - 1, 46, 3, 1, "#121c27");
+    v.line(51, y, 86, y, 1, "#a4b9d1");
+  }
+  v.roundRect(12, 20, 6, 26, 2, "#e16432");
+  v.fill(path().moveTo(9, 31).lineTo(64, 26).lineTo(64, 40).lineTo(9, 35).close(), "#dcd5c6");
+  for (const x of [20, 25, 30]) v.line(x, 31, x, 35, 2, "#cf3928");
+  v.roundRect(
+    44,
+    17,
+    60,
+    32,
+    15,
+    linear(0, 17, 0, 49, [
+      [0, "#fff3db"],
+      [0.38, "#c5d8e1"],
+      [0.8, "#ee663b"],
+      [1, "#732a32"],
+    ]),
+  );
+  v.roundRect(73, 20, 28, 26, 12, "#071826");
+  for (const y of [22, 34]) {
+    v.roundRect(83, y, 12, 10, 4, "#255774");
+    v.roundRect(69, y, 10, 10, 2, "#1e374e");
+    v.line(85, y + 1, 92, y + 2, 1.6, "#8ac3e2");
+  }
+  for (let i = 0; i < 6; i++) v.line(49 + i * 2, 27, 49 + i * 2, 39, 1, "#304259");
+  v.circle(70, 33, 7, "#232e40");
+  v.circle(70, 33, 4, "#97b3be");
+});
+defineSprite("ll.rotor", { w: 100, h: 100, density: 2 }, (p) => {
+  const v = pen(p);
+  v.circle(50, 50, 49, "#a6d9fc18");
+  v.ring(50, 50, 48, 1, "#ffdfaa68");
+  for (let i = 0; i < 4; i++) {
+    v.save()
+      .translate(50, 50)
+      .rotate((i * Math.PI) / 2);
+    v.fill(path().moveTo(0, 0).lineTo(2, -48).lineTo(6, -47).lineTo(2, 0).close(), "#132235c0");
+    v.line(4, -42, 4, -47, 4, "#ffb84f");
+    v.restore();
+  }
+});
+defineSprite("ll.umbrella", { w: 24, h: 24, density: 3 }, (p) => {
+  const v = pen(p);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4,
+      b = a + Math.PI / 4;
+    v.fill(
+      path()
+        .moveTo(12, 12)
+        .lineTo(12 + 11 * Math.cos(a), 12 + 11 * Math.sin(a))
+        .quadTo(12 + 9 * Math.cos(a + 0.39), 12 + 9 * Math.sin(a + 0.39), 12 + 11 * Math.cos(b), 12 + 11 * Math.sin(b))
+        .close(),
+      ["#9299ac", "#becad2", "#ebf6ff", "#ffffff", "#cbd3dd", "#b7bcc7", "#9696a3", "#636e84"][i],
+    );
+  }
+  v.circle(12, 12, 1.1, "#202a3a");
+});
+defineSprite("ll.atrium", { w: 116, h: 60, density: 2 }, (p) => {
+  const v = pen(p);
+  v.roundRect(1, 1, 114, 58, 4, "#071a2a");
+  for (let j = 0; j < 6; j++) {
+    v.rect(
+      5 + j * 18,
+      5,
+      16,
+      48,
+      linear(0, 5, 0, 53, [
+        [0, "#458595"],
+        [0.44, "#203949"],
+        [0.5, "#fdd796"],
+        [1, "#764339"],
+      ]),
+    );
+    v.line(6 + j * 18, 6, 19 + j * 18, 17, 1.6, "#d1fdff68");
+    v.line(7 + j * 18, 33, 16 + j * 18, 33, 2, "#ffedb9");
+    v.line(5 + j * 18, 41, 20 + j * 18, 41, 2, "#34404d");
+  }
+  v.line(2, 27, 113, 27, 4, "#192d3c");
+});

@@ -18,7 +18,7 @@ export class Node3D extends Node {
   readonly worldMatrix: Mat4 = mat4Identity();
   protected readonly localMatrix: Mat4 = mat4Identity();
   /** Refresh derived mesh data before collection. */
-  prepareRender3D(): void {}
+  prepareRender3D(_gpuSkinning=false): void {}
   setPosition(x: number, y: number, z: number): this {
     this.position.set(x, y, z);
     return this;

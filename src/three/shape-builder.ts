@@ -90,9 +90,9 @@ class Soup {
   /** Append another soup's vertices and triangles. */
   merge(o: Soup): void {
     const base = this.p.length / 3;
-    this.p.push(...o.p);
-    this.n.push(...o.n);
-    this.uv.push(...o.uv);
+    for (const value of o.p) this.p.push(value);
+    for (const value of o.n) this.n.push(value);
+    for (const value of o.uv) this.uv.push(value);
     for (const i of o.i) this.i.push(i + base);
   }
 }

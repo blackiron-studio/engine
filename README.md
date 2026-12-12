@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.26.0** adds optional HDR rendering for WebGL2, GPU skinning, world streaming helpers and an offline scene editor. See the [graphics guide](docs/GRAPHICS-0.26.md) for quality settings, asset import and measured frame times.
+
 Blackiron Engine is an open-source TypeScript game engine by **Blackiron** for 2D, projected 2.5D and basic 3D. It shares scenes,
 input, audio, UI, saves and tooling across games. A Rust/Wasm kernel accelerates 2D
 rendering, physics and audio. The new 3D path adds explicit mesh scenes and GPU depth,

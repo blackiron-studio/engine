@@ -1,6 +1,8 @@
 # Lumen Salvage
 
-A 3D courtyard adventure made entirely from procedural geometry. Recover six energy cores, avoid the patrol drones and return to the central beacon. Each recovered core lights a permanent channel on the sundial. The flowering trees thin when they obscure the courier.
+A 3D courtyard adventure combining procedural scenery with an animated Blender model. Recover six energy cores, avoid the patrol drones and return to the central beacon. Each recovered core lights a permanent channel on the sundial. The flowering trees thin when they obscure the courier.
+
+The courtyard streams an animated clockwork bird from `assets/sunbird.glb`. Look for wind in the flowering branches, ripples in the shallows and the pilot’s simulated scarf. Try `?quality=cinematic` for full effects or `?quality=portable` to reduce GPU time. See the [graphics guide](../../docs/GRAPHICS-0.26.md).
 
 Run `bun run dev` here, or `bun run gallery` from the engine. WebGL2 is required for the 3D renderer.
 
