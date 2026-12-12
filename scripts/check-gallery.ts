@@ -180,6 +180,7 @@ for (const target of targets) {
     proc.kill();
     await proc.exited;
     server.stop(true);
-    await rm(profile, { recursive: true, maxRetries: 4, retryDelay: 200 });
+    // Chrome may remove its own temporary files during shutdown on Linux.
+    await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
   }
 }
