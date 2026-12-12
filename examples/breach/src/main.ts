@@ -1,4 +1,4 @@
-import { desktopQuality,shadowResolution } from "@blackiron-studio/engine/three";
+import { Weather3D, weatherPreset, desktopQuality,shadowResolution } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
 import { Node, VirtualSticks, type DrawContext } from "@blackiron-studio/engine/scene";
 import { NativePointerLockInput, PointerLockInput } from "@blackiron-studio/engine/input";
@@ -87,6 +87,7 @@ const DEFAULT_SETTINGS: Settings = {
   best: 0,
 };
 export class BreachScene extends Scene3D {
+  private weather!: Weather3D;
   readonly state = new BreachRun();
   readonly look = new FirstPersonLook();
   readonly eye = new Vec3();
@@ -192,6 +193,11 @@ export class BreachScene extends Scene3D {
       grain: 0.035,
     });
     this.art = new BreachArt(this, physicsWorld);
+    const count = typeof window !== "undefined" ? (this.environment.quality === "portable" ? 2100 : 5100) : 0;
+    this.weather = this.resources.own(new Weather3D(this.environment, weatherPreset("rain"), count));
+    const sky = this.world3D.findAll(Mesh3D).find((m) => m.name === "sky");
+    if (sky) this.weather.setSky(sky);
+    for (const layer of this.weather.meshes) this.world3D.add(layer);
     this.navigation = this.art.navigation();
     this.player = this.resources.own(
       new CharacterController3D(physicsWorld, {
@@ -622,6 +628,10 @@ export class BreachScene extends Scene3D {
   }
   override onAction(action: string, pressed: boolean): void {
     if (!pressed) return;
+    if (action === "weather" && this.state.phase === "playing" && !this.settingsOpen) {
+      this.weather.cycle();
+      return;
+    }
     if (this.settingsOpen && (action === "confirm" || action === "pause")) {
       this.settingsOpen = false;
       this.rebindAction = null;
@@ -865,6 +875,7 @@ export class BreachScene extends Scene3D {
     }
     this.art.rotor.rotation.y += dt * (0.2 + s.relays.filter(Boolean).length * 0.85);
     this.art.animate(s.time);
+    this.weather.advance(dt);
     for (const r of this.art.relays) {
       const ring = r.children.find(
         (c) => c instanceof Mesh3D && c.geometry === this.art.ring,
@@ -1574,6 +1585,7 @@ export default async function main(app: App): Promise<void> {
     pause: ["Escape", "GamepadStart"],
     settings: "F1",
     mute: "KeyM",
+    weather: "KeyG",
     debug: "Backquote",
   });
   for (const [action, key] of Object.entries(settings.bindings))

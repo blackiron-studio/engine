@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.0 — Detailed worlds (2026-12-12)
+
+- Generate shared mesh detail levels for static scenery and select them by projected screen size.
+- Added instanced grass variation, gusts, local bending, weather transitions, triplanar terrain, water depth fields and projected decals. Blended surfaces preserve underlying HDR normals.
+- Added native wgpu wind and wave motion with the existing packet format.
+- Added cell retention, centre-first scheduling and streaming statistics. Lumen now streams meadow cells around a free camera. Signal Breach adds rain, worn markings and wet surfaces.
+- See [Detailed worlds](docs/DETAILED-WORLDS.md) for controls, API examples and backend coverage.
+
 ## 0.26.0 — Cinematic rendering and scene authoring (2026-12-12)
 
 - Added optional High and Cinematic WebGL2 presets with HDR, clustered lighting, temporal accumulation, ambient occlusion and grading. Cinematic adds layered shadows, a projector, shafts and reflections. Existing scenes default to Portable.

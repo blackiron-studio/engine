@@ -4,6 +4,8 @@ A 3D courtyard adventure combining procedural scenery with an animated Blender m
 
 The courtyard streams an animated clockwork bird from `assets/sunbird.glb`. Look for wind in the flowering branches, ripples in the shallows and the pilot’s simulated scarf. Try `?quality=cinematic` for full effects or `?quality=portable` to reduce GPU time. See the [graphics guide](../../docs/GRAPHICS-0.26.md).
 
+Press **F** during play to pause the mission and explore the streamed meadows. Fly with WASD, turn with Q/E and change altitude with Space and Shift. Press F again to resume. **G** changes weather. For the waterside view, open the game with `?quality=high&explore=1&weather=blossom` and press Enter. See [Detailed worlds](../../docs/DETAILED-WORLDS.md).
+
 Run `bun run dev` here, or `bun run gallery` from the engine. WebGL2 is required for the 3D renderer.
 
 - WASD/arrows or touch stick: move relative to the camera.

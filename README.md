@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.27.0** adds [detailed worlds](docs/DETAILED-WORLDS.md). Press **F** in Lumen Salvage to explore beyond the courtyard. Press **G** in Lumen or Signal Breach to change the weather.
+
 **0.26.0** adds optional HDR rendering for WebGL2, GPU skinning, world streaming helpers and an offline scene editor. See the [graphics guide](docs/GRAPHICS-0.26.md) for quality settings, asset import and measured frame times.
 
 Blackiron Engine is an open-source TypeScript game engine by **Blackiron** for 2D, projected 2.5D and basic 3D. It shares scenes,

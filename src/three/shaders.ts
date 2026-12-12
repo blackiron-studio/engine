@@ -18,6 +18,43 @@ vec3 deform(vec3 a,bool normal){
   return normal?normalize(p):p/dot(aWeights,vec4(1.));
 }
 `;
+// Both passes must bend the same vertices, including near and projector shadows.
+const WORLD_MOTION = `
+uniform vec3 uMotion, uWind;
+uniform vec4 uObstacle;
+uniform float uGrass;
+vec3 displace(vec3 p){
+ float t=uMotion.x;
+ if(uMotion.y!=0. || uGrass>0.){
+   float flex=max(aPosition.y+.5,0.);
+   if(uGrass>0.){
+     // Every five consecutive vertices share a GPU-generated root offset and growth factor.
+     // The patch transform and blade ID are stable across batching and draw order changes.
+     vec2 id=aModel[3].xz;
+     float seed=fract(dot(id,vec2(.1823,.6345))+float(gl_VertexID/5)*.618034);
+     vec2 jitter=fract(vec2(seed,seed+.39)*vec2(23.79,11.67))-.5;
+     p.xz+=jitter*.34*vec2(length(aModel[0].xz),length(aModel[2].xz));
+     float growth=.72+.56*seed;
+     p.y=aModel[3].y+(p.y-aModel[3].y)*growth;
+     flex=aUV.y*aUV.y*growth;
+     vec2 delta=p.xz-uObstacle.xz;
+     float r=length(delta);
+     if(uObstacle.w>0.){
+       float bend=flex*(1.-smoothstep(.0,uObstacle.w,r))*(1.-smoothstep(.25,1.3,abs(p.y-uObstacle.y)));
+       p.xz+=delta/max(.05,r)*bend*.33;
+       p.y-=bend*.16;
+     }
+   }
+   vec2 wave=vec2(sin(t*1.7+p.z*.7+p.x),cos(t+p.x*.6));
+   float gust=.5+.5*sin(dot(p.xz,vec2(.41,.37))-t*1.8+wave.x*.55);
+   p.xz+=uMotion.y*flex*(wave*.47+uWind.xy*(.38+uWind.z*gust*.58));
+ }
+ if(uMotion.z!=0.){
+   p.y+=uMotion.z*(sin(p.x*2.+t)*.6+cos(p.z*3.+t*1.4)*.4+.16*sin(dot(p.xz,vec2(4.,2.))-t*1.8));
+ }
+ return p;
+}
+`;
 export const MESH3D_VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPosition;
@@ -33,14 +70,11 @@ layout(location=8) in float aGlow;
 layout(location=9) in vec4 aUVRect;
 uniform highp int uShading;
 uniform mat4 uViewProjection;
-uniform vec3 uMotion;
-vec3 displace(vec3 p){
- float t=uMotion.x;
- if(uMotion.y!=0.)p.xz+=uMotion.y*max(aPosition.y+.5,0.)*vec2(sin(t*1.7+p.z*.7+p.x),cos(t+p.x*.6));
- if(uMotion.z!=0.)p.y+=uMotion.z*(sin(p.x*2.+t)*.6+cos(p.z*3.+t*1.4)*.4);
- return p;
-}
+${WORLD_MOTION}
 uniform mat4 uLightMatrix;
+uniform vec3 uEye, uRight, uUp;
+uniform vec2 uDrift;
+uniform float uParticle;
 out vec3 vPosition;
 out vec3 vNormal;
 out vec4 vShadow;
@@ -48,6 +82,20 @@ flat out vec4 vTint;
 flat out float vGlow;
 void main(){
   vec4 world=vec4(displace((aModel*vec4(deform(aPosition,false),1.0)).xyz),1.);
+  if(uParticle>0.){
+    bool rain=uParticle<1.5;
+    float t=uMotion.x, phase=aPosition.z*31.;
+    vec3 span=vec3(31.,23.,31.);
+    vec3 travel=vec3(uDrift.x,-(rain?16.:1.2)*(1.+aPosition.x*.26)*t,uDrift.y);
+    if(!rain)travel.xz+=vec2(sin(phase+t),cos(phase+t*1.7))*.53;
+    vec3 center=mod(aPosition*span+travel-uEye+span*.5,span)-span*.5;
+    float fade=1.-smoothstep(.33,.5,max(max(abs(center.x)/span.x,abs(center.y)/span.y),abs(center.z)/span.z));
+    float size=fade*smoothstep(.6,2.,length(center))*(.7+aPosition.y*.6);
+    vec2 quad=aUV-.5;
+    vec3 extent=rain?uRight*quad.x*.014+vec3(-uWind.x/16.,1.,-uWind.y/16.)*quad.y*.46
+      :uRight*quad.x*.085+uUp*quad.y*.084*(.75+.25*cos(t*4.+phase));
+    world=vec4(uEye+center+extent*size,1.);
+  }
   vPosition=world.xyz;
   vUV=aUVRect.xy+aUV*aUVRect.zw;
   vTint=aTint;vUV1=aUV1;
@@ -71,13 +119,7 @@ out vec2 vUV;
 layout(location=2) in mat4 aModel;
 layout(location=9) in vec4 aUVRect;
 uniform mat4 uViewProjection;
-uniform vec3 uMotion;
-vec3 displace(vec3 p){
- float t=uMotion.x;
- if(uMotion.y!=0.)p.xz+=uMotion.y*max(aPosition.y+.5,0.)*vec2(sin(t*1.7+p.z*.7+p.x),cos(t+p.x*.6));
- if(uMotion.z!=0.)p.y+=uMotion.z*(sin(p.x*2.+t)*.6+cos(p.z*3.+t*1.4)*.4);
- return p;
-}
+${WORLD_MOTION}
 void main(){vUV=aUVRect.xy+aUV*aUVRect.zw;gl_Position=uViewProjection*vec4(displace((aModel*vec4(deform(aPosition,false),1.0)).xyz),1.);}
 `;
 export const DEPTH3D_FRAG = `#version 300 es
@@ -101,6 +143,19 @@ flat in float vGlow;
 layout(location=0) out vec4 outColor;
 uniform sampler2D uOcclusion, uDetail, uBounce, uTerrain;
 uniform vec2 uBank;
+uniform float uParticle, uGrass, uFieldSize;
+uniform vec2 uRain;
+uniform sampler2D uSurfaceField;
+float hashCell(vec2 p){
+ vec3 v=fract(p.xyx*vec3(.1031,.103,.0973));
+ v+=dot(v,v.yzx+33.33);
+ return fract((v.x+v.y)*v.z);
+}
+float variation(vec2 p){
+ vec2 a=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+ return mix(mix(hashCell(a),hashCell(a+vec2(1.,0.)),f.x),
+            mix(hashCell(a+vec2(0.,1.)),hashCell(a+1.),f.x),f.y);
+}
 uniform float uField;
 uniform vec3 uSurface;
 uniform vec3 uMotion;
@@ -242,6 +297,10 @@ void main(){
   #endif
   vec4 texel=uMaps.x>0.5?texture(uMap,vUV):vec4(1.0);
   float alpha=texel.a*uOpacity*vTint.a;
+  if(uParticle>0.){
+    float r=length(vUV*2.-1.);
+    alpha*=1.-smoothstep(.25,1.,r);
+  }
   if(uAlphaCutoff>=0.0 && alpha<uAlphaCutoff)discard;
   surfaceAlpha=uBlendAlpha>0.5?alpha:1.0;
   vec4 mr=uMaps.z>0.5?texture(uMetallicRoughnessMap,vUV):vec4(1.0);
@@ -249,11 +308,32 @@ void main(){
   metallic=clamp(uMetallic*mr.b,0.0,1.0);
   emission=uEmissive*(uMaps.w>0.5?linearColor(texture(uEmissiveMap,vUV).rgb):vec3(1.0));
   vec3 palette=uColor*vTint.rgb*texel.rgb;
+  float field=0.;
+  if(uFieldSize>0.)field=texture(uSurfaceField,vPosition.xz/uFieldSize+.5).r;
   if(uBank.x>0.){
+    vec3 axis=pow(abs(normalize(vNormal)),vec3(4.));
+    axis/=max(.001,axis.x+axis.y+axis.z);
+    vec3 cliff=texture(uTerrain,vPosition.zy*.37).rgb*axis.x+
+               texture(uTerrain,vPosition.xz*.37).rgb*axis.y+
+               texture(uTerrain,vPosition.xy*.37).rgb*axis.z;
     float slope=1.-abs(normalize(vNormal).y);
-    float edge=vPosition.y-uBank.y+.13*(texel.g-.5);
-    float sand=max(smoothstep(.04,.26,slope),1.-smoothstep(-.2,.35,edge));
-    palette=mix(palette,texture(uTerrain,vUV*1.6).rgb,sand);
+    float edge=vPosition.y-uBank.y+.19*(texel.g-.5);
+    float beach=1.-smoothstep(-.2,.35,edge);
+    float paint=max(field,max(smoothstep(.04,.26,slope),beach));
+    palette=mix(palette,cliff*mix(vec3(1.),vec3(1.34,1.17,.82),beach),paint);
+    roughness=mix(roughness,.41,beach);
+  }
+  if(uGrass>0.)palette*=mix(vec3(.32,.44,.28),vec3(1.26,1.18,.88),vUV.y);
+  if(uMotion.z!=0. && uFieldSize>0.){
+    float t=uMotion.x;
+    vec2 p=vPosition.xz;
+    float ripple=sin(p.x*6.+t*2.+cos(p.y*4.-t))+cos(p.y*5.+t+sin(p.x*3.+t));
+    float depth=clamp(field+.044*ripple,0.,1.);
+    float foam=(1.-smoothstep(.045,.18,depth))*(.54+.46*sin(depth*61.-t*3.+ripple));
+    palette=mix(vec3(.32,.86,.79),palette,smoothstep(.03,.85,depth));
+    palette+=vec3(.17,.24,.21)*pow(max(0.,.5*ripple),4.)*(1.-depth);
+    palette=mix(palette,vec3(.91,.99,1.),foam);
+    roughness=mix(roughness,.64,foam);
   }
   if(uSurface.y>0.)palette*=texture(uDetail,vUV*uSurface.y).rgb*2.;
   vec3 base=linearColor(palette);
@@ -263,6 +343,7 @@ void main(){
   if(uShading==2){finishColor(base+emission);return;}
   vec3 N=normalize(vNormal);
   if(!gl_FrontFacing)N=-N;
+  if(uGrass>0.)N=normalize(vec3(N.x*.6,abs(N.y)+.4,N.z*.6));
   if(uMaps.y>0.5){
     vec3 dp1=dFdx(vPosition),dp2=dFdy(vPosition);
     vec2 duv1=dFdx(vUV),duv2=dFdy(vUV);
@@ -274,10 +355,30 @@ void main(){
     }
   }
   if(uMotion.z!=0.){
-    N=normalize(N+uMotion.z*vec3(-2.*cos(vPosition.x*2.+uMotion.x),0.,3.*sin(vPosition.z*3.+uMotion.x*1.4)));
+    vec2 p=vPosition.xz;
+    float t=uMotion.x;
+    vec2 grad=1.2*vec2(cos(p.x*2.+t),-sin(p.y*3.+t*1.4))+vec2(.64,.32)*cos(dot(p,vec2(4.,2.))-t*1.8);
+    grad+=.39*vec2(cos(p.y*13.+p.x*8.+t*3.),sin(p.x*11.+p.y*4.-t*2.));
+    N=normalize(N-uMotion.z*vec3(grad.x,0.,grad.y));
+  }
+  if(uRain.x>0. && N.y>.45){
+    vec2 p=vPosition.xz;
+    float mask=variation(p*.65)*.7+variation(p*2.2)*.3;
+    float pool=uRain.x*smoothstep(.32,.59,mask)*smoothstep(.55,.95,N.y);
+    roughness=mix(roughness,.08,pool);
+    base*=1.-pool*.36;
+    N=normalize(mix(N,vec3(0.,1.,0.),pool*.65));
+    if(uRain.y>0.){
+      vec2 cell=p*1.85,d=fract(cell)-.5;
+      float age=fract(uMotion.x*1.83+hashCell(floor(cell)));
+      float ring=(length(d)-age*.43)*46.;
+      vec2 slope=d*sin(ring)*exp(-abs(ring)*.49)*(1.-age)*uRain.y*pool*.85;
+      N=normalize(N+vec3(slope.x,0.,slope.y));
+    }
   }
   #ifdef HDR
-  outSurface=vec4(N*.5+.5,max(.01,1.-roughness));
+  // Transparent fragments do not write depth. Preserve the underlying normal and gloss too.
+  if(uBlendAlpha<.5)outSurface=vec4(N*.5+.5,max(.01,1.-roughness));
   #endif
   if(uShading==1){
     vec3 lighting=vec3(uLambertAmbient);

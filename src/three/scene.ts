@@ -29,7 +29,7 @@ export class Mesh3D extends Node3D {
   readonly uvRect: [number, number, number, number] = [0, 0, 1, 1];
   /** Opt opaque scenery into a shared depth cache. Moving or replacing a caster invalidates it. */
   staticShadow = false;
-  selectDetail(_eye: Readonly<Vec3>): void {}
+  selectDetail(_eye: Readonly<Vec3>, _camera?: Camera3D, _height?: number): void {}
   castShadow = true;
   receiveShadow = true;
   /** Disable bounding-sphere frustum rejection for special procedural geometry. */
@@ -65,6 +65,9 @@ export interface Environment3D {
   colorGrade?: number;
   temporalWeight?: number;
   windTime?: number;
+  wind?: import("./weather.ts").WindField3D;
+  wetness?: number;
+  rain?: number;
   cascadeTarget?: Vec3;
   irradiance?: { map: import("./texture.ts").Texture3D; extent: number };
   ambient: number;
@@ -179,7 +182,7 @@ export class Scene3D extends Scene {
     const eye = this.camera3D.getWorldPosition();
     const visit = (node: Node): void => {
       if (!node.visible) return;
-      if (node instanceof Mesh3D) node.selectDetail(eye);
+      if (node instanceof Mesh3D) node.selectDetail(eye, this.camera3D, this.height);
       if (node instanceof Mesh3D && !node.geometry.disposed && node.material.opacity > 0 && node.opacity > 0)
         this.meshList.push(node);
       if (node instanceof PointLight3D && node.intensity > 0 && node.range > 0) this.lightList.push(node);

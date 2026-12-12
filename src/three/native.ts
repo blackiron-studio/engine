@@ -73,7 +73,7 @@ export class Native3DEncoder {
       const viewmodel = mesh.renderLayer === "viewmodel";
       const g = mesh.geometry,
         m = mesh.material;
-      if (g.disposed || m.opacity <= 0 || mesh.opacity <= 0) continue;
+      if (m.particle || g.disposed || m.opacity <= 0 || mesh.opacity <= 0) continue;
       const inverse = this.inverse;
       if (!mat4Invert(inverse, mesh.worldMatrix, this.scratch)) continue;
       const base = meshes[meshes.length - 1];
@@ -196,6 +196,12 @@ export class Native3DEncoder {
         uniforms.set(rgb(lights[i].color, lights[i].intensity), 140 + i * 4);
       uniforms.set(mesh.uvRect, 172);
       uniforms[176] = Math.max(0, mesh.glow);
+      // The final three words are shared per batch, including shadow draws.
+      if (m.wind || m.water) {
+        uniforms[177] = e.windTime ?? 0;
+        uniforms[178] = m.wind * (e.wind ? Math.hypot(e.wind.x, e.wind.z) : 1);
+        uniforms[179] = m.water;
+      }
       meshes.push({
         geometry: g.id,
         maps,

@@ -14,6 +14,14 @@ export interface Material3DOptions {
   shoreline?: number;
   wind?: number;
   water?: number;
+  /** Batched blades generated with grassGeometry. */
+  grass?: boolean;
+  particle?: "rain"|"snow"|"blossom";
+  /** Surface response to rain. Keep indoor surfaces dry by leaving it zero. */
+  wettable?: number;
+  /** R channel encodes water depth, or terrain layer coverage for land, in world XZ. */
+  surfaceField?: Texture3D | null;
+  fieldSize?: number;
   map?: Texture3D | null;
   normalMap?: Texture3D | null;
   metallicRoughnessMap?: Texture3D | null;
@@ -52,6 +60,11 @@ export class Material3D {
   shoreline = -10000;
   wind = 0;
   water = 0;
+  grass = false;
+  particle?: "rain"|"snow"|"blossom";
+  wettable = 0;
+  surfaceField: Texture3D | null = null;
+  fieldSize = 1;
   map: Texture3D | null = null;
   normalMap: Texture3D | null = null;
   metallicRoughnessMap: Texture3D | null = null;

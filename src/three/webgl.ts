@@ -95,8 +95,10 @@ export class WebGL3DStage {
       "uViewProjection",
       "uSkinned",
       "uBones",
+      "uWind", "uObstacle", "uGrass",
       "uMotion",
       "uTerrain",
+      "uDrift", "uRight", "uUp", "uParticle", "uRain", "uFieldSize", "uSurfaceField",
       "uBank",
       "uBounce",
       "uField",
@@ -141,6 +143,7 @@ export class WebGL3DStage {
       "uViewProjection",
       "uSkinned",
       "uBones",
+      "uWind", "uObstacle", "uGrass",
       "uMotion",
       "uMap",
       "uHasMap",
@@ -333,6 +336,12 @@ export class WebGL3DStage {
     this.staticDepth = this.staticBuffer = null;
   }
 
+  private wind(u: Program["uniforms"], frame: RenderFrame3D) {
+    const field = frame.environment.wind, p = field?.obstacle;
+    this.gl.uniform3f(u.uWind, field?.x ?? 1, field?.z ?? 0, field?.gust ?? 0.6);
+    this.gl.uniform4f(u.uObstacle, p?.x ?? 0, p?.y ?? 0, p?.z ?? 0, p ? field?.radius ?? 1 : 0);
+  }
+
   private prepareShadows(frame: RenderFrame3D, eye: Vec3, stats: RenderStats3D, inner?: Mat4): void {
     const gl = this.gl,
       n = this.shadowSize;
@@ -347,15 +356,17 @@ export class WebGL3DStage {
         m.material.alphaMode === "BLEND"
       )
         continue;
-      (m.staticShadow && !m.geometry.skin && !m.material.wind && !m.material.water && m.material.alphaMode !== "MASK"
+      (m.staticShadow && !m.geometry.skin && !m.material.grass && !m.material.wind && !m.material.water && m.material.alphaMode !== "MASK"
         ? this.scenery
         : this.moving
       ).push(m);
     }
+    this.wind(this.depth.uniforms, frame);
     const draw = (casters: Mesh3D[]) => {
       for (const group of this.groups(casters, planes, true, eye, stats)) {
         const m = group.material,
           u = this.depth.uniforms;
+        gl.uniform1f(u.uGrass, m.grass ? 1 : 0);
         gl.uniform3f(u.uMotion, frame.environment.windTime ?? 0, m.wind, m.water);
         const map = m.alphaMode === "MASK" ? m.map : null;
         this.bindTexture(map, 0);
@@ -445,6 +456,7 @@ export class WebGL3DStage {
         this.blockers &&
         mesh.frustumCulled &&
         mesh.renderLayer === "world" &&
+        !mesh.material.grass &&
         !mesh.material.wind &&
         !mesh.material.water &&
         this.blockers.some((box) => hiddenByBox(eye, center, radius, box, this.nearClip))
@@ -454,7 +466,7 @@ export class WebGL3DStage {
       }
       const mirrored = determinant < 0,
         key =
-          shadow && !mesh.material.wind && !mesh.material.water && mesh.material.alphaMode !== "MASK"
+          shadow && !mesh.material.grass && !mesh.material.wind && !mesh.material.water && mesh.material.alphaMode !== "MASK"
             ? `${mesh.geometry.id}:${mirrored}:${mesh.material.doubleSided}`
             : `${mesh.geometry.id}:${mesh.material.id}:${mesh.receiveShadow}:${mirrored}:${mesh.material.doubleSided}`;
       if (!shadow) {
@@ -814,6 +826,12 @@ export class WebGL3DStage {
     this.bindTexture(environment.irradiance?.map ?? null, 10);
     gl.uniform1i(u.uBounce, 10);
     gl.uniform1f(u.uField, environment.irradiance?.extent ?? 0);
+    this.wind(u, frame);
+    const v = camera.viewMatrix;
+    gl.uniform2f(u.uDrift, environment.wind?.travelX ?? 0, environment.wind?.travelZ ?? 0);
+    gl.uniform3f(u.uRight, v[0], v[4], v[8]);
+    gl.uniform3f(u.uUp, v[1], v[5], v[9]);
+    gl.uniform1i(u.uSurfaceField, 14);
     gl.uniform1i(u.uTerrain, 13);
     gl.uniform1i(u.uOcclusion, 4);
     gl.uniform1i(u.uDetail, 5);
@@ -827,6 +845,11 @@ export class WebGL3DStage {
       gl.depthRange(layer === 0 ? 0.02 : 0, layer === 0 ? 1 : 0.02);
       for (const group of this.groups(layers[layer], frustumPlanes(camera.viewProjection), false, eye, stats)) {
         const material = group.material;
+        this.bindTexture(material.surfaceField, 14);
+        gl.uniform1f(u.uFieldSize, material.surfaceField && !material.surfaceField.disposed ? material.fieldSize : 0);
+        gl.uniform1f(u.uGrass, material.grass ? 1 : 0);
+        gl.uniform1f(u.uParticle, material.particle === "rain" ? 1 : material.particle === "snow" ? 2 : material.particle ? 3 : 0);
+        gl.uniform2f(u.uRain, Math.min(1, (environment.wetness ?? 0) * material.wettable), environment.rain ?? 0);
         this.bindTexture(material.terrainLayer, 13);
         gl.uniform2f(u.uBank, material.terrainLayer ? 1 : 0, material.shoreline);
         this.bindTexture(material.occlusionMap, 4);

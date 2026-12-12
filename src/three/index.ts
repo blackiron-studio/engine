@@ -22,3 +22,6 @@ export * from "./light-pool.ts";
 export * from "./debris.ts";
 export * from "./shape-builder.ts";
 export * from "./world.ts";
+export * from "./weather.ts";
+export * from "./auto-lod.ts";
+export * from "./surfaces.ts";

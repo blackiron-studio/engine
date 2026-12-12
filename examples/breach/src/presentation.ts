@@ -9,7 +9,7 @@ import {
   Vec3 as BoundsPoint,
   Texture3D,
   SkyDome3D,
-  skyTexture,
+  skyTexture, Vec3, decalTexture, projectDecals,
   surface,
   heightToNormal,
   terrainGeometry,
@@ -314,7 +314,9 @@ export class BreachArt {
       max: new BoundsPoint(s.x + s.w * 0.48, s.y + s.h * 0.48, s.z + s.d * 0.48),
     }));
     if (scene.environment.quality !== "portable") s.concrete.map?.compress();
-    s.floor.roughness = 0.29;
+    s.floor.wettable = s.grate.wettable = s.ocean.wettable = 1;
+    s.concrete.wettable = 0.64;
+    s.floor.roughness = 0.39;
     s.floor.metallic = 0.63;
     s.floor.detailMap = s.concrete.map;
     s.floor.detailScale = 1.8;
@@ -325,8 +327,33 @@ export class BreachArt {
 
     // ------------------------------------------------------------ authored solids
     for (const so of SOLIDS) {
-      if (so.kind === "floor") this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.floor, 0.25, 0);
-      else if (so.kind === "wall") this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.concrete, 0.22, 0);
+      if (so.kind === "floor") {
+        const deck = this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.floor, 0.25, 0);
+        const marks = projectDecals(
+          deck,
+          Array.from({ length: 24 }, (_, i) => ({
+            center: new Vec3((i % 2 ? 1 : -1) * (1.45 + ((i * 7) % 5) * 0.8), 0, 17 - Math.floor(i / 2) * 3.65),
+            angle: Math.sin(i * 18) * 0.29,
+            width: 1.8,
+            height: 2.4,
+            depth: 0.12,
+            offset: 0.005,
+          })),
+        );
+        if (marks) {
+          const paint = scene.resources.own(
+            decalTexture(256, (x, z) => {
+              const grit = noise.hash01(Math.floor(92 * x), Math.floor(92 * z), 8);
+              const worn = noise.perlin(9 * x, 11 * z, 3) + 0.4 * grit;
+              const strip = Math.abs(x) < 0.75 && Math.abs(Math.abs(x) * 0.55 - 0.47 - z) < 0.092;
+              const tire = Math.abs(Math.abs(x) - 0.54) < 0.16 && Math.sin(74 * z + x * 23) > 0.05;
+              const a = Math.max(0, 1 - x * x - z * z);
+              return strip ? [0xf6c059, worn > 0.07 ? 0.85 : 0.15] : [0x19161a, a * (tire ? 0.64 : 0.29) * grit];
+            }),
+          );
+          root.add(new Mesh3D(own(marks), new Material3D({ map: paint, alphaMode: "BLEND", roughness: 0.55, wettable: 1 }))).castShadow = false;
+        }
+      } else if (so.kind === "wall") this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.concrete, 0.22, 0);
       else if (so.kind === "platform") {
         this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.concrete, 0.3, 0.04);
         this.tbox(root, so.x, so.y + so.h / 2 + 0.012, so.z, so.w - 0.16, 0.024, so.d - 0.16, s.grate, 0.5, 0);

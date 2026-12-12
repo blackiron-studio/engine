@@ -1,5 +1,5 @@
 import {
-  Geometry3D,
+  Geometry3D, grassGeometry, surfaceField,
   LodMesh3D,
   Material3D,
   Mesh3D,
@@ -62,10 +62,12 @@ export function orchard(scene: Scene3D, trees: { crowns: Mesh3D[] }[], hill: (x:
   const marble = new ShapeBuilder3D(),
     rim = new ShapeBuilder3D();
   const green = new Material3D({ wind: 0.085, doubleSided: true, roughness: 0.88 });
+  const meadow = new Material3D({ grass: true, wind: .19, doubleSided:true, roughness:.74, wettable:.6 });
   const pink = new Material3D({ wind: 0.035, doubleSided: true, roughness: 0.67, emissive: 0xff6a69, emissiveIntensity: 0.13 });
   const ultra = typeof location !== "undefined" && new URLSearchParams(location.search).get("detail") === "ultra";
-  const blades = spray(ultra ? 650 : rich ? 195 : 54),
-    thin = spray(44),
+  const blades = grassGeometry(ultra ? 720 : rich ? 185 : 60),
+    thin = grassGeometry(32),
+    mid = grassGeometry(rich ? 82 : 46),
     petals = spray(ultra ? 1150 : rich ? 488 : 90, true),
     leaves = spray(56, true);
   const patch = (x: number, y: number, z: number, k: number, tint: number, flowers = false) => {
@@ -73,9 +75,10 @@ export function orchard(scene: Scene3D, trees: { crowns: Mesh3D[] }[], hill: (x:
       new LodMesh3D(
         [
           { distance: 0, geometry: flowers ? petals : blades },
-          { distance: flowers ? 48 : 42, geometry: flowers ? leaves : thin },
+          { distance: flowers ? 39 : ultra ? 38 : 25, geometry: flowers ? leaves : mid },
+          { distance: flowers ? 60 : ultra ? 56 : 39, geometry: flowers ? leaves : thin },
         ],
-        flowers ? pink : green,
+        flowers ? pink : meadow,
       ),
     );
     m.setPosition(x, y, z).setScale(k, k * (flowers ? 0.77 : 1), k);
@@ -98,7 +101,20 @@ export function orchard(scene: Scene3D, trees: { crowns: Mesh3D[] }[], hill: (x:
   const water = w.add(
     new Mesh3D(
       terrainGeometry({ width: 64, depth: 64, segments: rich ? 145 : 55, height: () => -0.64, uvScale: 0.2 }),
-      new Material3D({ color: 0x187f89, roughness: 0.18, metallic: 0.34, water: 0.074 }),
+      new Material3D({
+        color: 0x076b78,
+        roughness: 0.145,
+        metallic: 0.29,
+        water: 0.063,
+        wettable: 1,
+        fieldSize: 64,
+        surfaceField: scene.resources.own(
+          surfaceField(192, 64, (x, z) => {
+            const wall = Math.max(Math.abs(x), Math.abs(z)) - 12.5;
+            return Math.min(wall * 1.6, (-0.64 - hill(x, z)) * 1.6);
+          }),
+        ),
+      }),
     ),
   );
   water.castShadow = false;

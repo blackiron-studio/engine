@@ -1,5 +1,7 @@
 # Basic 3D in Blackiron
 
+See [Detailed worlds](DETAILED-WORLDS.md) for 0.27 mesh LOD, vegetation, water, weather, streaming and decals.
+
 For the WebGL2 High and Cinematic presets, animation tools and world streaming, see the [0.26 graphics guide](GRAPHICS-0.26.md).
 
 `@blackiron-studio/engine/three` adds a mesh world to the existing scene lifecycle. Y is up; X/Z is the ground plane. The world renders before the usual 2D world and HUD, through the existing post-processing pipeline. No external game engine is involved.
@@ -88,7 +90,7 @@ Scene3D.enablePhysics3D() owns a Rapier 3D world on web and native. It supports 
 ## Boundaries
 
 - WebGL2 and the native wgpu host render mesh worlds. Canvas reports unsupported 3D; the headless fake records frames.
-- Native meshes currently use one draw per mesh and single-sample rendering; WebGL2 supports instancing and MSAA. Native GPU timing is unavailable.
+- Both WebGL2 and native wgpu support compatible instance batches. The native mesh stage also supports multisampled targets. Native GPU timing is unavailable.
 - One 3D world can render per frame. Pause/settings overlays work; multiple composed 3D worlds need a render-pass API.
 - glTF supports position and normal morph targets and a second UV set for occlusion. Compressed primitives, texture transforms and animation retargeting remain unsupported. See the upgrade report for sampler limits.
 - CPU skinning is intended for modest animated-model counts. The animation graph is code-driven. Dynamic global illumination and visual shader graphs remain outside this release.

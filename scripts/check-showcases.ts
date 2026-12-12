@@ -51,6 +51,17 @@ try {
    press('view');check(playing.camera3D.projection==='orthographic','Orthographic view switch failed');
    orthographicPng=app.canvas.toDataURL('image/png');
    press('view');check(playing.camera3D.projection==='perspective','Perspective view switch failed');
+   const saved = JSON.stringify(playing.state);
+   key('KeyF');
+   const start = playing.camera3D.position.clone();
+   app.input.press('up');frame(12);app.input.release('up');
+   check(playing.camera3D.position.distanceTo(start)>1,'Exploration did not move');
+   const sunlight = playing.environment.sunIntensity;
+   key('KeyG');frame(10);
+   check(playing.environment.sunIntensity < sunlight,'Weather did not transition');
+   check(JSON.stringify(playing.state)===saved,'Salvage advanced during exploration');
+   key('KeyF');
+   check(playing.camera3D.position.distanceTo(start)>5,'Return to courtyard failed');
    press('dash');check(playing.state.dashCooldown>0,'Dash did not start');
  }
  app.input.press('right');frame(12);app.input.release('right');press('jump');frame(4);

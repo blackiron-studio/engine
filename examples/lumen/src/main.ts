@@ -1,5 +1,6 @@
+import { wilds } from "./wilds.ts";
 import { orchard } from "./orchard.ts";
-import { desktopQuality,Ribbon3D,WorldStream3D,loadGltf,computeNormals,twoBoneIK,shadowResolution } from "@blackiron-studio/engine/three";
+import { Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality,Ribbon3D,WorldStream3D,loadGltf,computeNormals,twoBoneIK,shadowResolution } from "@blackiron-studio/engine/three";
 import { sundial } from "./garden.ts";
 import { createSceneRegistry, parseSceneDocument } from "@blackiron-studio/engine/content";
 import gateDocument from "../assets/scenes/main.blackiron.json";
@@ -68,6 +69,16 @@ class PadLabels extends Node2D {
 }
 export class SalvageScene extends Scene3D {
   state = createSalvage();
+  private weather!: Weather3D;
+  private terrain!: (x: number, z: number) => number;
+  private meadow!: WorldStream3D;
+  private readonly scoutGround = new Vec3();
+  private readonly scout = new Vec3(18, 2.1, -3);
+  private exploring = false;
+  private scoutAngle = 0.465;
+  private help?: Label;
+  private scoutHeight = 3.17;
+  private readonly launchTour = typeof location !== "undefined" && new URLSearchParams(location.search).get("explore") === "1";
   private hero = new Node3D();
   private cores: Node3D[] = [];
   private drones: Node3D[] = [];
@@ -96,9 +107,9 @@ export class SalvageScene extends Scene3D {
   private noticeTime = 0;
   private garden!: ReturnType<typeof sundial>;
   private scarf!: Ribbon3D;
-  private arms:{root:Vec3;elbow:Mesh3D;hand:Mesh3D;links:Mesh3D[]}[]=[];
-  private scarfWind=new Vec3();
-  private readonly canopies: {x:number; z:number; crowns: Mesh3D[]}[] = [];
+  private arms: { root: Vec3; elbow: Mesh3D; hand: Mesh3D; links: Mesh3D[] }[] = [];
+  private scarfWind = new Vec3();
+  private readonly canopies: { x: number; z: number; crowns: Mesh3D[] }[] = [];
   private stride = 0;
   private moving = 0;
   private lastLanding = -1;
@@ -137,7 +148,10 @@ export class SalvageScene extends Scene3D {
   private ring(outer: number, inner: number): Geometry3D {
     const key = `ring:${outer}:${inner}`;
     let g = this.primitiveCache.get(key);
-    if (!g) { g = Geometry3D.ring(outer, inner); this.primitiveCache.set(key, g); }
+    if (!g) {
+      g = Geometry3D.ring(outer, inner);
+      this.primitiveCache.set(key, g);
+    }
     return g;
   }
   private materialCache = new Map<number, Material3D>();
@@ -149,29 +163,13 @@ export class SalvageScene extends Scene3D {
     }
     return m;
   }
-  private mesh(
-    parent: Node3D,
-    geometry: Geometry3D,
-    color: number,
-    x: number,
-    y: number,
-    z: number,
-  ): Mesh3D {
+  private mesh(parent: Node3D, geometry: Geometry3D, color: number, x: number, y: number, z: number): Mesh3D {
     const m = parent.add(new Mesh3D(geometry, this.mat(0xffffff)));
     m.tint = color;
     m.position.set(x, y, z);
     return m;
   }
-  private box(
-    parent: Node3D,
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    color: number,
-  ): Mesh3D {
+  private box(parent: Node3D, x: number, y: number, z: number, w: number, h: number, d: number, color: number): Mesh3D {
     const m = this.mesh(parent, this.boxGeometry, color, x, y, z);
     m.scale.set(w, h, d);
     return m;
@@ -229,16 +227,31 @@ export class SalvageScene extends Scene3D {
     const hill = (x: number, z: number) => {
       const r = Math.hypot(x, z);
       const lift = noise.smoothstep(17, 70, r);
-      return -1.25 + .96*noise.smoothstep(18,25,r+1.6*Math.sin(x*.49)*Math.sin(z*.53)) + lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) + noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r);
+      return (
+        -1.25 +
+        0.96 * noise.smoothstep(18, 25, r + 1.6 * Math.sin(x * 0.49) * Math.sin(z * 0.53)) +
+        lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) +
+        noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r)
+      );
     };
-    m.grass.terrainLayer=m.rock.map;
-    m.grass.shoreline=-.48;
+    m.grass.terrainLayer = m.rock.map;
+    m.grass.fieldSize = 170;
+    m.grass.surfaceField = this.resources.own(
+      surfaceField(256, 170, (x, z) => {
+        const r = Math.hypot(x, z);
+        const path = Math.abs(r - 27 - 1.6 * Math.sin(x * 0.23) - 1.4 * Math.cos(z * 0.27));
+        return 1 - noise.smoothstep(0.72, 1.43, path + 0.24 * Math.sin(x * 3 + z));
+      }),
+    );
+    m.pine.wind = 0.048;
+    m.tiles.wettable = m.grass.wettable = m.stone.wettable = 1;
+    m.grass.shoreline = -0.48;
     const land = w.add(new Mesh3D(terrainGeometry({ width: 220, depth: 220, segments: 132, height: hill, uvScale: 0.22 }), m.grass));
     land.castShadow = false;
     this.scatter(w, hill, m);
     // The courtyard: a stone plinth, a tiled terrace, a low parapet, planters and a gate.
     this.slab(w, 0, -1.15, 0, 25, 2.1, 25, m.plinth, 0.4);
-    this.slab(w, 0, -0.06, 0, 24.6, 0.12, 24.6, m.tiles, 1 / 8);
+    const paving = this.slab(w, 0, -0.06, 0, 24.6, 0.12, 24.6, m.tiles, 1 / 8);
     for (const x of [-12, 12]) this.slab(w, x, 0.32, 0, 0.42, 0.64, 24.6, m.stone, 0.5);
     for (const z of [-12, 12]) this.slab(w, 0, 0.32, z, 24.6, 0.64, 0.42, m.stone, 0.5);
     for (const x of [-12, 12]) for (const z of [-12, 12]) this.slab(w, x, 0.45, z, 0.75, 0.9, 0.75, m.stone, 0.5);
@@ -280,6 +293,13 @@ export class SalvageScene extends Scene3D {
     }
     for (const mesh of w.findAll(Mesh3D)) mesh.staticShadow = mesh.castShadow;
     orchard(this, this.canopies, hill);
+    this.terrain = hill;
+    this.meadow = wilds(this, hill, paving);
+    const count = this.app.renderer.kind === "webgl2" ? (env.quality === "portable" ? 1800 : 4200) : 0;
+    this.weather = this.resources.own(new Weather3D(env, weatherPreset("blossom"), count));
+    this.weather.setSky(sky);
+    this.weather.wind.obstacle = this.hero.position;
+    for (const layer of this.weather.meshes) w.add(layer);
     if (this.app.platform.kind !== "headless") {
       const platform = this.app.platform;
       // The sky cell streams independently so a slow request cannot block input.
@@ -325,8 +345,7 @@ export class SalvageScene extends Scene3D {
     this.box(this.hero, 0, 0.8, -0.32, 0.44, 0.35, 0.2, palette.gold);
     this.mesh(this.hero, this.sphere(0.42), palette.stone, 0, 1.4, 0);
     this.box(this.hero, 0, 1.4, 0.35, 0.56, 0.2, 0.12, palette.dark);
-    for (const x of [-0.17, 0.17])
-      this.box(this.hero, x, 1.42, 0.42, 0.08, 0.07, 0.03, 0xb6fff0);
+    for (const x of [-0.17, 0.17]) this.box(this.hero, x, 1.42, 0.42, 0.08, 0.07, 0.03, 0xb6fff0);
     for (const x of [-0.22, 0.22]) {
       const leg = this.hero.add(new Node3D());
       leg.x = x;
@@ -343,9 +362,9 @@ export class SalvageScene extends Scene3D {
       this.arms.push({ root, elbow, hand, links });
     }
     this.mesh(this.hero, this.torus(0.39, 0.073), 0xcf3c29, 0, 1.12, 0).rotation.x = Math.PI / 2;
-    this.scarf = this.hero.add(new Ribbon3D(.25,1.14,new Material3D({color:0xe54a32,doubleSided:true})));
-    this.scarf.setPosition(.21,1.04,-.29);
-    for(const x of [-0.17,0.17]) this.mesh(this.hero, this.torus(0.118,0.027), palette.gold,x,1.42,0.42);
+    this.scarf = this.hero.add(new Ribbon3D(0.25, 1.14, new Material3D({ color: 0xe54a32, doubleSided: true })));
+    this.scarf.setPosition(0.21, 1.04, -0.29);
+    for (const x of [-0.17, 0.17]) this.mesh(this.hero, this.torus(0.118, 0.027), palette.gold, x, 1.42, 0.42);
     this.rotor = this.box(this.hero, 0, 1.98, 0, 1, 0.045, 0.11, palette.gold);
     this.box(this.hero, 0, 1.8, 0, 0.06, 0.4, 0.06, palette.dark);
     for (const [i, p] of CORES.entries()) {
@@ -359,9 +378,7 @@ export class SalvageScene extends Scene3D {
         roughness: 0.28,
       });
       root.add(new Mesh3D(this.sphere(0.28), material));
-      const halo = root.add(
-        new Mesh3D(this.torus(0.48, 0.055), this.mat(palette.teal)),
-      );
+      const halo = root.add(new Mesh3D(this.torus(0.48, 0.055), this.mat(palette.teal)));
       halo.rotation.x = 0.6;
       this.cores.push(root);
       this.mesh(w, this.cylinder(0.75, 0.08), palette.edge, p[0], 0.04, p[1]);
@@ -373,8 +390,7 @@ export class SalvageScene extends Scene3D {
       const d = w.add(new Node3D());
       this.mesh(d, this.sphere(0.4), 0xc46a58, 0, 0.7, 0);
       this.box(d, 0, 0.75, 0.34, 0.42, 0.1, 0.1, palette.dark);
-      this.mesh(d, this.torus(0.65, 0.05), palette.dark, 0, 0.7, 0).rotation.x =
-        Math.PI / 2;
+      this.mesh(d, this.torus(0.65, 0.05), palette.dark, 0, 0.7, 0).rotation.x = Math.PI / 2;
       this.drones.push(d);
       const warning = this.mesh(d, this.ring(0.92, 0.86), 0xc46a58, 0, 0.055, 0);
       warning.castShadow = false;
@@ -496,16 +512,21 @@ export class SalvageScene extends Scene3D {
     const bush = [0, 1, 2].map((i) =>
       blobGeometry({ radius: 0.9, roughness: 0.3, frequency: 1.9, detail: 2, seed: 50 + i, scaleY: 0.75, uvScale: 1 }),
     );
+    const levels = (source: Geometry3D) => this.resources.own(new AutoLod3D(source, [148, 77, 36]));
+    const firs = pineCrown.map(levels),
+      stones = rocks.map(levels),
+      shrubs = bush.map(levels);
     for (let i = 0; i < 380; i++) {
       const a = noise.hash01(i, 1, 77) * Math.PI * 2;
       const r = 21 + Math.pow(noise.hash01(i, 2, 77), 1.42) * 65;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
       const y = hill(x, z);
+      if (Math.hypot(Math.abs(x) - 15, z + 14) < 4 || Math.hypot(x + 15, z - 9) < 3.5 || Math.hypot(x - 19, z + 4) < 3.7) continue;
       const kind = noise.hash01(i, 3, 77);
       const k = 0.6 + noise.hash01(i, 4, 77) * 1.1;
       if (kind < 0.3) {
-        const rock = w.add(new Mesh3D(rocks[i % 4], m.rock));
+        const rock = w.add(stones[i % 4].mesh(m.rock));
         rock.position.set(x, y - 0.15, z);
         rock.scale.set(k * 1.2, k, k * 1.1);
         rock.rotation.y = a * 3;
@@ -513,14 +534,14 @@ export class SalvageScene extends Scene3D {
         const trunk = w.add(new Mesh3D(pineTrunk, m.bark));
         trunk.position.set(x, y + 0.8 * k, z);
         trunk.scale.set(k, k, k);
-        pineCrown.forEach((g, j) => {
-          const c = w.add(new Mesh3D(g, m.pine));
+        firs.forEach((g, j) => {
+          const c = w.add(g.mesh(m.pine));
           c.position.set(x, y + (2.4 + j * 1.25) * k, z);
           c.scale.set(k, k, k);
           c.tint = [0x92b2ad, 0xb4d5a5, 0xe9f9b9][j];
         });
       } else {
-        const b = w.add(new Mesh3D(bush[i % 3], i % 2 ? m.leaf : m.leafLight));
+        const b = w.add(shrubs[i % 3].mesh(i % 2 ? m.leaf : m.leafLight));
         b.position.set(x, y + 0.35 * k, z);
         b.scale.set(k, k, k);
       }
@@ -570,7 +591,17 @@ export class SalvageScene extends Scene3D {
     const brand = (this.brand = top(new Anchor({ x: "left", y: "top", safe: 34, safeArea: true })));
     const brandSub = new Label("COURTYARD 07  /  RECOVERY EXPEDITION", 61, 32, { font: { ...SMALL, size: L.text(11) }, color: 0x9fc8bd });
     const brandBox = brand.add(new Graphics2D());
-    brand.add(new Graphics2D().roundedRect(0, 0, 44, 44, 8, 0x0f2c36).polygon([[22, 6], [34, 22], [22, 38], [10, 22]], 0xe5c47c));
+    brand.add(
+      new Graphics2D().roundedRect(0, 0, 44, 44, 8, 0x0f2c36).polygon(
+        [
+          [22, 6],
+          [34, 22],
+          [22, 38],
+          [10, 22],
+        ],
+        0xe5c47c,
+      ),
+    );
     brand.add(new Label("LUMEN SALVAGE", 60, 0, { font: { ...UI, size: 26, weight: 700 }, color: 0xf3ead2 }));
     brand.add(brandSub);
     // Sizes follow the type size, not a measurement: the web font may still be loading here.
@@ -579,7 +610,9 @@ export class SalvageScene extends Scene3D {
     brandBox.roundedRect(-12, -12, brandW, brandH, 12, { color: 0x173e49, alpha: 0.9 });
     const brandBottom = 34 - 12 + brandH;
 
-    const a = L.text(11), b = L.text(10), d = a - 11;
+    const a = L.text(11),
+      b = L.text(10),
+      d = a - 11;
     const progress = (this.progress = top(new Anchor({ x: "right", y: "top", w: 236, h: 98, safe: 30, safeArea: true })));
     const progressBox = progress.add(new Graphics2D());
     progress.add(new Label("ENERGY CORES RECOVERED", 18, 13, { font: { ...SMALL, size: a }, color: 0xb6d2c2 }));
@@ -591,8 +624,12 @@ export class SalvageScene extends Scene3D {
 
     // The courier's panel: bottom left on a laptop. On a touch screen the stick lives there, so
     // the panel sits under the title.
-    const e = L.text(12), v = L.text(9);
-    const barsY = 22 + e + 4, viewY = barsY + 15, dashY = viewY + v + 9, hullH = dashY + v + 12;
+    const e = L.text(12),
+      v = L.text(9);
+    const barsY = 22 + e + 4,
+      viewY = barsY + 15,
+      dashY = viewY + v + 9,
+      hullH = dashY + v + 12;
     const hull = (this.hull = top(
       L.touch
         ? new Anchor({ x: "left", y: "top", w: 250, h: hullH, safe: 22, dy: brandBottom + 8 - 22, safeArea: true })
@@ -605,7 +642,12 @@ export class SalvageScene extends Scene3D {
       this.hullBars.push(hull.add(new Graphics2D(14 + i * 75, barsY).rect(0, 0, 68, 6, 0xb4e3c9)));
     }
     this.viewLabel = hull.add(new Label(this.viewText(), 14, viewY, { font: { ...SMALL, size: v }, color: 0xaecdc6 }));
-    this.dashLabel = hull.add(new Label(this.dashText(0), 14, dashY, { font: { ...SMALL, size: v }, color: 0xe5d6a1 }));
+    this.dashLabel = hull.add(
+      new Label(this.exploring ? "CELLS   /   " + this.meadow.active : this.dashText(0), 14, dashY, {
+        font: { ...SMALL, size: v },
+        color: 0xe5d6a1,
+      }),
+    );
     const dashBarY = Math.round(dashY + v / 2 + 1.5);
     hull.add(new Graphics2D(160, dashBarY).rect(0, 0, 72, 3, 0x41626a));
     this.dashFill = hull.add(new Graphics2D(160, dashBarY).rect(0, 0, 72, 3, 0xe5d6a1));
@@ -613,20 +655,19 @@ export class SalvageScene extends Scene3D {
     // Keys are listed for a keyboard; the on-screen controls label themselves.
     if (!L.touch) {
       const foot = top(new Anchor({ x: "right", y: "bottom", safe: 36, dy: -8 }));
-      foot.add(
-        new Label(
-          "WASD  Move    SPACE  Jump    SHIFT  Dash    Q / E  Orbit    V  View    ESC  Pause",
-          0,
-          0,
-          { font: { ...SMALL, size: 12 }, color: 0xf3ead2, align: "right", shadow: 0x0b1d24 },
-        ),
+      this.help = foot.add(
+        new Label(this.helpText(), 0, 0, { font: { ...SMALL, size: 12 }, color: 0xf3ead2, align: "right", shadow: 0x0b1d24 }),
       );
     }
     // Notices: under the top panels on a laptop; on a touch screen in the clear strip above
     // the stick and the buttons.
-    const notice = top(L.touch ? new Anchor({ x: "center", y: "bottom", dy: -168, safeArea: true }) : new Anchor({ x: "center", y: "top", dy: 110 }));
+    const notice = top(
+      L.touch ? new Anchor({ x: "center", y: "bottom", dy: -168, safeArea: true }) : new Anchor({ x: "center", y: "top", dy: 110 }),
+    );
     const previous = this.notification?.text ?? "";
-    this.notification = notice.add(new Label(previous, 0, 0, { font: UI, align: "center", color: 0x173e49, maxWidth: L.touch ? Math.max(200, this.uiWidth - 340) : 0 }));
+    this.notification = notice.add(
+      new Label(previous, 0, 0, { font: UI, align: "center", color: 0x173e49, maxWidth: L.touch ? Math.max(200, this.uiWidth - 340) : 0 }),
+    );
     this.notification.alpha = Math.min(1, this.noticeTime * 3);
     this.intro = this.introPanel(L, brandBottom);
     this.pauseMenu = top(this.panel(L, "Taking a breather", "Your courier is safe here.", "RESUME", "pause"));
@@ -648,7 +689,13 @@ export class SalvageScene extends Scene3D {
         size: PAD_SIZE,
       }),
     );
-    if (L.touch) this.touchPad.add(new PadLabels(pad.map((b) => b.label), L.text(13)));
+    if (L.touch)
+      this.touchPad.add(
+        new PadLabels(
+          pad.map((b) => b.label),
+          L.text(13),
+        ),
+      );
     this.showPanels();
   }
   /** Adds a top-level piece of the interface, remembered so a new screen can rebuild it. */
@@ -656,7 +703,13 @@ export class SalvageScene extends Scene3D {
     this.uiNodes.push(n);
     return this.ui.add(n);
   }
+  private helpText(): string {
+    return this.exploring
+      ? "WASD  Fly    SPACE / SHIFT  Height    Q / E  Turn    G  Weather    F  Return    ESC  Pause"
+      : "WASD  Move    SPACE  Jump    SHIFT  Dash    Q / E  Orbit    V  View    F  Explore    G  Weather    ESC  Pause";
+  }
   private viewText(): string {
+    if (this.exploring) return "FREE CAMERA   /   F TO RETURN";
     const view = `${this.orthographic ? "ORTHOGRAPHIC" : "PERSPECTIVE"} VIEW`;
     return this.touchUI ? view : `${view}  /  V TO SWITCH`;
   }
@@ -669,7 +722,8 @@ export class SalvageScene extends Scene3D {
    * a panel, so the intro hides the courier's panel and pause and victory hide the HUD.
    */
   private showPanels(): void {
-    const intro = !this.started, modal = this.pausedFlag || this.state.won;
+    const intro = !this.started,
+      modal = this.pausedFlag || this.state.won;
     this.intro.visible = intro;
     this.pauseMenu.visible = this.pausedFlag;
     this.winMenu.visible = this.state.won;
@@ -683,13 +737,22 @@ export class SalvageScene extends Scene3D {
     const hint = L.touch ? "DRAG ON THE LEFT TO MOVE   /   UP TO JUMP" : "ENTER TO BEGIN     /     SPACE TO JUMP";
     if (L.compact) {
       // A phone: wider and shorter, with the text set wide, in the room under the title.
-      const w = Math.min(470, this.uiWidth - 80), inner = w - 48, small = L.text(12), bh = L.tap(48);
+      const w = Math.min(470, this.uiWidth - 80),
+        inner = w - 48,
+        small = L.text(12),
+        bh = L.tap(48);
       const p = this.addTop(new Anchor({ x: "left", y: "top", safe: 22, w, h: 0, safeArea: true }));
       const box = p.add(new Graphics2D());
       p.add(new Label("RECOVERY EXPEDITION / 01", 24, 18, { font: { ...SMALL, size: small }, color: 0xaed4c3 }));
       p.add(new Label("Bring back", 24, 40, { font: { ...TITLE, size: 38 }, color: 0xe5ebe0 }));
       p.add(new Label("the light.", 24, 80, { font: { ...TITLE, size: 38 }, color: 0xf2d391 }));
-      p.add(new Label("Six lost cores. One quiet courtyard. Leap over patrols\nand return the energy to the central beacon.", 24, 134, { font: { ...SMALL, size: 16 }, color: 0xb6cdc6, maxWidth: inner }));
+      p.add(
+        new Label("Six lost cores. One quiet courtyard. Leap over patrols\nand return the energy to the central beacon.", 24, 134, {
+          font: { ...SMALL, size: 16 },
+          color: 0xb6cdc6,
+          maxWidth: inner,
+        }),
+      );
       p.add(new Button("BEGIN SALVAGE", 24, 186, inner, bh, { action: "start", style: button }));
       p.add(new Label(hint, 24, 186 + bh + 12, { font: { ...SMALL, size: small }, color: 0x94bcb2, maxWidth: inner, minScale: 1 }));
       p.h = 186 + bh + 12 + small + 16;
@@ -698,26 +761,37 @@ export class SalvageScene extends Scene3D {
       return p;
     }
     // On a short screen the panel sits in the middle of the room under the title.
-    const p = this.addTop(L.short
-      ? new Anchor({ x: "left", y: "top", safe: 64, w: 350, h: 368, safeArea: true, dy: Math.max(brandBottom + 8, Math.round(brandBottom + (this.uiHeight - brandBottom - 368) / 2)) - 64 })
-      : new Anchor({ x: "left", y: "center", safe: 64, w: 350, h: 368 }));
+    const p = this.addTop(
+      L.short
+        ? new Anchor({
+            x: "left",
+            y: "top",
+            safe: 64,
+            w: 350,
+            h: 368,
+            safeArea: true,
+            dy: Math.max(brandBottom + 8, Math.round(brandBottom + (this.uiHeight - brandBottom - 368) / 2)) - 64,
+          })
+        : new Anchor({ x: "left", y: "center", safe: 64, w: 350, h: 368 }),
+    );
     p.add(new Graphics2D().roundedRect(0, 0, 350, 368, 12, { color: 0x173b47, alpha: 0.97 }).rect(0, 0, 350, 3, 0xe7c886));
     p.add(new Label("RECOVERY EXPEDITION / 01", 28, 26, { font: { ...SMALL, size: 12 }, color: 0xaed4c3 }));
     p.add(new Label("Bring back", 28, 68, { font: { ...TITLE, size: 46 }, color: 0xe5ebe0 }));
     p.add(new Label("the light.", 28, 118, { font: { ...TITLE, size: 46 }, color: 0xf2d391 }));
-    p.add(new Label("Six lost cores. One quiet courtyard.\nLeap over patrols and return the\nenergy to the central beacon.", 28, 187, { font: { ...SMALL, size: 16 }, color: 0xb6cdc6 }));
+    p.add(
+      new Label("Six lost cores. One quiet courtyard.\nLeap over patrols and return the\nenergy to the central beacon.", 28, 187, {
+        font: { ...SMALL, size: 16 },
+        color: 0xb6cdc6,
+      }),
+    );
     p.add(new Button("BEGIN SALVAGE", 28, 278, 294, 48, { action: "start", style: button }));
     p.add(new Label(hint, 28, 342, { font: { ...SMALL, size: L.text(10) }, color: 0x94bcb2 }));
     return p;
   }
-  private panel(
-    L: ReturnType<SalvageScene["look"]>,
-    title: string,
-    sub: string,
-    button: string,
-    action: string,
-  ): Anchor {
-    const w = Math.min(680, Math.round(this.uiWidth - 80)), mid = w / 2, bh = L.tap(48);
+  private panel(L: ReturnType<SalvageScene["look"]>, title: string, sub: string, button: string, action: string): Anchor {
+    const w = Math.min(680, Math.round(this.uiWidth - 80)),
+      mid = w / 2,
+      bh = L.tap(48);
     const h = 272 + (bh - 48);
     const p = new Anchor({ x: "center", y: "center", w, h });
     p.add(
@@ -765,27 +839,82 @@ export class SalvageScene extends Scene3D {
   }
   override onAction(name: string, pressed: boolean): void {
     if (!pressed) return;
-    if (name === "view" && !this.pausedFlag) {
+    if (name === "explore" && this.started && !this.pausedFlag && !this.state.won) {
+      this.toggleExplore();
+      return;
+    }
+    if (this.exploring && (name === "view" || name === "jump" || name === "dash")) return;
+    if (name === "weather" && this.started && !this.pausedFlag) {
+      this.notification.text = this.weather.cycle().toUpperCase();
+      this.uiChanged();
+      this.noticeTime = 1.6;
+    } else if (name === "view" && !this.pausedFlag) {
       this.orthographic = !this.orthographic;
       this.camera3D.projection = this.orthographic ? "orthographic" : "perspective";
       this.viewLabel.text = this.viewText();
       this.uiChanged();
     } else if (name === "start" || (!this.started && name === "confirm")) {
       this.started = true;
+      if (this.launchTour && !this.exploring) this.toggleExplore();
       this.showPanels();
-    } else if (name === "restart" || (this.state.won && name === "confirm"))
-      this.app.scenes.change(new SalvageScene());
+    } else if (name === "restart" || (this.state.won && name === "confirm")) this.app.scenes.change(new SalvageScene());
     else if (name === "pause" && this.started && !this.state.won) {
       this.pausedFlag = !this.pausedFlag;
       this.timeScale = this.pausedFlag ? 0 : 1;
       this.showPanels();
-    } else if (name === "jump" && this.started && !this.pausedFlag)
-      this.jump = true;
-    else if (name === "dash" && this.started && !this.pausedFlag)
-      this.dash = true;
+    } else if (name === "jump" && this.started && !this.pausedFlag) this.jump = true;
+    else if (name === "dash" && this.started && !this.pausedFlag) this.dash = true;
+  }
+  private toggleExplore(): void {
+    this.exploring = !this.exploring;
+    this.jump = this.dash = false;
+    this.camera3D.projection = this.exploring || !this.orthographic ? "perspective" : "orthographic";
+    this.environment.cascadeTarget = this.exploring ? this.scout : this.hero.position;
+    this.weather.wind.obstacle = this.exploring ? this.scoutGround : this.hero.position;
+    this.viewLabel.text = this.viewText();
+    if (this.help) this.help.text = this.helpText();
+    this.noticeTime = 0;
+    this.notification.alpha = 0;
+    if (this.exploring) this.explore(0);
+    else this.sync(0);
+    this.uiChanged();
+  }
+  private explore(dt: number): void {
+    const input = this.app.input,
+      cam = this.camera3D,
+      p = this.scout;
+
+    this.scoutAngle += input.axis("orbitLeft", "orbitRight") * dt * 1.25;
+    const a = this.scoutAngle,
+      s = Math.sin(a),
+      c = Math.cos(a);
+    const v = input.vector("left", "right", "up", "down");
+    const dx = c * v.x + s * v.y,
+      dz = -s * v.x + c * v.y;
+    p.x += dx * dt * 8;
+    p.z += dz * dt * 8;
+    const radius = Math.max(1, Math.hypot(p.x, p.z) / 72);
+    p.x /= radius;
+    p.z /= radius;
+    this.scoutHeight = Math.max(1.05, Math.min(18, this.scoutHeight + dt * input.axis("dash", "jump") * 6));
+    p.y = Math.max(-0.56, this.terrain(p.x, p.z), Math.max(Math.abs(p.x), Math.abs(p.z)) < 12.5 ? 0 : -1) + this.scoutHeight;
+    this.scoutGround.set(p.x, p.y - Math.min(this.scoutHeight, 1.5), p.z);
+    cam.position.copy(p);
+    cam.target.set(p.x - s * 10, p.y - 0.84 - 0.33 * (this.scoutHeight - 2.45), p.z - c * 10);
+    this.weather.advance(dt);
+    this.meadow.focus(p.x, p.z, 2, 1);
+    this.objective.text = "FLY  /  SPACE UP   SHIFT DOWN";
+    this.energy.text = "WILDS   /   " + this.weather.kind.toUpperCase();
+    this.dashLabel.text = "CELLS   /   " + this.meadow.active;
+    this.noticeTime = Math.max(0, this.noticeTime - dt);
+    this.notification.alpha = Math.min(1, this.noticeTime * 3);
   }
   override update(dt: number): void {
     if (dt <= 0 || !this.started || this.pausedFlag || this.state.won) return;
+    if (this.exploring) {
+      this.explore(dt);
+      return;
+    }
     const input = this.app.input;
     const v = input.vector("left", "right", "up", "down");
     const orbit = input.axis("orbitLeft", "orbitRight");
@@ -793,7 +922,8 @@ export class SalvageScene extends Scene3D {
     this.placeCamera();
     const { x: dx, z: dz } = this.camera3D.groundDirection(v.x, v.y, this.direction);
     const beforeY = this.state.y;
-    const beforeX = this.state.x, beforeZ = this.state.z;
+    const beforeX = this.state.x,
+      beforeZ = this.state.z;
     const event = stepSalvage(this.state, dx, dz, this.jump, dt, { dash: this.dash });
     this.jump = this.dash = false;
     this.moving = Math.min(1, Math.hypot(this.state.x - beforeX, this.state.z - beforeZ) / Math.max(0.001, dt * 5.4));
@@ -838,9 +968,10 @@ export class SalvageScene extends Scene3D {
   private sync(dt: number): void {
     const s = this.state,
       t = s.time;
-    this.environment.windTime=t;
+    this.weather.advance(dt);
+    this.meadow.focus(s.x, s.z, 2, 1);
     this.garden(t, s.collected);
-    this.scarf.simulate(dt,this.scarfWind.set(Math.sin(t*7)*4,-6+Math.cos(t*9)*3,-5-this.moving*19));
+    this.scarf.simulate(dt, this.scarfWind.set(Math.sin(t * 7) * 4, -6 + Math.cos(t * 9) * 3, -5 - this.moving * 19));
     this.scarf.rotation.y = Math.sin(t * 4) * 0.2;
     this.hero.position.set(s.x, s.y, s.z);
     const landing = Math.max(0, 1 - (t - this.lastLanding) / 0.23);
@@ -900,11 +1031,7 @@ export class SalvageScene extends Scene3D {
     const cx = this.state.x * 0.35 + offset.x,
       cz = this.state.z * 0.35 + offset.z;
     this.camera3D.target.set(cx, 0.4 + offset.y, cz);
-    this.camera3D.position.set(
-      cx + Math.sin(this.angle) * 24,
-      20 + offset.y,
-      cz + Math.cos(this.angle) * 24,
-    );
+    this.camera3D.position.set(cx + Math.sin(this.angle) * 24, 20 + offset.y, cz + Math.cos(this.angle) * 24);
   }
 }
 export default async function main(app: App): Promise<void> {
@@ -919,6 +1046,8 @@ export default async function main(app: App): Promise<void> {
     pause: ["Escape", "GamepadStart"],
     orbitLeft: ["KeyQ"],
     orbitRight: ["KeyE"],
+    explore: ["KeyF"],
+    weather: ["KeyG"],
     view: ["KeyV"],
   });
   app.audio.defineSfx("collect", {

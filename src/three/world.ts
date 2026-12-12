@@ -26,7 +26,8 @@ export class LodMesh3D extends Mesh3D {
   override selectDetail(eye: Readonly<Vec3>) {
     const m = this.worldMatrix,
       d = this.origin.set(m[12], m[13], m[14]).distanceTo(eye);
-    while (this.level + 1 < this.levels.length && d > this.levels[this.level + 1].distance * (1 + this.hysteresis)) this.level++;
+    while (this.level + 1 < this.levels.length && d > this.levels[this.level + 1].distance * (1 + this.hysteresis))
+      this.level++;
     while (this.level > 0 && d < this.levels[this.level].distance * (1 - this.hysteresis)) this.level--;
     this.geometry = this.levels[this.level].geometry;
   }
@@ -41,6 +42,20 @@ export class WorldStream3D {
   private resident = new Map<string, Cell3D>();
   private queue = new Map<string, [number, number]>();
   private closed = false;
+  private loaded = 0;
+  private released = 0;
+  private lastFocus = "";
+  private failures = 0;
+  get stats() {
+    return {
+      resident: this.resident.size,
+      pending: this.pending.size,
+      queued: this.queue.size,
+      loaded: this.loaded,
+      released: this.released,
+      failures: this.failures,
+    };
+  }
   constructor(
     readonly parent: Node3D,
     readonly size: number,
@@ -54,20 +69,48 @@ export class WorldStream3D {
   get active() {
     return this.resident.size;
   }
-  focus(x: number, z: number, radius = 1) {
+  /** Retain already loaded neighbours in a margin to prevent boundary churn. */
+  focus(x: number, z: number, radius = 1, margin = 0) {
     if (this.closed) return;
-    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isInteger(radius) || radius < 0 || radius > 32)
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(z) ||
+      !Number.isInteger(radius) ||
+      radius < 0 ||
+      radius > 32 ||
+      !Number.isInteger(margin) ||
+      margin < 0 ||
+      margin > 8
+    )
       throw RangeError("Invalid stream focus");
     const cx = Math.floor(x / this.size),
       cz = Math.floor(z / this.size);
-    if (!Number.isSafeInteger(cx) || !Number.isSafeInteger(cz)) throw RangeError("Invalid cell");
+    if (
+      !Number.isSafeInteger(cx) ||
+      !Number.isSafeInteger(cz) ||
+      Math.max(Math.abs(cx), Math.abs(cz)) > Number.MAX_SAFE_INTEGER - radius - margin
+    )
+      throw RangeError("Invalid cell");
+    const focus = [cx, cz, radius, margin].join(",");
+    if (this.lastFocus === focus) return;
+    this.lastFocus = focus;
     this.queue.clear();
-    for (let d = 0; d <= radius; d++)
-      for (let i = -d; i <= d; i++)
-        for (let j = -d; j <= d; j++)
-          if (Math.max(Math.abs(i), Math.abs(j)) === d) this.queue.set([cx + i, cz + j].join(","), [cx + i, cz + j]);
+    const add = (i: number, j: number) => this.queue.set([cx + i, cz + j].join(","), [cx + i, cz + j]);
+    add(0, 0);
+    for (let d = 1; d <= radius; d++)
+      for (let i = -d; i < d; i++) {
+        add(i, -d);
+        add(d, i);
+        add(-i, d);
+        add(-d, -i);
+      }
     for (const [key, c] of this.resident)
       if (!this.queue.has(key)) {
+        if (margin) {
+          const [i, j] = key.split(",").map(Number);
+          if (Math.max(Math.abs(i - cx), Math.abs(j - cz)) <= radius + margin) continue;
+        }
+        this.released++;
         this.resident.delete(key);
         this.parent.remove(c.root);
         c.dispose();
@@ -91,10 +134,15 @@ export class WorldStream3D {
           else {
             this.parent.add(cell.root);
             this.resident.set(key, cell);
+            this.loaded++;
           }
         })
         .catch((e) => {
-          if (!ctrl.signal.aborted) this.onError(e);
+          if (!ctrl.signal.aborted) {
+            this.failures++;
+            this.lastFocus = "";
+            this.onError(e);
+          }
         })
         .finally(() => {
           this.pending.delete(key);
@@ -107,6 +155,7 @@ export class WorldStream3D {
     this.queue.clear();
     for (const c of this.pending.values()) c.abort();
     for (const cell of this.resident.values()) {
+      this.released++;
       this.parent.remove(cell.root);
       cell.dispose();
     }

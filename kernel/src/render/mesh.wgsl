@@ -22,20 +22,34 @@ struct Instance {
 };
 struct Out { @builtin(position) clip:vec4<f32>, @location(0) position:vec3<f32>, @location(1) normal:vec3<f32>, @location(2) uv:vec2<f32>, @location(3) shadow:vec4<f32>, @location(4) color:vec4<f32>, @location(5) @interpolate(flat) mirror:f32, @location(6) @interpolate(flat) glow:f32 };
 fn clipDepth(p:vec4<f32>)->vec4<f32>{return vec4(p.xy,(p.z+p.w)*0.5,p.w);}
+// Uniform padding carries animation data while retaining v1/v2 packet sizes.
+fn sway(pos:vec4<f32>, height:f32)->vec4<f32>{
+  var p=pos;
+  let t=u.glow.y;
+  if(u.glow.z!=0.0){
+    let bend=u.glow.z*max(height,0.0);
+    p.x+=bend*sin(t*1.7+p.z*0.7+p.x);
+    p.z+=bend*cos(t+p.x*0.6);
+  }
+  if(u.glow.w!=0.0){
+    p.y+=u.glow.w*(0.6*sin(p.x*2.0+t)+0.4*cos(p.z*3.0+t*1.4));
+  }
+  return p;
+}
 @vertex fn vs(v:Vertex)->Out {
-  var o:Out;let p=u.model*vec4(v.position,1.0);o.clip=clipDepth(u.vp*p);o.position=p.xyz;o.normal=(u.normal*vec4(v.normal,0.0)).xyz;o.uv=u.uvRect.xy+v.uv*u.uvRect.zw;o.shadow=u.light*p;o.color=u.color;o.mirror=u.flags.w;o.glow=u.glow.x;return o;
+  var o:Out;let p=sway(u.model*vec4(v.position,1.0),v.position.y);o.clip=clipDepth(u.vp*p);o.position=p.xyz;o.normal=(u.normal*vec4(v.normal,0.0)).xyz;o.uv=u.uvRect.xy+v.uv*u.uvRect.zw;o.shadow=u.light*p;o.color=u.color;o.mirror=u.flags.w;o.glow=u.glow.x;return o;
 }
 @vertex fn depth_vs(v:Vertex)->Out {
-  var o:Out;let p=u.model*vec4(v.position,1.0);o.clip=clipDepth(u.light*p);o.position=p.xyz;o.normal=v.normal;o.uv=u.uvRect.xy+v.uv*u.uvRect.zw;o.shadow=vec4(0.0);o.color=u.color;o.mirror=u.flags.w;o.glow=0.0;return o;
+  var o:Out;let p=sway(u.model*vec4(v.position,1.0),v.position.y);o.clip=clipDepth(u.light*p);o.position=p.xyz;o.normal=v.normal;o.uv=u.uvRect.xy+v.uv*u.uvRect.zw;o.shadow=vec4(0.0);o.color=u.color;o.mirror=u.flags.w;o.glow=0.0;return o;
 }
 @vertex fn vs_instanced(v:Vertex,i:Instance)->Out {
   let model=mat4x4<f32>(i.model0,i.model1,i.model2,i.model3);
   let normal=mat4x4<f32>(i.normal0,i.normal1,i.normal2,i.normal3);
-  var o:Out;let p=model*vec4(v.position,1.0);o.clip=clipDepth(u.vp*p);o.position=p.xyz;o.normal=(normal*vec4(v.normal,0.0)).xyz;o.uv=i.uvRect.xy+v.uv*i.uvRect.zw;o.shadow=u.light*p;o.color=i.color;o.mirror=i.mirror;o.glow=i.glow;return o;
+  var o:Out;let p=sway(model*vec4(v.position,1.0),v.position.y);o.clip=clipDepth(u.vp*p);o.position=p.xyz;o.normal=(normal*vec4(v.normal,0.0)).xyz;o.uv=i.uvRect.xy+v.uv*i.uvRect.zw;o.shadow=u.light*p;o.color=i.color;o.mirror=i.mirror;o.glow=i.glow;return o;
 }
 @vertex fn depth_vs_instanced(v:Vertex,i:Instance)->Out {
   let model=mat4x4<f32>(i.model0,i.model1,i.model2,i.model3);
-  var o:Out;let p=model*vec4(v.position,1.0);o.clip=clipDepth(u.light*p);o.position=p.xyz;o.normal=v.normal;o.uv=i.uvRect.xy+v.uv*i.uvRect.zw;o.shadow=vec4(0.0);o.color=i.color;o.mirror=i.mirror;o.glow=0.0;return o;
+  var o:Out;let p=sway(model*vec4(v.position,1.0),v.position.y);o.clip=clipDepth(u.light*p);o.position=p.xyz;o.normal=v.normal;o.uv=i.uvRect.xy+v.uv*i.uvRect.zw;o.shadow=vec4(0.0);o.color=i.color;o.mirror=i.mirror;o.glow=0.0;return o;
 }
 @fragment fn depth_fs(v:Out) {
   let texel=textureSample(baseMap,baseSampler,v.uv);
@@ -70,6 +84,9 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
   let emission=u.emission.rgb*select(vec3(1.0),linear(emissionTex.rgb),u.maps.w>0.5);
   var n=normalize(v.normal)*select(-1.0,1.0,front);let det=duv1.x*duv2.y-duv1.y*duv2.x;
   let t=dp1*duv2.y-dp2*duv1.y;let b=-dp1*duv2.x+dp2*duv1.x;
+  if(u.glow.w!=0.0){
+    n=normalize(n+u.glow.w*vec3<f32>(-1.2*cos(v.position.x*2.0+u.glow.y),0.0,1.2*sin(v.position.z*3.0+u.glow.y*1.4)));
+  }
   if(u.maps.y>0.5 && abs(det)>0.000001 && dot(t,t)>0.000001 && dot(b,b)>0.000001){n=normalize(mat3x3(normalize(t*sign(det)),normalize(b*sign(det)),n)*(normalTex.xyz*2.0-1.0));}
   var color=base;
   if(u.material.z<1.5){
