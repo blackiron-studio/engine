@@ -1,9 +1,9 @@
-import { Scene3D } from "@blackiron-studio/engine/three";
+import { Scene3D, type Vec3 } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
 import pearls from "./pearls.ts";
-import { Realm, Piece, type Point, type Plan, type Recruit, names, cost, clamp } from "./realm.ts";
+import { Realm, Piece, type Impact, type Point, type Plan, type Recruit, names, cost, clamp } from "./realm.ts";
 import { March } from "./march.ts";
-import { actions, keys, icon, panel, style } from "./command.ts";
+import { actions, damagePortrait, keys, icon, panel, style } from "./command.ts";
 import { deck } from "./woodland.ts";
 
 export class Thornwood extends Scene3D {
@@ -20,7 +20,7 @@ export class Thornwood extends Scene3D {
   private refresh = 0;
   private messageTime = 0;
   private keys = new Set<string>();
-  private hits: { el: HTMLElement; at: Point; h: number; time: number }[] = [];
+  private hits: { el: HTMLElement; pointer: HTMLElement; point: () => Vec3; hit: Impact }[] = [];
   private bars = new Map<Piece, HTMLElement>();
   private drag?: { x: number; y: number; pan: boolean; cx: number; cz: number; id: number };
   constructor() {
@@ -230,6 +230,7 @@ export class Thornwood extends Scene3D {
       b.onclick = () => this.action(b.dataset.action!);
     for (const id of ["pause", "help", "resume", "restart", "minus", "plus", "mute", "clash"])
       this.el(id).onclick = () => this.action(id);
+    this.board.onImpact = (hit, point) => this.markDamage(hit, point);
     this.sync();
     this.say("Lead the Sable Order  ·  Click to move or drag to select", 6);
     if (new URLSearchParams(location.search).has("clash") || document.documentElement.hasAttribute("data-clash"))
@@ -367,9 +368,18 @@ export class Thornwood extends Scene3D {
           : p.kind === "mine"
             ? "gold"
             : p.kind;
-    if (glyph !== this.oldIcon) {
-      this.el("portrait").innerHTML = icon(glyph);
-      this.oldIcon = glyph;
+    const hurt = this.chosen.reduce<Piece | undefined>(
+      (last, q) => (q.unit && q.lastHit && q.lastHit.time > (last?.lastHit?.time ?? -1) ? q : last),
+      undefined,
+    );
+    const latest = hurt?.lastHit;
+    const showWear = hurt && latest && (!group || s.time - latest.time < 2.4);
+    const iconKey = showWear ? hurt.id + "-" + latest.time + "-" + latest.zone : glyph;
+    if (iconKey !== this.oldIcon) {
+      const portrait = this.el("portrait");
+      portrait.classList.toggle("wear", !!showWear);
+      portrait.innerHTML = showWear ? damagePortrait(latest.zone, hurt.wear, hurt.kind === "guard") : icon(glyph);
+      this.oldIcon = iconKey;
     }
     this.text("faction", !p.side ? "RESOURCE" : p.side === 2 ? "ASHEN HOST" : "SABLE ORDER");
     this.text("name", group ? "Company of " + this.chosen.length : p === s.red ? "Ashen Keep" : names[p.kind]);
@@ -379,19 +389,21 @@ export class Thornwood extends Scene3D {
     const queue = s.pieces.find((o) => o.queue.length);
     this.text(
       "stats",
-      queue
-        ? "Training " + names[queue.queue[0]] + " · " + Math.ceil(cost[queue.queue[0]][2] - queue.clock) + "s"
-        : p.progress < 1
-          ? "Building " + Math.floor(p.progress * 100) + "%"
-          : !p.side
-            ? "Assign a settler"
-            : group
-              ? Math.round(hp) + " / " + max + " HP   ·   " + this.chosen.length + " units"
-              : Math.ceil(p.hp) +
-                " / " +
-                p.max +
-                " HP" +
-                (p.lastHit ? "  ·  " + p.lastHit.zone + " −" + p.lastHit.damage : ""),
+      showWear && group && latest
+        ? Math.round(hp) + " / " + max + " HP  ·  " + latest.zone + " −" + latest.damage
+        : queue
+          ? "Training " + names[queue.queue[0]] + " · " + Math.ceil(cost[queue.queue[0]][2] - queue.clock) + "s"
+          : p.progress < 1
+            ? "Building " + Math.floor(p.progress * 100) + "%"
+            : !p.side
+              ? "Assign a settler"
+              : group
+                ? Math.round(hp) + " / " + max + " HP   ·   " + this.chosen.length + " units"
+                : Math.ceil(p.hp) +
+                  " / " +
+                  p.max +
+                  " HP" +
+                  (p.lastHit ? "  ·  " + p.lastHit.zone + " −" + p.lastHit.damage : ""),
     );
     for (const el of this.commandLayer.querySelectorAll<HTMLElement>("[data-action]")) {
       const k = el.dataset.action as Plan | Recruit | "army";
@@ -419,48 +431,62 @@ export class Thornwood extends Scene3D {
     view.setAttribute("width", String(1280 / b.scale));
     view.setAttribute("height", String(515 / (b.scale * 0.72)));
   }
+  private markDamage(hit: Impact, point: () => Vec3) {
+    const target = hit.target;
+    const pos = this.board.screen(target, 0);
+    if (pos.x < 0 || pos.x > 1280 || pos.y < 0 || pos.y > 900) return;
+    const box = this.el("hits");
+    const el = document.createElement("span"),
+      zone = document.createElement("i");
+    const pointer = document.createElement("div");
+    pointer.className = "pointer";
+    zone.textContent = hit.zone;
+    zone.style.color = target.side === 2 ? "#b8e4ff" : "#ff9586";
+    el.append(zone, "−" + hit.damage);
+    box.append(pointer, el);
+    this.hits.push({ el, pointer, point, hit });
+    this.refresh = 0;
+  }
   private damageLabels() {
-    const s = this.state,
-      b = this.board,
-      box = this.el("hits");
-    for (const e of s.effects) {
-      const h = e.hit;
-      if (!h) continue;
-      const target = h.target;
-      const at = { x: target.x, z: target.z };
-      const pos = b.screen(at, 0);
-      if (pos.x < 0 || pos.x > 1280 || pos.y < 0 || pos.y > 900) continue;
-      const el = document.createElement("span");
-      const zone = document.createElement("i");
-      zone.textContent = h.zone;
-      zone.style.color = target.side === 2 ? "#b8e4ff" : "#ff9586";
-      el.append(zone, "−" + h.damage);
-      box.append(el);
-      this.hits.push({
-        el,
-        at,
-        h: (target.unit ? 2.16 : target.kind === "keep" ? 3.62 : 2.41) + deck(at.x, at.z),
-        time: s.time,
-      });
-    }
     if (!this.hits.length) return;
+    const b = this.board;
     const visible: { x: number; y: number }[] = [];
     const inset = this.commandLayer!.classList.contains("vertical") ? 0 : 55;
-    this.hits = this.hits.filter(({ el, at, h, time }, index) => {
-      const age = s.time - time;
-      if (age > 0.69 || index < this.hits.length - 8) {
+    this.hits = this.hits.filter(({ el, pointer, point, hit }, index) => {
+      const age = this.state.time - hit.time,
+        p = hit.target;
+      if (
+        age > 0.78 ||
+        index < this.hits.length - 7 ||
+        this.hits.some((other, i) => i > index && other.hit.target === p)
+      ) {
         el.remove();
+        pointer.remove();
         return false;
       }
-      const pos = b.screen(at, h);
-      const x = pos.x,
-        y0 = pos.y - inset - 8 - 37 * age;
-      let y = y0;
-      while (visible.some((row) => Math.abs(row.x - x) < 146 && Math.abs(row.y - y) < 21)) y -= 22;
+      const at = point(),
+        spot = b.screen(at, at.y);
+      const h = (p.unit ? 2.16 : p.kind === "keep" ? 3.62 : 2.41) + deck(p.x, p.z);
+      const label = b.screen(p, h);
+      const x = clamp(label.x + (p.side === 2 ? 1 : -1) * 37, 68, 1212);
+      let y = Math.max(22, Math.min(label.y - 6, spot.y - 31) - inset - 16 * age);
+      while (visible.some((row) => Math.abs(row.x - x) < 143 && Math.abs(row.y - y) < 21)) y -= 22;
       visible.push({ x, y });
-      el.style.left = x + "px";
-      el.style.top = y + "px";
-      el.style.opacity = String(Math.min(1, (0.69 - age) * 5));
+      const opacity = String(clamp((0.78 - age) * 5, 0, 1));
+      el.style.cssText = "left:" + x + "px;top:" + y + "px;opacity:" + opacity;
+      const dx = x - spot.x,
+        dy = y + 1 - spot.y + inset;
+      pointer.style.cssText =
+        "left:" +
+        spot.x +
+        "px;top:" +
+        (spot.y - inset) +
+        "px;width:" +
+        Math.hypot(dx, dy) +
+        "px;transform:rotate(" +
+        Math.atan2(dy, dx) +
+        "rad);opacity:" +
+        opacity;
       return true;
     });
   }
@@ -518,7 +544,6 @@ export class Thornwood extends Scene3D {
       const clash = this.el("clash");
       clash.hidden = this.started && !s.pieces.some((p) => p.swing);
       this.text("clash", this.started ? "Focus fight" : "Bridge clash");
-      this.damageLabels();
     }
     if (s.effects.some((e) => e.hit)) {
       this.app.audio.play("impact");
@@ -526,6 +551,7 @@ export class Thornwood extends Scene3D {
     }
     b.update(dt, s, this.chosen, this.hover);
     if (this.commandLayer) {
+      this.damageLabels();
       if ((this.messageTime -= dt) <= 0 && !this.plan) this.el("toast").hidden = true;
       if ((this.refresh -= dt) <= 0) {
         this.sync();

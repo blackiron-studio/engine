@@ -1,3 +1,4 @@
+import { regions } from "./regions.ts";
 import { Geometry3D, Material3D, Mesh3D, decalTexture, Vec3 } from "@blackiron-studio/engine/three";
 import { v } from "./gothic.ts";
 import { heading, type Impact } from "./realm.ts";
@@ -15,9 +16,9 @@ export function scarMaterial(stone: boolean) {
       if (crack) return [0x26181a, 1];
       return [edge < 0.49 ? 0xaa7953 : 0x402c28, edge < 0.63 ? 1 : 0];
     }
-    if (line < 0.106) return [0x310913, 1];
-    if (line < 0.172) return [0xe3aa74, 1];
-    return [edge < 0.35 ? 0x4c0a18 : 0x99142a, edge < 0.52 || crack ? 1 : 0];
+    if (line < 0.106) return [0x250712, 1];
+    if (line < 0.218) return [0xffce86, 1];
+    return [edge < 0.35 ? 0x4c0a18 : 0xba1927, edge < 0.52 || crack ? 1 : 0];
   });
   return new Material3D({ map, alphaMode: "MASK", alphaCutoff: 0.46, doubleSided: true, roughness: 0.91 });
 }
@@ -28,8 +29,9 @@ export function surface(g: Geometry3D, hit: Impact, yaw = heading(hit.target)) {
   const a = hit.bearing - yaw,
     dx = Math.sin(a),
     dz = Math.cos(a);
+  const tagged = regions.get(g)?.get(hit.zone);
   const p = g.positions,
-    idx = g.indices;
+    idx = tagged ?? g.indices;
   let depth = -Infinity,
     across = hit.across,
     height = hit.height;
@@ -57,23 +59,46 @@ export function surface(g: Geometry3D, hit: Impact, yaw = heading(hit.target)) {
       );
     }
     if (Number.isFinite(depth)) break;
+    if (tagged) {
+      // A shield or a raised shoulder may be off the central ray. Snap to
+      // the closest face on that part, never to the chest behind it.
+      let best = Infinity;
+      for (let i = 0; i < idx.length; i += 3) {
+        const a = idx[i] * 3,
+          b = idx[i + 1] * 3,
+          c = idx[i + 2] * 3;
+        const x = (p[a] + p[b] + p[c]) / 3,
+          y = (p[a + 1] + p[b + 1] + p[c + 1]) / 3,
+          z = (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
+        const u = x * dz - z * dx,
+          d = x * dx + z * dz;
+        const score = (u - hit.across) ** 2 + (y - hit.height) ** 2 - d * 0.065;
+        if (score < best) {
+          best = score;
+          across = u;
+          height = y;
+          depth = d;
+        }
+      }
+      break;
+    }
     across = 0;
-    height = hit.target.unit ? 0.86 : 0.62;
+    height = 0.62;
   }
   if (!Number.isFinite(depth)) depth = hit.target.r * 0.74;
   const out = v(dx, 0, dz),
     right = v(dz, 0, -dx);
   const at = v(dx * depth + dz * across, height, dz * depth - dx * across);
-  return { at, out, right };
+  return { at, out, right, idx };
 }
 
 // Copy only a shallow patch facing the blow. Projecting UVs on those triangles
 // lets the damage wrap across shingles, shields and individual courses of stone.
-function patch(g: Geometry3D, at: Vec3, out: Vec3, right: Vec3, r: number, tilt: number) {
+function patch(g: Geometry3D, idx: Uint32Array, at: Vec3, out: Vec3, right: Vec3, r: number, tilt: number) {
   const pos: number[] = [],
     norm: number[] = [],
     uv: number[] = [];
-  const { positions: p, indices: idx } = g;
+  const p = g.positions;
   const c = Math.cos(tilt),
     s = Math.sin(tilt);
   for (let i = 0; i < idx.length; i += 3) {
@@ -110,11 +135,11 @@ function patch(g: Geometry3D, at: Vec3, out: Vec3, right: Vec3, r: number, tilt:
 export class Scars {
   private patches: ReturnType<typeof patch>[] = [];
   private mesh?: Mesh3D;
-  strike(body: Mesh3D, hit: Impact, yaw: number, material: Material3D) {
-    const { at, out, right } = surface(body.geometry, hit, yaw);
+  strike(body: Mesh3D, hit: Impact, yaw: number, material: Material3D, onPoint?: (at: Vec3) => void) {
+    const { at, out, right, idx } = surface(body.geometry, hit, yaw);
     const piece = hit.target;
-    const radius = (piece.unit ? 0.187 : 0.387) * (hit.damage > 20 ? 1.23 : 1);
-    const mark = patch(body.geometry, at, out, right, radius, Math.sin(hit.time * 8) * 1.12);
+    const radius = (piece.unit ? 0.255 : 0.387) * (hit.damage > 20 ? 1.23 : 1);
+    const mark = patch(body.geometry, idx, at, out, right, radius, Math.sin(hit.time * 8) * 1.12);
     if (mark.pos.length) {
       this.patches.push(mark);
       if (this.patches.length > 12) this.patches.shift();
@@ -146,6 +171,7 @@ export class Scars {
         } else {
           this.mesh = body.add(new Mesh3D(next, material));
           this.mesh.castShadow = false;
+          if (piece.unit) this.mesh.glow = 0.29;
         }
       }
       const g = this.mesh.geometry;
@@ -159,6 +185,7 @@ export class Scars {
       g.positions.fill(0, cursor);
       g.touch();
     }
+    onPoint?.(at);
     return body.localToWorld(at);
   }
   dispose() {

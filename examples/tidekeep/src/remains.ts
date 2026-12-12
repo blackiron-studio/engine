@@ -53,9 +53,9 @@ function fallen(kind: string, side: number, pose: number) {
       b.face(
         dir < 0 ? 0xc1bdba : ash,
         root,
-        v(0.56 * pose + 0.072 * dir, 0.061, -0.136),
-        v(0.485 * pose + 0.05 * dir, 0.062, 0.676),
-        v(0.469 * pose, 0.073, 0.896),
+        v(0.56 * pose + 0.056 * dir, 0.061, -0.136),
+        v(0.503 * pose + 0.038 * dir, 0.062, 0.493),
+        v(0.483 * pose, 0.073, 0.69),
       );
     }
     const center = v(-0.54 * pose, 0.17, 0.154);

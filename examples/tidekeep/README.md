@@ -24,7 +24,7 @@ The map waits for your first order. You control the crimson banners on the west 
 
 ## Reading a fight
 
-Zoom in to 2.3× to inspect shield marks, armour and cracked masonry. Select one fighter or building to see the last area hit and the damage taken. Spells take 0.26 seconds to reach their target. A unit that turns during flight can present a different side at impact.
+Zoom in to 2.3× to inspect shield marks, armour and cracked masonry. Each floating label points to the impact on the moving model. The affected area flashes amber for a shield or red for a body hit. In the selection panel, gold marks the latest hit and darker red shows earlier wear. For a company, the diagram follows its most recently hit member for 2.4 seconds. Select one injured unit to keep its diagram open. Select one fighter or building to see the last area hit and the damage taken. Spells take 0.26 seconds to reach their target. A unit that turns during flight can present a different side at impact.
 
 A shield absorbs three points on each hit until it has taken 24 damage. After a unit region has taken 24 damage, further hits there deal three extra points. Each wall has its own 72-point threshold and takes five extra points per hit after it is breached. A damaged building smokes below two-thirds health and spits embers below one-third.
 

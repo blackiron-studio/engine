@@ -102,6 +102,8 @@ export const style = `
 #march #bars{pointer-events:none}
 #march #hits{position:absolute;inset:55px 0 139px;overflow:hidden;pointer-events:none}
 #march #hits span{position:absolute;transform:translate(-50%,-100%);white-space:nowrap;color:#fff4d8;font:700 17px Georgia,serif;text-shadow:0 1px 3px #000,1px 1px 2px #000,-1px -1px 2px #000}
+#march #hits .pointer{position:absolute;height:1px;transform-origin:0 50%;background:linear-gradient(90deg,#ffdfa4e0,#ffdea679);box-shadow:0 1px 2px #190914}
+#march #hits .pointer:before{content:"";position:absolute;top:-5px;left:-5px;width:8px;height:8px;border:1.5px solid #fff3bd;transform:rotate(45deg);box-shadow:0 0 5px #ff692e,inset 0 0 3px #370c0a}
 #march #hits i{font:700 11px system-ui;letter-spacing:1px;text-transform:uppercase;margin-right:6px}
 #march #clash{position:absolute;bottom:150px;right:17px;font-size:17px;letter-spacing:.35px;padding:8px 18px;background:linear-gradient(#78182a,#370910);color:#fff1cf;border-color:#c49c71}
 #march #clash:before{content:"⚔︎";margin-right:9px}
@@ -135,6 +137,7 @@ export const style = `
 #march .info{display:flex;align-items:center;gap:15px;padding:10px 17px 10px 13px}
 #march #portrait{width:91px;height:91px;flex-shrink:0;overflow:hidden;border:1px solid #907561;border-radius:1px;background:radial-gradient(#9c202a,#410e18 63%,#110a0e);box-shadow:inset 3px 4px 12px #0008,0 0 0 2px #140b0b}
 #march #portrait svg{width:100%;height:100%;transform:translateY(5px) scale(1.06)}
+#march #portrait.wear svg{transform:none}
 #march .data{flex:1;min-width:0}
 #march strong{display:block;font-weight:400;font-size:24px;margin:2px 0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #march .meter{height:10px;border:1px solid #6a5351;box-shadow:0 0 0 2px #140d09;background:#130b0b;border-radius:2px;overflow:hidden}
@@ -184,3 +187,36 @@ export const style = `
 #march.vertical strong{font-size:35px}
 #march.vertical #stats,#march.vertical .info small{font-size:22px}
 `;
+
+// A front view for inspecting wear, even when the unit faces away.
+export function damagePortrait(zone: string, wear: Map<string, number>, guard: boolean) {
+  const part = (name: string, d: string, base: string) => {
+    const amount = wear.get(name) ?? 0;
+    const fill = name === zone ? "#ffbb47" : amount >= 24 ? "#d33233" : amount > 0 ? "#97414a" : base;
+    return (
+      '<path fill="' +
+      fill +
+      '" stroke="' +
+      (name === zone ? "#fff1c4" : "#17141a") +
+      '" stroke-width="1.5" d="' +
+      d +
+      '"/>'
+    );
+  };
+  return (
+    '<svg viewBox="0 0 84 90" aria-hidden="true">' +
+    part("Back", "M22 18 L62 18 73 79 50 70 42 79 33 70 11 79Z", "#4d2832") +
+    part("Lower body", "M31 49H53L57 62 54 77 60 83H45L42 61 39 83H24L30 77 27 62Z", "#777481") +
+    part("Torso", "M28 20L42 23 56 20 52 47 42 52 32 47Z", "#b9b1a2") +
+    part("Left shoulder", "M28 18L32 32 23 36 13 32 17 22Z", "#94929a") +
+    part("Right shoulder", "M56 18L52 32 61 36 71 32 67 22Z", "#94929a") +
+    part(guard ? "Helm" : "Hood", "M42 2L52 9 50 20 42 24 34 20 32 9Z", "#ddd2b5") +
+    '<path fill="#221d22" d="M33 10L42 13 51 10 50 14 43 16 42 21 41 16 34 14ZM59 36L67 35 65 54 59 58 55 54Z"/>' +
+    '<path fill="none" stroke="#38292c" stroke-width="2" d="M32 30L42 35 52 30M32 43H52M42 35V42M27 67H38M46 67H56"/>' +
+    (guard
+      ? part("Shield", "M10 38L21 34 32 38 30 55 21 65 12 55Z", "#646571") +
+        '<path stroke="#efd6a4" stroke-width="2" fill="none" d="M21 39L26 48 21 56 16 48Z"/>'
+      : "") +
+    "</svg>"
+  );
+}

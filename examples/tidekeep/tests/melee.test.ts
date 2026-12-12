@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { Piece, Realm, contactTime, swingDuration } from "../src/realm.ts";
-import { armSection, silverSword, SwordArm, arcMaterial } from "../src/warden.ts";
+import { armSection, silverSword, SwordArm, arcMaterial, swordTip } from "../src/warden.ts";
 import { figure } from "../src/village.ts";
 import { Vec3 } from "@blackiron-studio/engine/three";
 
@@ -16,7 +16,7 @@ test("a Warden moves a visible sword before dealing damage exactly once at conta
   const { s, a, b } = pair();
   const body = figure("guard", 1),
     arm = new SwordArm(body, armSection(), silverSword(), arcMaterial(1));
-  const tip = () => arm.sword.localToWorld(new Vec3(0, 1.346, 0));
+  const tip = () => arm.sword.localToWorld(new Vec3(0, swordTip, 0));
   s.step(0.17);
   arm.update(a.swing, s.time, 0);
   const raised = tip();
@@ -26,6 +26,9 @@ test("a Warden moves a visible sword before dealing damage exactly once at conta
   s.step(0.002);
   arm.update(a.swing, s.time, 0);
   expect(arm.arc.visible).toBe(true);
+  const trail = arm.arc.geometry.positions;
+  const edge = arm.arc.localToWorld(new Vec3(trail[3], trail[4], trail[5]));
+  expect(edge.distanceTo(tip())).toBeLessThan(0.0001);
   expect(tip().distanceTo(raised)).toBeGreaterThan(0.84);
   expect(b.hp).toBeLessThan(b.max);
   const remaining = b.hp;

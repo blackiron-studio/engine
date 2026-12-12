@@ -1,3 +1,4 @@
+import { regionTags } from "./regions.ts";
 import { dice, tau } from "./craft.ts";
 import type { Kind } from "./realm.ts";
 import { Masonry, ash, black, stone, iron, colors, fold, bronze, candle, frost, fire, blood, v } from "./gothic.ts";
@@ -334,6 +335,7 @@ export function figure(kind: Kind, s: number) {
     sage = kind === "sage",
     cloth = colors[s],
     lining = fold[s];
+  const tags = regionTags(b);
   const rim = s === 1 ? 0xd9a46c : 0xd9e6f4;
   // Pleats flare away from the back and break into separate tails at the hem.
   const mantle = (j: number, t: number) => {
@@ -352,11 +354,13 @@ export function figure(kind: Kind, s: number) {
         mantle(i + 1, q),
         mantle(i, q),
       );
+      tags.finish(j < 3 ? "Back" : "Lower body");
     }
   for (let j = 0; j < 6; j++)
     b.round(j % 2 ? iron : stone, 0, 0.617 + j * 0.095, 0, 0.179 + 0.017 * Math.abs(j - 2), 0.135, 0.91, 12);
   b.round(black, 0, 0.807, 0, 0.218, 0.088, 1, 16);
   b.block(rim, 0, 0.809, 0.22, 0.102, 0.069, 0.036);
+  tags.finish("Torso");
   for (const dir of [-1, 1]) {
     // The Warden's right arm moves separately from the armoured torso.
     if (!guard || dir < 0) {
@@ -364,6 +368,7 @@ export function figure(kind: Kind, s: number) {
       b.beam(iron, v(dir * 0.319, 0.862, 0.066), v(dir * 0.267, 0.809, 0.196), 0.071, 8);
       b.dot(stone, dir * 0.289, 0.812, 0.189, 0.081, 0.099, 0.075);
     }
+    tags.finish(dir < 0 ? "Left shoulder" : "Right shoulder");
     if (guard) {
       for (let j = 0; j < 3; j++) {
         const x = dir * (0.286 - j * 0.024),
@@ -372,14 +377,18 @@ export function figure(kind: Kind, s: number) {
         b.round(rim, x, y - 0.048, 0, 0.158 + j * 0.012, 0.028, 1, 9);
       }
       b.finial(dir * 0.316, 1.21, 0.007, 0.054, 0.21);
+      tags.finish(dir < 0 ? "Left shoulder" : "Right shoulder");
       b.block(cloth, dir * 0.07, 0.57, 0.232, 0.124, 0.502, 0.029);
       b.block(rim, dir * 0.119, 0.57, 0.252, 0.016, 0.507, 0.015);
+      tags.finish("Lower body");
     } else {
       b.dot(cloth, dir * 0.226, 1.12, -0.009, 0.136, 0.152, 0.173);
       b.round(lining, dir * 0.286, 0.93, 0.051, 0.121, 0.254, 0.78, 9);
+      tags.finish(dir < 0 ? "Left shoulder" : "Right shoulder");
     }
   }
   b.round(black, 0, 1.269, 0, 0.139, 0.197, 1, 12);
+  tags.finish("Torso");
   if (guard) {
     // Fluted great helm and brass-edged kite shield.
     b.round(iron, 0, 1.449, 0, 0.157, 0.315, 1.15, 12);
@@ -394,6 +403,7 @@ export function figure(kind: Kind, s: number) {
     b.block(rim, 0, 1.508, 0.197, 0.038, 0.265, 0.042);
     for (let j = 0; j < 7; j++)
       b.dot(j % 2 ? cloth : lining, 0, 1.769 + 0.078 * Math.sin(j * 0.68), -0.079 * j, 0.054, 0.108, 0.098);
+    tags.finish("Helm");
     const p = (u: number, t: number) => v(-0.324 + 0.279 * u, 0.348 + t * 0.908, 0.364 - 0.087 * Math.abs(u));
     for (const dir of [-1, 1]) {
       const a = p(0, 0),
@@ -409,6 +419,7 @@ export function figure(kind: Kind, s: number) {
     }
     b.beam(rim, p(0, 0.202), p(0, 0.907), 0.022);
     b.dot(s === 1 ? blood : frost, -0.324, 0.868, 0.388, 0.058);
+    tags.finish("Shield");
   } else {
     b.round(lining, 0, 0.393, 0, 0.298, 0.69, 0.693, 12);
     b.round(black, 0, 0.079, 0, 0.324, 0.092, 0.962, 12);
@@ -421,6 +432,7 @@ export function figure(kind: Kind, s: number) {
         0.03,
       );
     }
+    tags.finish("Lower body");
     b.dot(lining, 0, 1.415, -0.045, 0.216, 0.263, 0.222);
     b.round(cloth, 0, 1.615, -0.052, 0.179, 0.213, 0.023, 10);
     b.dot(black, 0, 1.399, 0.103, 0.155, 0.196, 0.134);
@@ -428,6 +440,7 @@ export function figure(kind: Kind, s: number) {
       b.beam(sage ? rim : wood, v(0, 1.63, 0.151), v(dir * 0.18, 1.355, 0.159), 0.029);
       b.dot(sage ? candle : bronze, dir * 0.063, 1.413, 0.232, 0.03, 0.017, 0.021);
     }
+    tags.finish("Hood");
     if (sage) {
       b.beam(iron, v(0.326, 0.047, 0.19), v(0.371, 1.618, 0.19), 0.034);
       b.dot(s === 1 ? blood : frost, 0.371, 1.729, 0.189, 0.085, 0.134, 0.085);
@@ -442,6 +455,7 @@ export function figure(kind: Kind, s: number) {
     }
   }
   const m = b.build();
+  tags.attach(m.geometry);
   m.material.roughness = 0.54;
   return m;
 }

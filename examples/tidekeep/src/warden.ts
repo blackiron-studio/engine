@@ -3,27 +3,30 @@ import { Batch } from "./craft.ts";
 import { ash, bronze, iron, stone, v } from "./gothic.ts";
 import { clamp, contactTime, swingDuration, type Swing } from "./realm.ts";
 
+// The outer edge of the ribbon and the visible tip share the same local height.
+export const swordTip = 1;
+
 // A ridged silver silhouette with contrasting facets so it reads against either army.
 export function silverSword() {
   const b = new Batch();
   b.dot(stone, 0, 0, 0, 0.104, 0.112, 0.097);
-  b.round(iron, 0, -0.093, 0, 0.043, 0.272, 1, 7);
-  b.round(bronze, 0, 0.118, 0, 0.081, 0.072, 0.67, 8);
-  b.dot(bronze, 0, -0.217, 0, 0.065, 0.067, 0.065);
+  b.round(iron, 0, -0.073, 0, 0.036, 0.227, 1, 7);
+  b.round(bronze, 0, 0.111, 0, 0.064, 0.057, 0.67, 8);
+  b.dot(bronze, 0, -0.177, 0, 0.05, 0.052, 0.05);
   for (const d of [-1, 1]) {
-    b.beam(0xf4c475, v(0, 0.134, 0), v(d * 0.216, 0.073, 0), 0.038, 6);
-    b.beam(bronze, v(d * 0.216, 0.073, 0), v(d * 0.262, 0.114, 0), 0.032, 5);
+    b.beam(0xf4c475, v(0, 0.134, 0), v(d * 0.164, 0.082, 0), 0.031, 6);
+    b.beam(bronze, v(d * 0.164, 0.082, 0), v(d * 0.197, 0.117, 0), 0.024, 5);
     for (const f of [-1, 1]) {
-      const a = v(d * 0.093, 0.172, 0),
-        c = v(d * 0.068, 1.077, 0),
-        low = v(0, 0.131, 0.054 * f),
-        high = v(0, 1.06, 0.035 * f);
+      const a = v(d * 0.066, 0.158, 0),
+        c = v(d * 0.045, 0.791, 0),
+        low = v(0, 0.131, 0.037 * f),
+        high = v(0, 0.786, 0.024 * f);
       b.face(d === f ? 0xf9ffff : 0x9eafcd, low, a, c, high);
-      b.face(0xffffff, high, c, v(0, 1.346, 0));
-      b.beam(0xe4f6ff, a, c, 0.012, 4);
+      b.face(0xffffff, high, c, v(0, swordTip, 0));
+      b.beam(0xe4f6ff, a, c, 0.009, 4);
     }
   }
-  b.block(0xffcc68, 0, 0.122, 0, 0.141, 0.135, 0.138, 0, 0, 0.785);
+  b.block(0xffcc68, 0, 0.122, 0, 0.108, 0.11, 0.11, 0, 0, 0.785);
   const mesh = b.build();
   mesh.material.roughness = 0.37;
   return mesh;
@@ -80,7 +83,7 @@ export function arcMaterial(side: number) {
         w = j / 31;
       const c = w > 0.84 ? 0xfff7de : side === 1 ? 0xff782f : 0x7bcfff;
       const alpha = (1 - u) ** 0.79 * (w > 0.84 ? 1 : w * 0.92);
-      pixels.set([c >> 16, (c >> 8) & 255, c & 255, Math.round(242 * alpha)], 4 * (j * 64 + i));
+      pixels.set([c >> 16, (c >> 8) & 255, c & 255, Math.round(192 * alpha)], 4 * (j * 64 + i));
     }
   return new Material3D({
     map: new Texture3D(64, 32, pixels, "linear", "clamp"),
@@ -135,16 +138,16 @@ export class SwordArm {
     span(this.lower, elbow, hand);
     this.sword.position.copy(hand);
     orient(this.sword, axis);
-    this.sword.glow = 0.34 + lean * 0.71;
+    this.sword.glow = 0.26 + lean * 0.54;
     this.arc.visible = !!s && t > 0.176 && t < 0.655;
     if (this.arc.visible) {
       const g = this.arc.geometry;
       this.arc.opacity = 1 - ease((t - 0.456) / 0.199);
       for (let i = 0; i <= samples; i++) {
         const u = i / samples;
-        const sample = pose(s, clamp(t - u * 0.189, 0.176, 0.49));
+        const sample = pose(s, clamp(t - u * 0.154, 0.176, 0.49));
         for (let j = 0; j < 2; j++) {
-          const pt = sample.hand.clone().add(sample.axis.clone().multiplyScalar(j ? 1.34 : 0.508 + 0.707 * u));
+          const pt = sample.hand.clone().add(sample.axis.clone().multiplyScalar(swordTip * (j ? 1 : 0.61 + 0.34 * u)));
           g.positions.set([pt.x, pt.y, pt.z], 6 * i + 3 * j);
         }
       }

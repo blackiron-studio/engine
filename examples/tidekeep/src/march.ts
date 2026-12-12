@@ -1,3 +1,4 @@
+import { HitFlash } from "./regions.ts";
 import {
   Geometry3D as G,
   Material3D,
@@ -16,6 +17,7 @@ import {
   heading,
   travelTime,
   type Flight,
+  type Impact,
   clamp,
   type Realm,
   type Piece,
@@ -69,6 +71,8 @@ export class March {
   private bolt = G.sphere(1, 8, 6);
   private orbs: { m: Mesh3D; start: Vec3; flight: Flight }[] = [];
   readonly aftermath: Aftermath;
+  private flashes = new HitFlash();
+  onImpact?: (hit: Impact, position: () => Vec3) => void;
   private cuts = scarMaterial(false);
   private fractures = scarMaterial(true);
   private dust: SpriteEmitter3D;
@@ -226,6 +230,7 @@ export class March {
       }
     this.cloth.touch(false);
     this.aftermath.update(dt);
+    this.flashes.update(dt);
     this.puff -= dt;
     for (const p of s.pieces) {
       const a = this.actors.get(p) ?? this.actor(p);
@@ -289,10 +294,17 @@ export class March {
           p = hit.target,
           a = this.actors.get(p);
         if (!a) continue;
-        const end = a.scars.strike(a.body, hit, a.root.rotation.y, p.unit ? this.cuts : this.fractures);
+        const end = a.scars.strike(
+          a.body,
+          hit,
+          a.root.rotation.y,
+          p.unit ? this.cuts : this.fractures,
+          this.onImpact ? (at) => this.onImpact!(hit, () => a.body.localToWorld(at)) : undefined,
+        );
+        if (p.unit) this.flashes.show(a.body, hit.zone);
         if (!p.unit) a.smoke = end;
         const recoil = new Vec3(Math.sin(hit.bearing) * 1.12, 1.58, Math.cos(hit.bearing) * 1.12);
-        this.impacts.emit(end, recoil, hit.zone === "Shield" ? 19 : 11, 2.48, 0.326, 0.153);
+        this.impacts.emit(end, recoil, hit.zone === "Shield" ? 13 : 7, 2.35, 0.28, 0.116);
         if (!p.unit || p.hp <= 0)
           this.dust.emit(end, new Vec3(0, 0.45, 0), p.unit ? 3 : 7, 0.91, 0.816, p.unit ? 0.56 : 0.91);
       } else
@@ -338,6 +350,7 @@ export class March {
   }
   resetEffects() {
     this.aftermath.reset();
+    this.flashes.update(1);
     for (const a of this.actors.values()) {
       a.scars.dispose();
       a.arm?.release();
@@ -354,6 +367,7 @@ export class March {
   dispose() {
     this.resetEffects();
     this.aftermath.dispose();
+    this.flashes.dispose();
     this.cloth.dispose();
     for (const m of [...this.banners, ...this.arcs, this.cuts, this.fractures]) m.map?.dispose();
     for (const m of [

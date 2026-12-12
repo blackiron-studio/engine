@@ -3,6 +3,7 @@ import { Geometry3D, Mesh3D, Node3D, Scene3D } from "@blackiron-studio/engine/th
 import { Piece, Realm, contact, region, travelTime } from "../src/realm.ts";
 import { Scars, scarMaterial, surface } from "../src/impact.ts";
 import { Aftermath, remainsLimit } from "../src/remains.ts";
+import { HitFlash, regions } from "../src/regions.ts";
 import { figure } from "../src/village.ts";
 import { deck } from "../src/woodland.ts";
 
@@ -97,4 +98,41 @@ test("fallen models settle on the bridge, persist and recycle without retaining 
   expect(after.count).toBe(0);
   expect(s.world3D.children.length).toBe(0);
   after.dispose();
+});
+
+test("local hits and highlights stay on their authored region as a fighter turns", () => {
+  const target = new Piece(3, "guard", 1, 0, 0),
+    source = new Piece(7, "guard", 2, 1, 1);
+  const model = figure("guard", 1),
+    flash = new HitFlash();
+  const parts = regions.get(model.geometry)!;
+  for (const [zone, h] of [
+    ["Helm", 1.43],
+    ["Shield", 0.89],
+    ["Left shoulder", 1.1],
+    ["Right shoulder", 1.1],
+    ["Torso", 0.95],
+    ["Lower body", 0.56],
+    ["Back", 0.95],
+  ] as const) {
+    const hit = { ...contact(source, target), zone, height: h };
+    const indices = parts.get(zone)!;
+    expect(indices.length).toBeGreaterThan(0);
+    for (const yaw of [0, Math.PI / 2, Math.PI]) {
+      const { at, idx } = surface(model.geometry, hit, yaw);
+      expect(idx).toBe(indices);
+      expect(Number.isFinite(at.length)).toBe(true);
+      if (zone === "Helm") expect(at.y).toBeGreaterThan(1.25);
+      if (zone === "Left shoulder" || zone === "Shield") expect(at.x).toBeLessThan(0);
+      if (zone === "Right shoulder") expect(at.x).toBeGreaterThan(0);
+      if (zone === "Lower body") expect(at.y).toBeLessThan(0.8);
+    }
+    flash.show(model, zone);
+    const overlay = model.children[0] as Mesh3D;
+    expect(overlay.geometry.indices.length).toBe(indices.length);
+    expect(overlay.geometry.indices.length).toBeLessThan(model.geometry.indices.length);
+    flash.update(0.6);
+    expect(model.children.length).toBe(0);
+  }
+  flash.dispose();
 });
