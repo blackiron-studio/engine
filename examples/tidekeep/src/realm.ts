@@ -79,7 +79,10 @@ export class Piece {
   moving = false;
   angle = 0;
   cool = 0;
-  flash = 0;
+  attacks = 0;
+  // Independent wear by region. A fresh facing still protects its original area.
+  wear = new Map<string, number>();
+  lastHit?: Pick<Impact, "bearing" | "zone" | "damage" | "time">;
   route: Point[] = [];
   goal?: Point;
   target?: Piece;
@@ -109,7 +112,80 @@ export class Piece {
     return this.kind === "guard" || this.kind === "sage";
   }
 }
-export type Effect = { at: Point; from?: Point; color: number };
+export type Impact = {
+  target: Piece;
+  bearing: number;
+  height: number;
+  across: number;
+  zone: string;
+  damage: number;
+  color: number;
+  time: number;
+};
+export type Flight = { from: Point; altitude: number; hit: Impact; arrival: number };
+export const travelTime = 0.26;
+export type Effect = { at: Point; color: number; hit?: Impact; flight?: Flight };
+
+export function heading(p: Piece) {
+  if (p.unit) return p.angle;
+  switch (p.kind) {
+    case "keep":
+      return -0.165;
+    case "barracks":
+      return 0.39;
+    case "farm":
+      return -0.337;
+    case "grove":
+      return 0.4;
+    default:
+      return 0.13;
+  }
+}
+
+export function region(target: Piece, bearing: number, height: number, across: number) {
+  const relative = bearing - heading(target),
+    front = Math.cos(relative),
+    side = Math.sin(relative);
+  const left = side + across * front * 3 < 0;
+  return target.unit
+    ? height > 1.3
+      ? target.kind === "guard"
+        ? "Helm"
+        : "Hood"
+      : height < 0.65
+        ? "Lower body"
+        : target.kind === "guard" && front > 0.52 && left
+          ? "Shield"
+          : height >= 1.05
+            ? left
+              ? "Left shoulder"
+              : "Right shoulder"
+            : front < -0.5
+              ? "Back"
+              : "Torso"
+    : Math.abs(front) > Math.abs(side)
+      ? front > 0
+        ? "Front wall"
+        : "Rear wall"
+      : side < 0
+        ? "Left wall"
+        : "Right wall";
+}
+
+// Sample a repeatable point across the presented silhouette, in the incoming view.
+export function contact(source: Piece, target: Piece): Impact {
+  const seed = source.id * 13 + target.id * 7 + source.attacks++ * 17;
+  const bearing = Math.atan2(source.x - target.x, source.z - target.z);
+  const lane = ((seed % 11) - 5) / 5;
+  const height = target.unit
+    ? [1.1, 0.75, 1.43, 0.95, 0.56, 1.17, 0.89][seed % 7]
+    : (0.28 + 0.64 * ((seed % 13) / 12)) * (target.kind === "keep" ? 2.56 : target.kind === "tower" ? 1.94 : 1.41);
+  const across = lane * (target.unit ? (height > 1.3 ? 0.091 : 0.153) : target.r * 0.65);
+  const zone = region(target, bearing, height, across);
+  const damage = source.kind === "guard" ? 15 : source.unit ? 21 : source.kind === "keep" ? 12 : 25;
+  return { target, bearing, height, across, zone, damage, color: source.side === 1 ? 0xff233a : 0x94c7ff, time: 0 };
+}
+
 // Half-tile flood fill. The first free tile closest to an obstructed goal
 // becomes the destination, so the same pathfinder serves work and combat.
 const W = 85,
@@ -127,6 +203,7 @@ export class Realm {
   wave = 0;
   nextRaid = 38;
   effects: Effect[] = [];
+  private flights: Flight[] = [];
   private serial = 0;
   private blocked = new Uint8Array(N);
   private parents = new Int16Array(N);
@@ -338,6 +415,22 @@ export class Realm {
       p.work = 0;
     }
   }
+  private land(hit: Impact) {
+    const p = hit.target;
+    if (p.hp <= 0) return;
+    // A unit may turn while a spell is in flight.
+    hit.zone = region(p, hit.bearing, hit.height, hit.across);
+    const wear = p.wear.get(hit.zone) ?? 0;
+    // Successive impacts on the same part breach armour or weaken that wall.
+    const threshold = p.unit ? 24 : 72;
+    if (wear >= threshold) hit.damage += p.unit ? 3 : 5;
+    else if (hit.zone === "Shield") hit.damage -= 3;
+    p.wear.set(hit.zone, wear + hit.damage);
+    hit.time = this.time;
+    p.lastHit = { bearing: hit.bearing, zone: hit.zone, time: hit.time, damage: hit.damage };
+    p.hp -= hit.damage;
+    this.effects.push({ at: p, hit, color: hit.color });
+  }
   private fight(p: Piece, dt: number) {
     const melee = p.kind === "guard",
       range = melee ? 1.06 : p.unit ? 4.3 : p.kind === "keep" ? 4.8 : 5.25;
@@ -380,15 +473,25 @@ export class Realm {
     p.route = [];
     if (p.cool <= 0) {
       p.cool = melee ? 0.91 : 1.28;
-      victim.hp -= melee ? 15 : p.unit ? 21 : p.kind === "keep" ? 12 : 25;
-      victim.flash = 0.14;
-      this.effects.push({ from: melee ? undefined : p, at: victim, color: p.side === 1 ? 0xff233a : 0x94c7ff });
+      const hit = contact(p, victim);
+      if (melee) this.land(hit);
+      else {
+        const flight = {
+          from: { x: p.x, z: p.z },
+          altitude: p.unit ? 1.51 : 2.08,
+          hit,
+          arrival: this.time + travelTime,
+        };
+        this.flights.push(flight);
+        this.effects.push({ at: victim, flight, color: hit.color });
+      }
     }
     return true;
   }
   step(dt: number) {
     if (this.winner || dt <= 0 || !Number.isFinite(dt)) return;
     this.time += dt;
+    while (this.flights.length && this.flights[0].arrival <= this.time) this.land(this.flights.shift()!.hit);
     if (this.time >= this.nextRaid) {
       this.wave++;
       const wing = this.wave % 2 ? 1 : -1,
@@ -407,7 +510,7 @@ export class Realm {
     for (const p of this.pieces) {
       p.moving = false;
       p.cool -= dt;
-      p.flash -= dt;
+
       p.rethink -= dt;
       if (p.hp <= 0 || !p.side || p.progress < 1) continue;
       if (p.queue.length && (p.clock += dt) >= cost[p.queue[0]][2]) {
@@ -439,7 +542,7 @@ export class Realm {
         else this.move(p, dt);
       }
     }
-    const units = this.pieces.filter((p) => p.unit);
+    const units = this.pieces.filter((p) => p.unit && p.hp > 0);
     for (let i = 0; i < units.length; i++)
       for (let j = i + 1; j < units.length; j++) {
         const a = units[i],
@@ -464,7 +567,6 @@ export class Realm {
         push(b, -1);
       }
     if (this.pieces.some((p) => p.hp <= 0)) {
-      for (const p of this.pieces) if (p.hp <= 0) this.effects.push({ at: p, color: 0xffaa44 });
       this.pieces = this.pieces.filter((p) => p.hp > 0);
       this.rebuild();
       if (this.blue.hp <= 0) this.winner = 2;

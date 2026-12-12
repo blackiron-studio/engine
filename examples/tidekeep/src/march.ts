@@ -10,11 +10,23 @@ import {
   type Scene3D,
 } from "@blackiron-studio/engine/three";
 import { Batch, brass, flagCloth, timber } from "./craft.ts";
-import { clamp, type Realm, type Piece, type Point, type Plan, radius } from "./realm.ts";
+import { Aftermath } from "./remains.ts";
+import { Scars, scarMaterial } from "./impact.ts";
+import {
+  heading,
+  travelTime,
+  type Flight,
+  clamp,
+  type Realm,
+  type Piece,
+  type Point,
+  type Plan,
+  radius,
+} from "./realm.ts";
 import { deck, woodland } from "./woodland.ts";
 import { banner } from "./gothic.ts";
 import { structure, figure, boots } from "./village.ts";
-type Actor = { root: Node3D; body: Mesh3D; legs: Mesh3D[]; load?: Mesh3D; ring: Mesh3D };
+type Actor = { scars: Scars; root: Node3D; body: Mesh3D; legs: Mesh3D[]; load?: Mesh3D; ring: Mesh3D; smoke?: Vec3 };
 const slope = 0.72;
 export const rise = Math.sqrt(1 - slope * slope);
 export class March {
@@ -42,11 +54,22 @@ export class March {
   private fires: PointLight3D[] = [];
   private fireClock = 0;
   private bolt = G.sphere(1, 8, 6);
-  private orbs: { m: Mesh3D; start: Vec3; end: Vec3; t: number }[] = [];
+  private orbs: { m: Mesh3D; start: Vec3; flight: Flight }[] = [];
+  readonly aftermath: Aftermath;
+  private cuts = scarMaterial(false);
+  private fractures = scarMaterial(true);
+  private dust: SpriteEmitter3D;
+  private impacts: SpriteEmitter3D;
   constructor(private scene: Scene3D) {
     const env = scene.environment,
       cam = scene.camera3D,
       w = scene.world3D;
+    this.aftermath = new Aftermath(scene);
+    this.dust = w.add(new SpriteEmitter3D(cam, 116, 0x806968, 42, "mist"));
+    this.dust.acceleration.set(0.06, 0.68, 0.02);
+    this.impacts = w.add(new SpriteEmitter3D(cam, 184, 0xffd294, 63, "spark"));
+    this.impacts.stretch = 0.084;
+    this.impacts.acceleration.set(0, -9, 0);
     cam.projection = "orthographic";
     this.view();
     Object.assign(env, {
@@ -101,7 +124,7 @@ export class March {
     const cam = this.scene.camera3D;
     this.x = clamp(this.x, -20 + 9 / this.zoom, 20 - 9 / this.zoom);
     this.z = clamp(this.z, -12 + 6 / this.zoom, 12 - 5 / this.zoom);
-    this.zoom = clamp(this.zoom, 0.87, 1.66);
+    this.zoom = clamp(this.zoom, 0.87, 2.3);
     cam.orthoHeight = 720 / this.scale;
     cam.setPosition(this.x, 32 * slope, this.z + 32 * rise).lookAt(this.x, 0, this.z);
     this.scene.environment.shadowTarget.set(this.x, 0, this.z);
@@ -126,7 +149,7 @@ export class March {
     ring.castShadow = false;
     ring.setScale(p.unit ? 0.531 : p.r + 0.47);
     ring.y = 0.096;
-    const actor: Actor = { root, body, ring, legs: [] };
+    const actor: Actor = { scars: new Scars(), root, body, ring, legs: [] };
     if (p.unit) {
       for (const d of [-1, 1])
         actor.legs.push(root.add(new Mesh3D(this.foot.geometry, this.foot.material)).setPosition(d * 0.119, 0, 0));
@@ -188,33 +211,26 @@ export class March {
         this.cloth.positions[k + 1] = j * 0.423 + 0.09 * u * Math.sin(7 * u - t * 4) - u * 0.091;
       }
     this.cloth.touch(false);
-    for (const [p, a] of this.actors)
-      if (!s.pieces.includes(p)) {
-        a.root.parent?.remove(a.root);
-        this.actors.delete(p);
-      }
+    this.aftermath.update(dt);
     this.puff -= dt;
     for (const p of s.pieces) {
       const a = this.actors.get(p) ?? this.actor(p);
       const walk = p.moving ? Math.sin(t * 13 + p.id) : 0;
       const lunge = p.unit && p.cool > 0.67 ? 0.133 * Math.sin((p.cool - 0.67) * 12) : 0;
       a.root.setPosition(p.x, p.unit ? deck(p.x, p.z) : 0, p.z);
-      a.root.rotation.y = p.unit
-        ? p.angle
-        : p.kind === "keep"
-          ? -0.165
-          : p.kind === "barracks"
-            ? 0.39
-            : p.kind === "farm"
-              ? -0.337
-              : p.kind === "grove"
-                ? 0.4
-                : 0.13;
-      a.body.glow = p.flash > 0 ? 0.98 : p === hover ? 0.22 : 0;
+      a.root.rotation.y = heading(p);
+      a.body.glow = p === hover ? 0.22 : 0;
       if (p.unit) {
         a.body.y = Math.abs(walk) * 0.081 + 0.019 * Math.cos(t * 3 + p.id);
         a.body.rotation.x = lunge + Math.abs(walk) * 0.088;
         a.body.rotation.z = 0.052 * walk;
+        if (p.lastHit) {
+          const age = s.time - p.lastHit.time;
+          const kick = Math.sin(Math.PI * clamp(age / 0.213, 0, 1)) * 0.167;
+          const bearing = p.lastHit.bearing - p.angle;
+          a.body.rotation.x -= kick * Math.cos(bearing);
+          a.body.rotation.z += kick * Math.sin(bearing);
+        }
         a.legs.forEach((m, j) => {
           const shift = j ? walk : -walk;
           m.z = 0.166 * shift;
@@ -226,6 +242,10 @@ export class March {
         }
       } else {
         a.body.scale.y = 0.126 + 0.874 * p.progress;
+        if (a.smoke && this.puff <= 0 && p.hp < p.max * 0.66) {
+          this.dust.emit(a.smoke, new Vec3(0.18, 0.92, 0), 3, 0.28, 1.51, 0.94);
+          if (p.hp < p.max * 0.32) this.embers.emit(a.smoke, new Vec3(0.084, 0.63, 0), 4, 0.46, 0.86, 0.084);
+        }
         if (this.puff <= 0 && p.progress === 1 && (p.kind === "farm" || p.kind === "barracks" || p.kind === "keep"))
           this.mist.emit(
             new Vec3(p.x + 0.62, p.kind === "keep" ? 3.86 : p.kind === "farm" ? 2.283 : 2.566, p.z - 0.326),
@@ -241,34 +261,83 @@ export class March {
     }
     if (this.puff <= 0) this.puff = 0.29;
     for (const e of s.effects) {
-      const end = new Vec3(e.at.x, 0.72 + deck(e.at.x, e.at.z), e.at.z);
-      if (e.from) {
-        const m = this.scene.world3D.add(new Mesh3D(this.bolt, this.rim)).setScale(0.145);
+      if (e.flight) {
+        const { from, altitude } = e.flight;
+        const m = this.scene.world3D.add(new Mesh3D(this.bolt, this.rim)).setScale(0.108);
         m.tint = e.color;
         m.glow = 1.6;
         m.castShadow = false;
-        const start = new Vec3(e.from.x, 1.51 + deck(e.from.x, e.from.z), e.from.z);
-        this.orbs.push({ m, start, end, t: 0 });
-      } else this.spark.emit(end, new Vec3(0, 1.54, 0), 12, 2.36, 0.41, 0.126);
+        this.orbs.push({ m, start: new Vec3(from.x, altitude + deck(from.x, from.z), from.z), flight: e.flight });
+      } else if (e.hit) {
+        const hit = e.hit,
+          p = hit.target,
+          a = this.actors.get(p);
+        if (!a) continue;
+        const end = a.scars.strike(a.body, hit, a.root.rotation.y, p.unit ? this.cuts : this.fractures);
+        if (!p.unit) a.smoke = end;
+        const recoil = new Vec3(Math.sin(hit.bearing) * 1.12, 1.58, Math.cos(hit.bearing) * 1.12);
+        this.impacts.emit(end, recoil, hit.zone === "Shield" ? 19 : 11, 2.48, 0.326, 0.153);
+        if (!p.unit || p.hp <= 0)
+          this.dust.emit(end, new Vec3(0, 0.45, 0), p.unit ? 3 : 7, 0.91, 0.816, p.unit ? 0.56 : 0.91);
+      } else
+        this.spark.emit(
+          new Vec3(e.at.x, 0.72 + deck(e.at.x, e.at.z), e.at.z),
+          new Vec3(0, 1.54, 0),
+          12,
+          2.36,
+          0.41,
+          0.126,
+        );
     }
     s.effects.length = 0;
-    this.orbs = this.orbs.filter((o) => {
-      o.t += dt * 3.76;
-      o.m.position.copy(o.start).lerp(o.end, o.t);
-      o.m.y += Math.sin(Math.PI * o.t) * 0.491;
-      if (o.t < 1) return true;
-      this.scene.world3D.remove(o.m);
-      this.spark.emit(o.end, new Vec3(0, 2, 0), 16, 2, 0.396, 0.17);
-      return false;
+    this.orbs = this.orbs.filter(({ m, start, flight }) => {
+      const t = 1 - (flight.arrival - s.time) / travelTime;
+      const { target: p, bearing, height, across } = flight.hit;
+      if (t >= 1 || p.hp <= 0) {
+        this.scene.world3D.remove(m);
+        return false;
+      }
+      const dx = Math.sin(bearing),
+        dz = Math.cos(bearing);
+      const end = new Vec3(p.x + p.r * dx + across * dz, deck(p.x, p.z) + height, p.z + p.r * dz - across * dx);
+      m.position.copy(start).lerp(end, t);
+      m.y += Math.sin(Math.PI * t) * 0.49;
+      return true;
     });
+    for (const [p, a] of this.actors) {
+      if (s.pieces.includes(p)) continue;
+      this.actors.delete(p);
+      a.scars.dispose();
+      a.ring.visible = false;
+      if (a.load) a.load.visible = false;
+      if (p.hp > 0) {
+        this.scene.world3D.remove(a.root);
+        continue;
+      }
+      a.body.glow = 0;
+      if (!p.unit) this.dust.emit(new Vec3(p.x, 0.39, p.z), new Vec3(0, 1.24, 0), 28, 1.96, 1.16, 1.47);
+      this.aftermath.drop(p, a.root, a.body, a.legs);
+    }
   }
   resetEffects() {
+    this.aftermath.reset();
+    for (const a of this.actors.values()) {
+      a.scars.dispose();
+      this.scene.world3D.remove(a.root);
+    }
+    this.actors.clear();
+    for (const m of [this.dust, this.impacts, this.spark, this.mist]) m.update(10);
+    this.indicator.visible = false;
     this.marker.visible = false;
     this.countdown = 0;
     for (const orb of this.orbs) this.scene.world3D.remove(orb.m);
     this.orbs = [];
   }
   dispose() {
+    this.resetEffects();
+    this.aftermath.dispose();
+    this.cloth.dispose();
+    for (const m of [...this.banners, this.cuts, this.fractures]) m.map?.dispose();
     for (const m of [...this.scene.world3D.findAll(Mesh3D), ...this.models.values(), this.foot]) {
       m.geometry.dispose();
       m.material.map?.dispose();

@@ -53,7 +53,7 @@ export class Thornwood extends Scene3D {
     this.refresh = 0;
   }
   private zoom(scale: number) {
-    this.board.zoom = clamp(this.board.zoom * scale, 0.87, 1.66);
+    this.board.zoom = clamp(this.board.zoom * scale, 0.87, 2.3);
     this.board.view();
     this.refresh = 0;
   }
@@ -364,7 +364,11 @@ export class Thornwood extends Scene3D {
             ? "Assign a settler"
             : group
               ? Math.round(hp) + " / " + max + " HP   ·   " + this.chosen.length + " units"
-              : Math.ceil(p.hp) + " / " + p.max + " HP",
+              : Math.ceil(p.hp) +
+                " / " +
+                p.max +
+                " HP" +
+                (p.lastHit ? "  ·  " + p.lastHit.zone + " −" + p.lastHit.damage : ""),
     );
     for (const el of this.commandLayer.querySelectorAll<HTMLElement>("[data-action]")) {
       const k = el.dataset.action as Plan | Recruit | "army";
@@ -424,7 +428,10 @@ export class Thornwood extends Scene3D {
     }
   }
   override update(dt: number) {
-    if (this.menu) return;
+    if (this.menu) {
+      if (this.state.winner) this.board.aftermath.update(dt);
+      return;
+    }
     const s = this.state,
       b = this.board;
     const axis = (a: string, c: string) => Number(this.keys.has(a)) - Number(this.keys.has(c));
@@ -439,7 +446,7 @@ export class Thornwood extends Scene3D {
     if (this.hover && this.hover.hp <= 0) this.hover = undefined;
     const at = b.ground(this.pointer.x, this.pointer.y);
     b.preview(at, this.plan, !!this.plan && s.clearSite(this.plan, at));
-    if (s.effects.some((e) => e.from || e.color === 0xff233a || e.color === 0x94c7ff)) this.app.audio.play("impact");
+    if (s.effects.some((e) => e.hit)) this.app.audio.play("impact");
     b.update(dt, s, this.chosen, this.hover);
     if (this.commandLayer) {
       if ((this.messageTime -= dt) <= 0 && !this.plan) this.el("toast").hidden = true;

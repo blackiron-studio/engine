@@ -57,7 +57,7 @@ test("a company can reach either bank without wading through the river", () => {
   run(s, 13);
   expect(team.some((p) => p.x > 1)).toBe(true);
 });
-test("a legal training queue and march can take the Crimson Keep", () => {
+test("a legal training queue and march can take the Ashen Keep", () => {
   const s = new Realm();
   expect(s.train("guard")).toBe("");
   expect(s.train("sage")).toBe("");

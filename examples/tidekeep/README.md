@@ -16,6 +16,14 @@ The map waits for your first order. You control the crimson banners on the west 
 - Choose **4** for a homestead with five additional beds, **5** for a defensive tower or **6** for another garrison. Click clear land west of the river to send a builder. Cancel placement with Esc, right-click or the same building button.
 - **H** opens the guide. **Space** or **Esc** pauses. The menu also lets you restart, mute audio and switch to the naval game. Starting a new match or switching games discards the current battle.
 
+## Reading a fight
+
+Zoom in to 2.3× to inspect shield marks, armour and cracked masonry. Select one fighter or building to see the last area hit and the damage taken. Spells take 0.26 seconds to reach their target. A unit that turns during flight can present a different side at impact.
+
+A shield absorbs three points on each hit until it has taken 24 damage. After a unit region has taken 24 damage, further hits there deal three extra points. Each wall has its own 72-point threshold and takes five extra points per hit after it is breached. A damaged building smokes below two-thirds health and spits embers below one-third.
+
+Fallen troops and ruins stay in place without blocking orders, travel or construction. The battlefield retains the latest 48 casualties and ruins combined. Starting a new match clears them all.
+
 ## The Pearl Isles
 
 Choose **Play the Pearl Isles naval game** in the pause menu or open the game with `?isles`. Use the sailboat button or **V** to pause for a closer look. Drag the ship to rotate it, switch between the two fleets and choose **Back to map** to continue. Use your browser's Back command to return to Thornwood.
@@ -49,6 +57,7 @@ For just this example, run `bun run dev` or `bun run build` inside `examples/tid
 
 - `src/realm.ts` runs the land economy, navigation, construction, formations and raids. `src/main.ts` handles orders and camera input.
 - `src/march.ts` animates the 3D battlefield and lights. `src/gothic.ts` and `src/village.ts` build the units, architecture, luminous windows and heraldry. `src/woodland.ts` and `src/wildwood.ts` generate the terrain, trees, bridges and river. `src/command.ts` draws the interface and minimap.
+- `src/impact.ts` projects scars onto the struck mesh. `src/remains.ts` animates falls and builds the shared resting poses and rubble.
 - `src/ship.ts` creates the shared ship models for the map and the rotating inspection view.
 - `src/match.ts` contains the island graph, economy, travel, rival decisions and victory rules. The simulation tests use it directly without a renderer.
 - `src/craft.ts` builds the miniatures from geometry and batches static pieces into palette-textured meshes.
