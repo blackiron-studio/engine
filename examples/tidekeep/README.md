@@ -1,18 +1,18 @@
 # Tidekeep · Thornwood
 
-Raise a company of Wardens and Sunweavers, defend a woodland settlement and cross the river to take the Crimson Keep.
+Raise a company of Wardens and Veilweavers, defend the Sable Order’s keep by torchlight and cross the river to take the Ashen Keep.
 
 ![Thornwood battlefield](preview.png)
 
 ## Your first battle
 
-The map waits for your first order. You control the blue settlement on the west bank. Your starting army is selected. Train a Warden and a Sunweaver, then decide whether to fortify the crossing or push into the east. Crimson reinforcements arrive in waves. You win by bringing down the red keep and lose if your own falls.
+The map waits for your first order. You control the crimson banners on the west bank. Your starting army is selected. Train a Warden and a Veilweaver, then decide whether to fortify the crossing or push into the east. Pale blue reinforcements from the Ashen Host arrive in waves. You win by bringing down the Ashen Keep and lose if your own falls.
 
 - Click or tap a unit, drag a box around a group or hold Shift while selecting additional units. **Q** or **Army** selects all your combat units.
 - Click open ground to move. Click an enemy unit or building to attack. Your troops find a bridge and engage nearby defenders along the way.
 - Pan with the arrow keys, WASD, Alt-drag, middle-drag or the minimap. Zoom with the wheel or the **+** and **−** controls. A landscape screen gives touch controls more room.
 - Settlers carry gold and timber to your keep automatically. Select a settler, then click the mine or the timber camp to change jobs.
-- Train settlers, Wardens and Sunweavers with **1–3**. Each trainee reserves a bed. The command panel shows gold costs in yellow and timber costs in tan.
+- Train settlers, Wardens and Veilweavers with **1–3**. Each trainee reserves a bed. The command panel shows gold costs in yellow and timber costs in tan.
 - Choose **4** for a homestead with five additional beds, **5** for a defensive tower or **6** for another garrison. Click clear land west of the river to send a builder. Cancel placement with Esc, right-click or the same building button.
 - **H** opens the guide. **Space** or **Esc** pauses. The menu also lets you restart, mute audio and switch to the naval game. Starting a new match or switching games discards the current battle.
 
@@ -48,7 +48,7 @@ bun run check:gallery --profile examples/tidekeep
 For just this example, run `bun run dev` or `bun run build` inside `examples/tidekeep`. The game targets browsers with pointer or touch input. The interface uses HTML and CSS.
 
 - `src/realm.ts` runs the land economy, navigation, construction, formations and raids. `src/main.ts` handles orders and camera input.
-- `src/march.ts`, `src/village.ts` and `src/woodland.ts` build and animate the 3D battlefield. `src/command.ts` draws the interface and minimap.
+- `src/march.ts` animates the 3D battlefield and lights. `src/gothic.ts` and `src/village.ts` build the units, architecture, luminous windows and heraldry. `src/woodland.ts` and `src/wildwood.ts` generate the terrain, trees, bridges and river. `src/command.ts` draws the interface and minimap.
 - `src/ship.ts` creates the shared ship models for the map and the rotating inspection view.
 - `src/match.ts` contains the island graph, economy, travel, rival decisions and victory rules. The simulation tests use it directly without a renderer.
 - `src/craft.ts` builds the miniatures from geometry and batches static pieces into palette-textured meshes.

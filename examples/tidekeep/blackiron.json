@@ -4,10 +4,10 @@
  "art":"src/art.ts",
  "viewport":{"width":1280,"height":720,"scale":"fit"},
  "renderer":"webgl2","fallback":false,
- "background":"#062538",
+ "background":"#110f14",
  "render":{"scale":"native","snap":"none"},
  "pixelSnap":false,"fps":false,
- "post":{"bloom":0.19,"bloomThreshold":0.84,"bloomPasses":2,"vignette":0.19,"saturation":1.09,"contrast":1.025},
+ "post":{"bloom":0.34,"bloomThreshold":0.63,"bloomPasses":2,"vignette":0.32,"saturation":0.93,"contrast":1.046},
  "snapshots":[{"name":"thornwood","frame":40}],
  "targets":["web"]
 }

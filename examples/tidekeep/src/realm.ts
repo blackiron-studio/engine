@@ -9,7 +9,7 @@ export const names = {
   tower: "Watchtower",
   farm: "Homestead",
   guard: "Wardens",
-  sage: "Sunweavers",
+  sage: "Veilweavers",
   worker: "Settlers",
   mine: "Gold mine",
   grove: "Timber camp",
@@ -330,7 +330,7 @@ export class Realm {
       }
     } else if (p.load) {
       this[p.load] += p.load === "gold" ? 12 : 15;
-      this.effects.push({ at: p, color: p.load === "gold" ? 0xffd54e : 0xc2fa61 });
+      this.effects.push({ at: p, color: p.load === "gold" ? 0xffd54e : 0xb78b64 });
       p.load = undefined;
       p.work = 0;
     } else if (p.work > 1.55) {
@@ -382,7 +382,7 @@ export class Realm {
       p.cool = melee ? 0.91 : 1.28;
       victim.hp -= melee ? 15 : p.unit ? 21 : p.kind === "keep" ? 12 : 25;
       victim.flash = 0.14;
-      this.effects.push({ from: melee ? undefined : p, at: victim, color: p.side === 1 ? 0x73ddff : 0xff8a30 });
+      this.effects.push({ from: melee ? undefined : p, at: victim, color: p.side === 1 ? 0xff233a : 0x94c7ff });
     }
     return true;
   }

@@ -230,7 +230,7 @@ export class Thornwood extends Scene3D {
     for (const id of ["pause", "help", "resume", "restart", "minus", "plus", "mute"])
       this.el(id).onclick = () => this.action(id);
     this.sync();
-    this.say("Command the blue army  ·  Click to move or drag to select", 6);
+    this.say("Lead the Sable Order  ·  Click to move or drag to select", 6);
   }
   private dialog(help = false) {
     this.plan = undefined;
@@ -248,14 +248,14 @@ export class Thornwood extends Scene3D {
       "guide",
       winner
         ? (winner === 1
-            ? "The Crimson Keep has fallen. Thornwood is yours."
+            ? "The Ashen Keep has fallen. Thornwood is yours."
             : "Your keep has fallen. Hold the bridges and grow your army.") +
             "\n" +
             Math.round(this.state.time) +
             " seconds   ·   " +
             this.state.wave +
             " raids"
-        : "Destroy the red keep in the east. Your first order starts the battle.\n\nClick a unit or drag to select. Click ground to move, or a red target to attack. Q selects the army. Pan with WASD, arrows or the minimap. Scroll to zoom.\n\nSettlers gather automatically. Send them to the mine or timber camp to change jobs. Train with 1–3. Pick a building with 4–6, then click open ground west of the river. Esc cancels placement.",
+        : "You fly the crimson banners. Take the Ashen Keep in the east. Your first order starts the battle.\n\nClick a unit or drag to select. Click ground to move, or a pale blue target to attack. Q selects the army. Pan with WASD, arrows or the minimap. Scroll to zoom.\n\nSettlers gather automatically. Send them to the mine or timber camp to change jobs. Train with 1–3. Pick a building with 4–6, then click open ground west of the river. Esc cancels placement.",
     );
     this.el("resume").hidden = !!winner;
     this.text("resume", help ? "Got it" : "Resume");
@@ -348,8 +348,8 @@ export class Thornwood extends Scene3D {
       this.el("portrait").innerHTML = icon(glyph);
       this.oldIcon = glyph;
     }
-    this.text("faction", !p.side ? "RESOURCE" : p.side === 2 ? "CRIMSON HOST" : "AZURE COVENANT");
-    this.text("name", group ? "Company of " + this.chosen.length : p === s.red ? "Crimson Keep" : names[p.kind]);
+    this.text("faction", !p.side ? "RESOURCE" : p.side === 2 ? "ASHEN HOST" : "SABLE ORDER");
+    this.text("name", group ? "Company of " + this.chosen.length : p === s.red ? "Ashen Keep" : names[p.kind]);
     const hp = this.chosen.reduce((n, q) => n + Math.max(0, q.hp), 0),
       max = this.chosen.reduce((n, q) => n + q.max, 0);
     this.el("health").style.width = (max ? (100 * hp) / max : 0) + "%";
@@ -381,7 +381,7 @@ export class Thornwood extends Scene3D {
           '" r="' +
           (q.unit ? 0.41 : q.kind === "keep" ? 1.41 : 0.78) +
           '" fill="' +
-          ["#ffd756", "#55baff", "#ff4831"][q.side] +
+          ["#eabe66", "#fb2439", "#c4e7ff"][q.side] +
           '" stroke="#101c23" stroke-width=".175"/>',
       )
       .join("");
@@ -420,7 +420,7 @@ export class Thornwood extends Scene3D {
       bar.style.width = (p.unit ? 37 : 80) * this.board.zoom + "px";
       const meter = bar.firstChild as HTMLElement;
       meter.style.width = 100 * (p.progress < 1 ? p.progress : p.hp / p.max) + "%";
-      meter.style.background = p.side === 2 ? "#ff5432" : p.progress < 1 ? "#ffcb42" : "#8aff48";
+      meter.style.background = p.side === 2 ? "#99d4ff" : p.progress < 1 ? "#ffcb42" : "#ed3045";
     }
   }
   override update(dt: number) {
@@ -432,14 +432,14 @@ export class Thornwood extends Scene3D {
     if (this.started) {
       const wave = s.wave;
       s.step(dt);
-      if (this.commandLayer && s.wave !== wave) this.say("Crimson raid approaching  ·  Defend the keep", 3);
+      if (this.commandLayer && s.wave !== wave) this.say("Ashen raid approaching  ·  Defend the keep", 3);
     }
     this.chosen = this.chosen.filter((p) => p.hp > 0);
     if (!this.chosen.length && s.blue.hp > 0) this.chosen = [s.blue];
     if (this.hover && this.hover.hp <= 0) this.hover = undefined;
     const at = b.ground(this.pointer.x, this.pointer.y);
     b.preview(at, this.plan, !!this.plan && s.clearSite(this.plan, at));
-    if (s.effects.some((e) => e.from || e.color === 0x73ddff || e.color === 0xff8a30)) this.app.audio.play("impact");
+    if (s.effects.some((e) => e.from || e.color === 0xff233a || e.color === 0x94c7ff)) this.app.audio.play("impact");
     b.update(dt, s, this.chosen, this.hover);
     if (this.commandLayer) {
       if ((this.messageTime -= dt) <= 0 && !this.plan) this.el("toast").hidden = true;

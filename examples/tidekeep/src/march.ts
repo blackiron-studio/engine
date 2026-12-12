@@ -3,6 +3,7 @@ import {
   Material3D,
   Mesh3D,
   Node3D,
+  PointLight3D,
   Vec3,
   SpriteEmitter3D,
   desktopQuality,
@@ -11,7 +12,8 @@ import {
 import { Batch, brass, flagCloth, timber } from "./craft.ts";
 import { clamp, type Realm, type Piece, type Point, type Plan, radius } from "./realm.ts";
 import { deck, woodland } from "./woodland.ts";
-import { structure, figure, boots, colors } from "./village.ts";
+import { banner } from "./gothic.ts";
+import { structure, figure, boots } from "./village.ts";
 type Actor = { root: Node3D; body: Mesh3D; legs: Mesh3D[]; load?: Mesh3D; ring: Mesh3D };
 const slope = 0.72;
 export const rise = Math.sqrt(1 - slope * slope);
@@ -23,9 +25,10 @@ export class March {
   private water: (t: number) => void;
   private models = new Map<string, Mesh3D>();
   private actors = new Map<Piece, Actor>();
-  private ring = G.ring(1, 0.907, 52);
+  private ring = G.ring(1, 0.945, 76);
   private rim = new Material3D({ unlit: true });
   private cloth = flagCloth();
+  private banners = [banner(1), banner(2)];
   private spark: SpriteEmitter3D;
   private mist: SpriteEmitter3D;
   private foot = boots();
@@ -34,6 +37,10 @@ export class March {
   private indicator: Mesh3D;
   private countdown = 0;
   private puff = 0;
+  private embers: SpriteEmitter3D;
+  private fog: SpriteEmitter3D;
+  private fires: PointLight3D[] = [];
+  private fireClock = 0;
   private bolt = G.sphere(1, 8, 6);
   private orbs: { m: Mesh3D; start: Vec3; end: Vec3; t: number }[] = [];
   constructor(private scene: Scene3D) {
@@ -44,26 +51,37 @@ export class March {
     this.view();
     Object.assign(env, {
       quality: desktopQuality(),
-      sunColor: 0xffe4bc,
-      sunIntensity: 2.61,
-      ambient: 0xe1ecff,
-      ambientIntensity: 0.691,
-      groundColor: 0x857186,
+      sunColor: 0xafc2eb,
+      sunIntensity: 2.36,
+      ambient: 0xb3b6cc,
+      ambientIntensity: 0.55,
+      groundColor: 0x755d68,
       shadowExtent: 18,
       shadowMapSize: 2048,
       shadowBias: 0.0006,
       contactOcclusion: 1.04,
       fogDensity: 0,
-      exposure: 1,
-      temporalWeight: 0.4,
+      exposure: 0.93,
+      colorGrade: 0.34,
+      // Keep stationary masonry on a fixed sample grid in WebGL HDR.
+      temporalWeight: 0,
       screenBounce: 0,
       screenReflections: 0,
       lightShafts: 0,
     });
-    env.sunDirection.set(-0.65, 1, 0.41);
+    env.sunDirection.set(-0.81, 1, -0.38);
     this.water = woodland(scene);
-    this.spark = w.add(new SpriteEmitter3D(cam, 180, 0xffd375, 71));
-    this.mist = w.add(new SpriteEmitter3D(cam, 68, 0xaea195, 92, "mist"));
+    this.embers = w.add(new SpriteEmitter3D(cam, 196, 0xff6532, 146, "spark"));
+    this.embers.acceleration.set(0.34, 0.42, 0);
+    this.fog = w.add(new SpriteEmitter3D(cam, 130, 0x768094, 85, "mist"));
+    this.fog.acceleration.set(0.015, 0, 0.053);
+    for (const z of [-5, 4])
+      for (const x of [-2.89, 2.89])
+        for (const d of [-1, 1]) {
+          this.fires.push(w.add(new PointLight3D(0xff6424, 5, 3.54)).setPosition(x, 1.52, z + 1.14 * d));
+        }
+    this.spark = w.add(new SpriteEmitter3D(cam, 180, 0xff9446, 71));
+    this.mist = w.add(new SpriteEmitter3D(cam, 68, 0x897574, 92, "mist"));
     this.mist.acceleration.set(0.25, 0.36, 0);
     this.marker = w.add(new Mesh3D(this.ring, this.rim));
     this.indicator = w.add(new Mesh3D(this.ring, this.rim));
@@ -90,13 +108,13 @@ export class March {
   }
   mark(dest: Point, enemy: boolean) {
     this.marker.setPosition(dest.x, 0.133 + deck(dest.x, dest.z), dest.z);
-    this.marker.tint = enemy ? 0xff5523 : 0xffe959;
+    this.marker.tint = enemy ? 0x92d6ff : 0xead8a6;
     this.countdown = 0.585;
   }
   preview(at: Point, plan?: Plan, ok = false) {
     this.indicator.visible = !!plan;
     if (plan) this.indicator.setPosition(at.x, 0.15, at.z).setScale(radius[plan]);
-    this.indicator.tint = ok ? 0x59ff70 : 0xff4116;
+    this.indicator.tint = ok ? 0xf3d290 : 0xff4116;
   }
   private actor(p: Piece) {
     const root = this.scene.world3D.add(new Node3D());
@@ -129,9 +147,14 @@ export class March {
       const pole = this.models.get(poleKey)!;
       body.add(new Mesh3D(pole.geometry, pole.material));
       body
-        .add(new Mesh3D(this.cloth, new Material3D({ doubleSided: true, color: colors[p.side] })))
+        .add(new Mesh3D(this.cloth, this.banners[p.side - 1]))
         .setPosition(x, h + 0.504, z)
         .setScale(1.544, 1.293, 1);
+    }
+    if (!p.unit) {
+      const offset = p.kind === "keep" ? 1.94 : p.kind === "mine" ? 1.48 : 1.13;
+      const light = new PointLight3D(p.side === 2 ? 0x83aaff : 0xff5b21, p.kind === "keep" ? 10 : 5.2, 3.37);
+      body.add(light).setPosition(p.kind === "mine" ? -0.92 : 0, 1.1, offset);
     }
     this.actors.set(p, actor);
     return actor;
@@ -139,6 +162,22 @@ export class March {
   update(dt: number, s: Realm, selection: Piece[], hover?: Piece) {
     const t = (this.clock += dt);
     this.water(t);
+    if ((this.fireClock -= dt) <= 0) {
+      this.fireClock = 0.162;
+      for (const [i, lamp] of this.fires.entries()) {
+        lamp.intensity = 6.9 + Math.sin(9 * t + i) + 0.84 * Math.sin(16 * t - i * 3);
+        this.embers.emit(lamp.position, new Vec3(0.22, 0.6, 0), 2, 0.383, 1.29, 0.061);
+      }
+      const k = Math.floor(t * 6.14);
+      this.fog.emit(
+        new Vec3(this.x + Math.sin(k * 2.39) * 14, 0.46, this.z + Math.cos(k * 5.31) * 8),
+        new Vec3(0.47, 0.02, 0.133),
+        2,
+        0.17,
+        6.1,
+        3.91,
+      );
+    }
     this.marker.visible = (this.countdown -= dt) > 0;
     if (this.marker.visible) this.marker.setScale(0.246 + this.countdown);
     for (let i = 0; i < 13; i++)
@@ -183,7 +222,7 @@ export class March {
         });
         if (a.load) {
           a.load.visible = !!p.load;
-          a.load.tint = p.load === "gold" ? 0xffc42c : 0x9a5c2c;
+          a.load.tint = p.load === "gold" ? 0xffc42c : 0x916140;
         }
       } else {
         a.body.scale.y = 0.126 + 0.874 * p.progress;
@@ -198,7 +237,7 @@ export class March {
           );
       }
       a.ring.visible = selection.includes(p) || hover === p;
-      a.ring.tint = p.side === 2 ? 0xff5436 : p.side === 0 ? 0xffe07a : selection.includes(p) ? 0x72ff45 : 0xffec94;
+      a.ring.tint = p.side === 2 ? 0x79bdf8 : p.side === 0 ? 0xffe07a : selection.includes(p) ? 0xe5bc74 : 0xffedd7;
     }
     if (this.puff <= 0) this.puff = 0.29;
     for (const e of s.effects) {
@@ -233,6 +272,7 @@ export class March {
     for (const m of [...this.scene.world3D.findAll(Mesh3D), ...this.models.values(), this.foot]) {
       m.geometry.dispose();
       m.material.map?.dispose();
+      m.material.emissiveMap?.dispose();
     }
     this.bolt.dispose();
     this.pack.dispose();
