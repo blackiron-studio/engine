@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added [Tidekeep](examples/tidekeep/README.md), a single-player island strategy game with a fixed orthographic 3D view, three rival difficulties and touch controls.
+
 ## 0.29.0 — Lighting, geometry and asset tools (2026-12-12)
 
 - Added dynamic patch radiosity, optional HDR diffuse gathering and refined screen-space reflections.

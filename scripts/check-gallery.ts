@@ -25,7 +25,7 @@ if (
 const query = profile3D ? (quality === "ultra" ? "?quality=cinematic&detail=ultra" : "?quality=" + quality) : "";
 if (!targets.length)
   targets.push(
-    ...["demo", "knight", "lumen", "lowline", "breach", "sentry-yard", "bench"].map((name) => "examples/" + name),
+    ...["demo", "knight", "lumen", "lowline", "breach", "tidekeep", "sentry-yard", "bench"].map((name) => "examples/" + name),
     ...["isometric", "blank", "physics", "tactics", "topdown", "platformer"].map((name) => "templates/" + name),
   );
 const chrome =
@@ -53,6 +53,10 @@ const probe = `<script>
     if (app?.scene && app.frames > 2) {
       if (ticks === 0) key("Enter","keydown");
       if (ticks === 1) key("Enter","keyup");
+      if (app.config.name === "Tidekeep") {
+        if (ticks === 4) document.querySelector('[data-port="1"]')?.click();
+        if (ticks === 18 && !app.scene.state.fleets.length) errors.push("First fleet did not launch");
+      }
       if (app.config.name === "Wisp Hollow") {
         if ([50, 60, 70, 80].includes(ticks)) key("KeyK","keydown");
         if ([51, 61, 71, 81].includes(ticks)) key("KeyK","keyup");

@@ -34,7 +34,7 @@ async function discover(extra: string[]): Promise<ServeEntry[]> {
     entries.push({ prefix, project, description: description.replace(/`/g, "") });
   }
   // The demo first, then the starters in their usual order.
-  const order = ["demo", "isometric", "lumen", "breach", "lowline", "blank", "topdown", "platformer", "tactics"];
+  const order = ["demo", "isometric", "lumen", "breach", "lowline", "tidekeep", "blank", "topdown", "platformer", "tactics"];
   entries.sort((a, b) => {
     const ia = order.indexOf(a.prefix.slice(1));
     const ib = order.indexOf(b.prefix.slice(1));

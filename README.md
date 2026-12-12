@@ -24,9 +24,8 @@ This repository includes the reusable engine, starter templates and demonstratio
 Studio games are maintained separately and are not included here.
 The package is available from source; it has **not** been published to npm.
 
-Start with the five flagship games: **Wisp Hollow** (`examples/demo`, 2D), **Highground**
-(`templates/isometric`, 2.5D), **Lumen Salvage** (`examples/lumen`, 3D), **Signal Breach** (`examples/breach`, 3D FPS), and **Lowline** (`examples/lowline`, 2D open city). The first two
-are the existing games, improved in place. Run `bun run gallery` to play them together.
+The six flagship games are **Wisp Hollow** (`examples/demo`, 2D), **Highground**
+(`templates/isometric`, 2.5D), **Lumen Salvage** (`examples/lumen`, 3D), **Signal Breach** (`examples/breach`, 3D FPS), **Lowline** (`examples/lowline`, 2D open city) and [**Tidekeep**](examples/tidekeep/README.md) (orthographic 3D strategy). Run `bun run gallery` to play them together.
 
 Version 0.15 adds reusable first-person input, capsule movement, combat, weapons and
 navigation, demonstrated by Signal Breach. See [FPS APIs and validation](docs/FPS.md). Lowline adds reusable arcade vehicle dynamics and circle collision through `@blackiron-studio/engine/physics`; [play and extend the city](examples/lowline/README.md).

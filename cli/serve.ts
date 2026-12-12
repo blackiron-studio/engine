@@ -191,18 +191,26 @@ export async function serve(entries: ServeEntry[], opts: ServeOptions): Promise<
 
 /** The menu page listing every served project. */
 export function galleryHtml(entries: ServeEntry[], title: string): string {
+  const showcases: Record<string, [string, string]> = {
+    "/demo": ["01 / 2D", "screenshots/showcase.png"],
+    "/isometric": ["02 / 2.5D", "screenshots/showcase.png"],
+    "/lumen": ["03 / 3D", "screenshots/showcase.png"],
+    "/breach": ["04 / 3D FPS", "assets/preview.png"],
+    "/lowline": ["05 / 2D OPEN CITY", "assets/preview.png"],
+    "/tidekeep": ["06 / 3D STRATEGY", "preview.png"],
+  };
   const cards = entries
-    .map(
-      (e) => `
+    .map((e) => {
+      const [dimension, image] = showcases[e.prefix] ?? ["STARTER / LAB", ""];
+      return `
       <a class="card" href="${e.prefix}/">
-        <span class="dimension">${e.prefix === "/demo" ? "01 / 2D" : e.prefix === "/isometric" ? "02 / 2.5D" : e.prefix === "/lumen" ? "03 / 3D" : e.prefix === "/breach" ? "04 / 3D FPS" : e.prefix === "/lowline" ? "05 / 2D OPEN CITY" : "STARTER / LAB"}</span>
-        ${["/breach", "/lowline"].includes(e.prefix) ? `<img class="preview" src="${e.prefix}/assets/preview.png" alt="${escapeHtml(e.project.config.name)} gameplay" loading="lazy">` : ""}
-        ${["/demo", "/isometric", "/lumen"].includes(e.prefix) ? `<img class="preview" src="${e.prefix}/screenshots/showcase.png" alt="${escapeHtml(e.project.config.name)} gameplay" loading="lazy">` : ""}
+        <span class="dimension">${dimension}</span>
+        ${image ? `<img class="preview" src="${e.prefix}/${image}" alt="${escapeHtml(e.project.config.name)} gameplay" loading="lazy">` : ""}
         <span class="name">${escapeHtml(e.project.config.name)}</span>
         <span class="desc">${escapeHtml(e.description ?? "")}</span>
         <span class="meta">${e.project.config.viewport.width}×${e.project.config.viewport.height} · ${escapeHtml(e.prefix.replace(/^\//, ""))}</span>
-      </a>`,
-    )
+      </a>`;
+    })
     .join("");
   return `<!doctype html>
 <html lang="en">
@@ -220,7 +228,7 @@ export function galleryHtml(entries: ServeEntry[], title: string): string {
   .card { display: grid; gap: 0.3rem; align-content: start; padding: 1.7rem; background: #1c3d45; border: 1px solid #3a5960; border-radius: 14px; color: inherit; text-decoration: none; transition: border-color 0.12s, transform 0.12s; }
   .preview { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; margin: 0 0 1rem; }
   .dimension { color: #e6bb76; font-size: .75rem; letter-spacing: .14em; margin-bottom: .6rem; }
-  .card:nth-child(-n+5) { min-height: 220px; border-top: 4px solid #adc5a0; }
+  .card:nth-child(-n+6) { min-height: 220px; border-top: 4px solid #adc5a0; }
   .card:hover { border-color: #ffd067; transform: translateY(-1px); }
   .name { font-weight: 600; font-size: 1.65rem; }
   .desc { color: #adcbc5; font-size: 0.9rem; }
@@ -232,7 +240,7 @@ export function galleryHtml(entries: ServeEntry[], title: string): string {
 <body>
 <div class="wrap">
   <h1>${escapeHtml(title)}</h1>
-  <p class="lead">Three dimensions. One engine. Explore Wisp Hollow, Highground, Lumen Salvage, Signal Breach and Lowline, then build with the focused starters below. Press <kbd>\`</kbd> in any game for the debug overlay.</p>
+  <p class="lead">Three dimensions. One engine. Explore Wisp Hollow, Highground, Lumen Salvage, Signal Breach, Lowline and Tidekeep, then build with the focused starters below. Press <kbd>\`</kbd> in any game for the debug overlay.</p>
   <div class="grid">${cards}
   </div>
   <footer>blackiron gallery · ${entries.length} projects</footer>
