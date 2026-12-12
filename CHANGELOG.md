@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.1 — Temporal anti-aliasing (2026-12-12)
+
+- Reduced ghosting on newly exposed surfaces in the WebGL2 HDR renderer. The temporal resolve rejects out-of-view history, fades mismatched depths and checks previous colours against the current pixel and its four neighbours. The default temporal weight remains 0.74.
+- Added a WebGL pixel regression for a moving object and a backdrop with similar encoded depths. Fast movement can still shimmer because reprojection uses camera motion.
+
 ## 0.30.0 — Dynamics and deformation (2026-12-12)
 
 - Added [articulation and deformation](docs/DYNAMICS.md) to the shared 3D API, including ragdolls, animation blending, distance-based suspension, local marks, serializable mesh edits, material responses and supported fracture graphs.

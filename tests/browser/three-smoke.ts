@@ -327,8 +327,33 @@ async function run(): Promise<void> {
     const info = renderer.diagnostics.mesh;
     if (info && "hdr" in info && info.hdr && (indirect < 100 || reflected < 100))
       errors.push("Missing indirect or reflection response " + [indirect, reflected]);
+    let taaRevealError: number | undefined;
+    // A distant moving object and the ground can share the same quantized history depth.
+    // The first exposed frame should already match the unobstructed background.
+    if (info && "hdr" in info && info.hdr) {
+      scene.world3D.clear();
+      scene.camera3D.setPosition(0, 0, 43).lookAt(0, 0, 0);
+      Object.assign(scene.environment, { screenReflections: 0, contactOcclusion: 0, screenBounce: 0 });
+      const backdrop = new Material3D({ color: 0x9c9c9c, roughness: 1 });
+      scene.world3D.add(new Mesh3D(cube, backdrop)).setScale(30, 20, 1);
+      const moving = scene.world3D.add(new Mesh3D(cube, new Material3D({ color: 0x180902 })));
+      moving.setPosition(-6, 0, 1.5).setScale(4, 4, 1);
+      draw();
+      const clear = pixel(400, 300);
+      scene.environment.temporalWeight = 0.74;
+      moving.x = 0;
+      draw();
+      const covered = pixel(400, 300);
+      if (Math.abs(clear[1] - covered[1]) < 45) errors.push("Insufficient motion test contrast");
+      moving.x = 6;
+      draw();
+      const revealed = pixel(400, 300);
+      taaRevealError = Math.max(...revealed.map((v, i) => Math.abs(v - clear[i])));
+      if (taaRevealError > 4)
+        errors.push("TAA trail on revealed background " + [clear, covered, revealed].join(" / "));
+    }
     const result = {
-      responses, indirect, reflected,
+      responses, indirect, reflected, taaRevealError,
       graphics,
       palette,
       content,

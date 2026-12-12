@@ -27,10 +27,16 @@ vec3 project(vec3 w){
 }
 float inside(vec2 p){return step(max(abs(p.x-.5),abs(p.y-.5)),.499);}
 vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+vec3 displayRGB(vec3 linearRGB){
+ vec3 rgb=pow(aces(max(linearRGB*exposure,vec3(0.))),vec3(1./2.2));
+ float luma=dot(rgb,vec3(.2126,.7152,.0722));
+ return mix(rgb,(rgb-.45)*1.07+.45+(rgb-luma)*.12+mix(vec3(-.018,.006,.02),vec3(.022,.007,-.021),luma),grade);
+}
 void main(){
  float d=texture(depthMap,uv).r;
  vec4 normal=texture(surface,uv);
- vec3 c=texture(hdr,uv).rgb;
+ vec3 source=texture(hdr,uv).rgb;
+ vec3 c=source;
  vec3 w=world(uv,d);
  bool valid=d>.02001 && d<1. && normal.a>0.;
  bool skin=normal.a>.5;
@@ -136,15 +142,34 @@ void main(){
    }
    c+=haze*scatter*rays*.125*(1.-exp(-dist*.045))*(.25+pow(max(dot(-V,sun),0.),4.));
  }
- vec3 rgb=pow(aces(max(c*exposure,vec3(0.))),vec3(1./2.2));
- float luma=dot(rgb,vec3(.2126,.7152,.0722));
- rgb=mix(rgb,(rgb-.45)*1.07+.45+(rgb-luma)*.12+mix(vec3(-.018,.006,.02),vec3(.022,.007,-.021),luma),grade);
+ vec3 rgb=displayRGB(c);
  if(temporal>0. && valid){
    vec4 prev=prevVP*vec4(w,1.);
-   vec2 q=prev.xy/prev.w*.5+.5;
-   vec4 h=texture(history,q);
-   float trust=inside(q)*step(0.,prev.w)*step(abs(h.a-sqrt(clamp(1.-(.51+.49*prev.z/prev.w),0.,1.))),.006);
-   rgb=mix(rgb,clamp(h.rgb,rgb-.135,rgb+.135),temporal*trust);
+   if(prev.w>0.){
+     vec3 ndc=prev.xyz/prev.w;
+     vec2 q=ndc.xy*.5+.5;
+     if(inside(q)>.5 && abs(ndc.z)<=1.){
+       vec4 h=texture(history,q);
+       float depthError=abs(h.a-sqrt(max(0.,.49*(1.-ndc.z))));
+       // History alpha is 8-bit. Allow half a quantization step, then fade out.
+       float trust=1.-smoothstep(.002,.004,depthError);
+       // Camera reprojection cannot follow moving objects. Bound history by the
+       // center and four neighbors, even if the two surfaces share depth.
+       vec3 left=texture(hdr,uv-vec2(pixel.x,0.)).rgb;
+       vec3 right=texture(hdr,uv+vec2(pixel.x,0.)).rgb;
+       vec3 down=texture(hdr,uv-vec2(0.,pixel.y)).rgb;
+       vec3 up=texture(hdr,uv+vec2(0.,pixel.y)).rgb;
+       vec3 lo=min(source,min(min(left,right),min(down,up)));
+       vec3 hi=max(source,max(max(left,right),max(down,up)));
+       // Include the shaded center so AO and reflections remain in range.
+       lo=min(rgb,displayRGB(lo))-.006;
+       hi=max(rgb,displayRGB(hi))+.006;
+       vec3 clipped=clamp(h.rgb,lo,hi);
+       vec3 delta=abs(h.rgb-clipped);
+       trust*=1.-smoothstep(.025,.12,max(delta.r,max(delta.g,delta.b)));
+       rgb=mix(rgb,clamp(clipped,rgb-.135,rgb+.135),temporal*trust);
+     }
+   }
  }
  outColor=vec4(rgb,sqrt(max(0.,1.-d)));
 }`;

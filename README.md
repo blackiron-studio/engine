@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.30.1** reduces WebGL2 temporal anti-aliasing trails behind moving objects. Existing scenes keep their configured temporal weight. The default remains 0.74.
+
 **0.30.0** adds [articulated physics, persistent mesh deformation and fracture](docs/DYNAMICS.md). Run `bun scripts/export-dynamics-lab.ts Dynamics-Lab.html` for the interactive offline lab.
 
 **0.29.0** adds [advanced lighting, material and geometry tools](docs/RENDERING-0.29.md), model recipes, BVH animation import and optional WebGPU compute passes. Run `bun scripts/export-render-lab.ts lab.html` for the offline viewer.
