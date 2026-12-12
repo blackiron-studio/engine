@@ -1,5 +1,6 @@
 import {
   Geometry3D as G,
+  BeveledBoxCache3D,
   Material3D,
   Texture3D,
   Mesh3D,
@@ -21,6 +22,7 @@ export const sand = 0xf9d594,
   slate = 0x42546a,
   brass = 0xffb232,
   ivory = 0xfffadc;
+const chamfers = new BeveledBoxCache3D();
 const box = G.box(),
   ball = G.sphere(1, 7, 5),
   rock = G.sphere(1, 5, 3),
@@ -85,7 +87,13 @@ export class Batch {
     if (v.length === 4) this.idx.push(s, s + 2, s + 3);
   }
   block(color: number, x: number, y: number, z: number, w: number, h: number, d: number, a = 0, ro = 0, roll = 0) {
-    this.add(box, color, x, y, z, w, h, d, a, ro, roll);
+    // Keep fine trim, broad terrain and slender beams inexpensive. Form the
+    // bevel in model units so a long slab gets the same chamfer on every side.
+    const short = Math.min(w, h, d), long = Math.max(w, h, d);
+    if (short >= 0.032 && long >= 0.11 && long < 5 && short >= long * 0.065) {
+      const shape = chamfers.get(w, h, d, Math.min(0.026, short * 0.13));
+      this.add(shape, color, x, y, z, 1, 1, 1, a, ro, roll);
+    } else this.add(box, color, x, y, z, w, h, d, a, ro, roll);
   }
   round(color: number, x: number, y: number, z: number, r: number, h: number, top = 1, n = 10, a = 0) {
     this.add(pillar(n, top), color, x, y, z, r, h, r, a);

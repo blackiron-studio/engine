@@ -17,7 +17,7 @@ import {
 } from "@blackiron-studio/engine/scene";
 import {
   Scene3D,
-  Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality, SpriteEmitter3D,
+  Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality, cinematicPreset3D, SpriteEmitter3D,
   WorldStream3D, loadGltf, computeNormals, shadowResolution,
   Node3D,
   Mesh3D,
@@ -188,6 +188,7 @@ export class SalvageScene extends Scene3D {
     env.exposure = 0.98;
     env.shadows = true;
     env.quality = desktopQuality();
+    env.cinematic = cinematicPreset3D("action");
     env.shadowMapSize = shadowResolution();
     env.shadowFilter = "linear";
     env.shadowExtent = 21;

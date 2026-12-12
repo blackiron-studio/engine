@@ -764,6 +764,30 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU adapter with 4x MSAA; exercised explicitly by native validation"]
     fn four_sample_mesh_resolves_antialiased_edges() {
+        let pixels = render_triangle(|_| {});
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel[0] > 0 && pixel[0] < 255), "resolved triangle should have partial-coverage edge pixels");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter; exercised explicitly by native validation"]
+    fn atmospheric_layer_and_tone_curve_reach_native_pixels() {
+        let pixels = render_triangle(|u| {
+            u[71] = 2.0; // Reinhard
+            u[78] = 4.0; // eye at z=4
+            u[79] = 1.0; // exposure
+            u[96] = 1.0; // red fog over a white triangle
+            u[147] = 0.3; // layer density
+            u[155] = 5.0; // height falloff
+            u[171] = -1.0; // orthographic rays along -Z
+        });
+        let at = |y: usize| &pixels[(y * 64 + 32) * 4..(y * 64 + 33) * 4];
+        let (high, low) = (at(18), at(46));
+        // Red stays at 1 in linear space. Gamma-corrected Reinhard yields ~186.
+        assert!((183..=189).contains(&high[0]) && high[0] == low[0], "{high:?}, {low:?}");
+        assert!(high[1] > 170 && low[1] < 15, "expected redder fog below: {high:?}, {low:?}");
+    }
+
+    fn render_triangle(configure: impl FnOnce(&mut [f32])) -> Vec<u8> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter required");
         let color = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm).flags;
@@ -779,6 +803,7 @@ mod tests {
         uniforms[67] = 1.0;
         uniforms[70] = 2.0; // Unlit material.
         uniforms[75] = -1.0; // No alpha cutout.
+        configure(&mut uniforms);
         stage.submit(&device, &queue, Packet {
             version: 1,
             geometries: vec![GeometryData {
@@ -826,10 +851,11 @@ mod tests {
         device.poll(wgpu::Maintain::Wait);
         rx.recv().unwrap().unwrap();
         let pixels = slice.get_mapped_range();
-        assert!(pixels.chunks_exact(4).any(|pixel| pixel[0] > 0 && pixel[0] < 255), "resolved triangle should have partial-coverage edge pixels");
+        let result = pixels.to_vec();
         drop(pixels);
         readback.unmap();
         assert!(pollster::block_on(device.pop_error_scope()).is_none(), "MSAA pass must not trigger GPU validation errors");
+        result
     }
     #[test]
     #[ignore = "requires a GPU adapter; exercised explicitly by native validation"]

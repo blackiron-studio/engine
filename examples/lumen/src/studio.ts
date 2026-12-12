@@ -8,6 +8,7 @@ import {
   Vec3,
   ShapeBuilder3D,
   desktopQuality,
+  cinematicPreset3D,
   decalTexture,
 } from "@blackiron-studio/engine/three";
 import { Courier, expressions, motions, type Motion, type Expression } from "./courier.ts";
@@ -55,6 +56,8 @@ export class CourierStudio extends Scene3D {
     env.lightShafts = 0;
     env.contactOcclusion = 0.67;
     env.temporalWeight = 0.28;
+    env.cinematic = { ...cinematicPreset3D("portrait"), taa: 0.28, bloom: 0.26,
+      depthOfField: { focus: "cameraTarget", focusRange: 0.46, strength: 0.36, maxBlur: 7 } };
     this.post.bloom = 0.26;
     this.post.bloomThreshold = 0.77;
     this.post.vignette = 0.24;

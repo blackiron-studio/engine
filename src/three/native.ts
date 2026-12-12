@@ -1,3 +1,4 @@
+import { resolveCinematic3D } from "./cinematic.ts";
 import { surfaceCode } from "./material.ts";
 import type { RenderFrame3D } from "./scene.ts";
 import type { Geometry3D } from "./geometry.ts";
@@ -32,6 +33,7 @@ export class Native3DEncoder {
       usedGeometry = new Set<Geometry3D>(),
       usedTexture = new Set<Texture3D>();
     const e = frame.environment,
+      { curve, air } = resolveCinematic3D(e, frame.camera),
       sun = e.sunDirection.clone().normalize(),
       eye = frame.camera.getWorldPosition();
     if (!sun.length) sun.set(0, 1, 0);
@@ -157,7 +159,7 @@ export class Native3DEncoder {
           m.roughness,
           m.metallic,
           m.shading === "unlit" ? 2 : m.shading === "lambert" ? 1 : -surfaceCode(m.surfaceModel),
-          m.toneMapped ? 1 : 0,
+          m.toneMapped ? curve : 0,
         ],
         68,
       );
@@ -200,6 +202,20 @@ export class Native3DEncoder {
       const uniforms = u;
       for (let i = 0; i < lights.length; i++)
         uniforms.set(rgb(lights[i].color, lights[i].intensity), 140 + i * 4);
+      // Each point colour uses xyz. Its spare w holds scene data without growing the packet.
+      if (air && m.fog !== false && !viewmodel) {
+        uniforms[143] = air.haze;
+        uniforms[147] = air.density;
+        uniforms[151] = air.base;
+        uniforms[155] = air.falloff;
+        uniforms[159] = air.scattering;
+        if (frame.camera.projection === "orthographic") {
+          const v = frame.camera.viewMatrix;
+          uniforms[163] = -v[2];
+          uniforms[167] = -v[6];
+          uniforms[171] = -v[10];
+        }
+      }
       uniforms.set(mesh.uvRect, 172);
       uniforms[176] = Math.max(0, mesh.glow);
       // The final three words are shared per batch, including shadow draws.

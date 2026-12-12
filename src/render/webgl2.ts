@@ -1,3 +1,4 @@
+import { cinematicBloom3D } from "../three/cinematic.ts";
 import { GpuProfiler } from "./gpu-profiler.ts";
 // WebGL2 backend: one sprite batch over three textures (atlas nearest, atlas linear,
 // glyphs), a scene target at native or scaled resolution, a light target multiplied in,
@@ -751,7 +752,8 @@ export class WebGL2Renderer implements Renderer {
     gl.bindVertexArray(this.quadVao);
     gl.disable(gl.BLEND);
 
-    if (post.bloom > 0) {
+    const bloom = cinematicBloom3D(this.frame3D?.environment, post.bloom);
+    if (bloom > 0) {
       this.fullscreen(this.brightProg, this.bloomA, this.scene.tex, this.samplerLinear);
       gl.uniform1f(this.brightProg.u.uThreshold, post.bloomThreshold);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -840,7 +842,7 @@ export class WebGL2Renderer implements Renderer {
     gl.uniform1i(c.uLight, 3);
     gl.uniform1i(c.uOverlay, 4);
     gl.uniform1i(c.uLut, 5);
-    gl.uniform1f(c.uBloomStrength, post.bloom);
+    gl.uniform1f(c.uBloomStrength, bloom);
     gl.uniform1f(c.uLighting, this.lightUsed ? 1 : 0);
     gl.uniform1f(c.uUseLut, useLut ? 1 : 0);
     gl.uniform1f(c.uVignette, post.vignette);

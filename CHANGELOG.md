@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.0 — Cinematic rendering (2026-12-12)
+
+- Added [per-scene cinematic settings](docs/CINEMATIC.md) and strategy, portrait, landscape and action presets. Existing scenes retain their defaults.
+- Added depth-based focus for perspective and orthographic WebGL2 HDR cameras. The lens reads sharp temporal history before the HUD is drawn.
+- Added height fog, distance haze, directional sun scattering, tone curves and scene bloom overrides for WebGL2 and native wgpu. Portable and native rendering skip camera depth blur and TAA.
+- Added a bounded bevel cache, detailed Tidekeep geometry and scene presets in Tidekeep, Lumen Salvage and Signal Breach.
+- Added WebGL and native pixel checks for focus, atmospheric lighting and tone mapping.
+
 ## 0.30.1 — Temporal anti-aliasing (2026-12-12)
 
 - Reduced ghosting on newly exposed surfaces in the WebGL2 HDR renderer. The temporal resolve rejects out-of-view history, fades mismatched depths and checks previous colours against the current pixel and its four neighbours. The default temporal weight remains 0.74.

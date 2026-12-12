@@ -352,8 +352,96 @@ async function run(): Promise<void> {
       if (taaRevealError > 4)
         errors.push("TAA trail on revealed background " + [clear, covered, revealed].join(" / "));
     }
+    let optics: Record<string, number> | undefined;
+    if (info && "hdr" in info && info.hdr) {
+      // Stripes on the same scanline, at two different camera depths.
+      scene.world3D.clear();
+      const camera = scene.camera3D,
+        env = scene.environment;
+      camera.setPosition(0, 0, 4).lookAt(0, 0, 0);
+      camera.projection = "orthographic";
+      camera.orthoHeight = 6;
+      Object.assign(env, { temporalWeight: 0, colorGrade: 0, exposure: 1, fogDensity: 0, shadows: false });
+      const white = new Material3D({ color: 0xffffff, unlit: true });
+      const dark = new Material3D({ color: 0x050505, unlit: true });
+      for (let i = 0; i < 200; i++) {
+        const side = i < 100 ? 0 : -4;
+        scene.world3D
+          .add(new Mesh3D(cube, i % 2 ? white : dark))
+          .setScale(0.04, 4, 0.02)
+          .setPosition(-3.98 + i * 0.04, 0, side - 0.01);
+      }
+      const contrast = (start: number) => {
+        const row = new Uint8Array(160 * 4);
+        gl.readPixels(start, 300, 160, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+        let sum = 0;
+        for (let i = 0; i < 156; i++) sum += Math.abs(row[i * 4] - row[(i + 4) * 4]);
+        return Math.round(sum / 156);
+      };
+      env.cinematic = { taa: 0, depthOfField: { focus: "cameraTarget", aperture: 0.04, maxBlur: 9 } };
+      draw();
+      const sharpNear = contrast(120),
+        blurFar = contrast(520);
+      camera.lookAt(0, 0, -4);
+      draw();
+      const blurNear = contrast(120),
+        sharpFar = contrast(520);
+      if (Math.min(sharpNear, sharpFar) < 150 || Math.max(blurFar, blurNear) > 80)
+        errors.push("Depth-based focus did not transfer between stripe planes");
+      if (pixel(40, 570)[1] < 200) errors.push("Lens blurred the HUD");
+      camera.projection = "perspective";
+      camera.fov = (2 * Math.atan(0.75) * 180) / Math.PI;
+      camera.lookAt(0, 0, 0);
+      draw();
+      const perspectiveNear = contrast(120);
+      if (perspectiveNear < 150) errors.push("Perspective focus plane lost contrast");
+      // A low fog bank should veil the lower half of a uniform vertical surface first.
+      camera.projection = "orthographic";
+      scene.world3D.clear();
+      const wall = scene.world3D.add(new Mesh3D(cube, dark)).setScale(8, 6, 0.1);
+      env.fogColor = 0xb3cad7;
+      env.cinematic = { taa: 0, atmosphere: { density: 0.06, heightFalloff: 1.6 } };
+      draw();
+      const low = pixel(400, 110)[0],
+        high = pixel(400, 490)[0];
+      if (low < high + 40) errors.push("Missing height fog gradient");
+      env.cinematic.atmosphere = { haze: 0.5, scattering: 1 };
+      env.sunDirection.set(0, 0, 1);
+      draw();
+      const away = pixel(400, 300)[0];
+      env.sunDirection.set(0, 0, -1);
+      draw();
+      const toward = pixel(400, 300)[0];
+      if (toward < away + 20) errors.push("Missing directional air light");
+      dark.fog = false;
+      draw();
+      const exempt = pixel(400, 300)[0];
+      if (exempt >= away) errors.push("Fog opt-out ignored");
+      wall.material = white;
+      env.cinematic = { taa: 0, toneMapping: "reinhard" };
+      draw();
+      const reinhard = pixel(400, 300)[0];
+      env.cinematic.toneMapping = "linear";
+      draw();
+      const linear = pixel(400, 300)[0];
+      if (linear - reinhard < 30) errors.push("Missing tone curve change");
+      optics = {
+        sharpNear,
+        blurFar,
+        blurNear,
+        sharpFar,
+        perspectiveNear,
+        low,
+        high,
+        away,
+        toward,
+        exempt,
+        reinhard,
+        linear,
+      };
+    }
     const result = {
-      responses, indirect, reflected, taaRevealError,
+      responses, indirect, reflected, taaRevealError, optics,
       graphics,
       palette,
       content,

@@ -15,6 +15,7 @@ uniform highp sampler2DShadow shadowMap;
 uniform mat4 invVP, vp, prevVP, lightVP;
 uniform vec3 sun, eye, haze;
 uniform vec2 pixel;
+uniform float curve;
 uniform float ao, rays, temporal, reflections, bounce, exposure, grade, ortho;
 uniform vec3 forward;
 vec3 world(vec2 p,float d){
@@ -28,7 +29,9 @@ vec3 project(vec3 w){
 float inside(vec2 p){return step(max(abs(p.x-.5),abs(p.y-.5)),.499);}
 vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
 vec3 displayRGB(vec3 linearRGB){
- vec3 rgb=pow(aces(max(linearRGB*exposure,vec3(0.))),vec3(1./2.2));
+ vec3 x=max(linearRGB*exposure,vec3(0.));
+ vec3 mapped=curve<1.5?aces(x):(curve<2.5?x/(1.+x):min(x,vec3(1.)));
+ vec3 rgb=pow(mapped,vec3(1./2.2));
  float luma=dot(rgb,vec3(.2126,.7152,.0722));
  return mix(rgb,(rgb-.45)*1.07+.45+(rgb-luma)*.12+mix(vec3(-.018,.006,.02),vec3(.022,.007,-.021),luma),grade);
 }
@@ -172,4 +175,55 @@ void main(){
    }
  }
  outColor=vec4(rgb,sqrt(max(0.,1.-d)));
+}`;
+
+// Read the sharp, temporally resolved colour. Never feed an already blurred image back into TAA.
+export const LENS_FRAG = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec2 uv;
+out vec4 outColor;
+uniform sampler2D history, depthMap;
+uniform vec4 lens; // focus distance, sharp half-width, aperture in output pixels, radius cap
+uniform vec3 camera; // near, far, orthographic
+uniform vec2 pixel;
+float axial(float d){
+ float t=clamp((d-.02)/.98,0.,1.);
+ return camera.z>.5 ? mix(camera.x,camera.y,t)
+  : camera.x*camera.y/max(mix(camera.y,camera.x,t),.000001);
+}
+float radius(float z){
+ float deviation=max(0.,abs(z-lens.x)-lens.y);
+ return min(lens.w,lens.z*deviation/max(.0001,camera.z>.5?lens.x:z));
+}
+void main(){
+ float d=texture(depthMap,uv).r;
+ vec3 center=texture(history,uv).rgb;
+ outColor=vec4(center,1.);
+ // Keep first-person overlays sharp. Ordinary world depth occupies [.02,1].
+ if(d<=.02)return;
+ float z=axial(d),r=radius(z);
+ if(r<.5)return;
+ vec3 sum=center*center;
+ float weights=1.;
+ // A stable per-pixel rotation breaks up repeated copies of bright edges.
+ float a=6.2831853*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+ vec2 dir=vec2(cos(a),sin(a));
+ // Gather in a disc, rejecting sharp foreground objects in a defocused background
+ // and preventing distant highlights from bleeding through nearer geometry.
+ for(int i=0;i<20;i++){
+   dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
+   float stepPx=r*sqrt((float(i)+.5)/20.);
+   vec2 p=uv+dir*stepPx*pixel;
+   float sampleD=texture(depthMap,p).r;
+   if(sampleD<=.02)continue;
+   float sz=axial(sampleD);
+   float edge=smoothstep(.01,.055,abs(sz-z)/max(.001,z));
+   float overlap=1.-smoothstep(-.5,.5,stepPx-radius(sz));
+   float weight=mix(1.,sz<z?overlap:0.,edge);
+   vec3 color=texture(history,p).rgb;
+   sum+=weight*color*color;
+   weights+=weight;
+ }
+ outColor.rgb=mix(center,sqrt(sum/weights),smoothstep(.5,1.5,r));
 }`;

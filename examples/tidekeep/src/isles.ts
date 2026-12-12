@@ -8,6 +8,7 @@ import {
   surfaceField,
   SpriteEmitter3D,
   desktopQuality,
+  cinematicPreset3D,
   type Scene3D,
 } from "@blackiron-studio/engine/three";
 import {
@@ -307,6 +308,8 @@ export class Board {
     cam.orthoHeight = 18;
     cam.setPosition(0, 27, 24).lookAt(0, 0, 0);
     env.quality = desktopQuality();
+    env.cinematic = { ...cinematicPreset3D("strategy"), taa: 0.46, bloom: 0.34 };
+    env.fogColor = 0xb5dcee;
     Object.assign(env, {
       sunColor: 0xffe2b2,
       sunIntensity: 2.86,

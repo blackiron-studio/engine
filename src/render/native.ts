@@ -1,3 +1,4 @@
+import { cinematicBloom3D } from "../three/cinematic.ts";
 import { Native3DEncoder } from "../three/native.ts";
 import type { RenderFrame3D } from "../three/scene.ts";
 // Native renderer backend. It does not draw; it packs each frame into one vertex buffer
@@ -468,7 +469,7 @@ export class NativeRenderer implements Renderer {
       }
     }
     const p = this.post;
-    p[POST.BLOOM] = post.bloom;
+    p[POST.BLOOM] = cinematicBloom3D(this.meshFrame?.environment, post.bloom);
     p[POST.THRESHOLD] = post.bloomThreshold;
     p[POST.PASSES] = Math.max(1, Math.round(post.bloomPasses));
     p[POST.VIGNETTE] = post.vignette;

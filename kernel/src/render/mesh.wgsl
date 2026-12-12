@@ -119,6 +119,28 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
     for(var i=0u;i<8u;i++){if(f32(i)>=u.flags.x){break;}let delta=u.points[i].xyz-v.position;let dist=length(delta);let range=u.points[i].w;let falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);let direction=delta/max(dist,0.0001);lighting+=u.ground.w*u.pointColors[i].rgb*falloff*max(dot(n,direction),0.0);color+=brdf(n,view,direction,u.pointColors[i].rgb*falloff,base,rough,metal,strand);}
     if(u.material.z>0.5){color=linear(palette*lighting);}
   }
-  color+=emission+base*v.glow;if(u.material.w>0.5){color=aces(color*max(0.01,u.eye.w));}
+  color+=emission+base*v.glow;
+  // Match WebGL's exponential height integral. The colour vectors store light RGB in xyz.
+  let air=vec4(u.pointColors[0].w,u.pointColors[1].w,u.pointColors[2].w,u.pointColors[3].w);
+  if(air.x>0.0 || air.y>0.0){
+    let axis=vec3(u.pointColors[5].w,u.pointColors[6].w,u.pointColors[7].w);
+    let ortho=dot(axis,axis)>0.5;
+    let ray=v.position-u.eye.xyz;
+    let distanceToEye=select(length(ray),max(0.0,dot(ray,axis)),ortho);
+    let dir=select(ray/max(0.0001,distanceToEye),axis,ortho);
+    let startY=v.position.y-dir.y*distanceToEye;
+    let dh=abs(dir.y*distanceToEye)*air.w;
+    let average=select((1.0-exp(-dh))/max(0.001,dh),1.0-0.5*dh,dh<0.001);
+    let density=air.y*exp(clamp((air.z-min(startY,v.position.y))*air.w,-30.0,10.0));
+    let opacity=1.0-exp(-distanceToEye*(air.x+density*average));
+    let phase=0.5775/pow(max(0.1225,1.4225-1.3*dot(dir,u.sun.xyz)),1.5);
+    color=mix(color,linear(u.fog.rgb)+u.sunColor.rgb*(u.pointColors[4].w*0.12*phase),opacity);
+  }
+  if(u.material.w>0.5){
+    let x=max(vec3(0.0),color*max(0.01,u.eye.w));
+    if(u.material.w<1.5){color=aces(x);}
+    else if(u.material.w<2.5){color=x/(vec3(1.0)+x);}
+    else{color=min(x,vec3(1.0));}
+  }
   let fog=clamp(1.0-exp(-max(0.0,u.fog.w)*length(u.eye.xyz-v.position)),0.0,1.0);color=mix(color,linear(u.fog.rgb),fog);color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));let opacity=select(1.0,alpha,u.flags.y>0.5);return vec4(color*opacity,opacity);
 }

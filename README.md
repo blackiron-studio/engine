@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.31.0** adds [cinematic rendering](docs/CINEMATIC.md) with depth-based camera focus, height fog, directional sun scattering, tone curves and four reusable presets. Try Tidekeep or open Lumen Salvage with `?studio=1`.
+
 **0.30.1** reduces WebGL2 temporal anti-aliasing trails behind moving objects. Existing scenes keep their configured temporal weight. The default remains 0.74.
 
 **0.30.0** adds [articulated physics, persistent mesh deformation and fracture](docs/DYNAMICS.md). Run `bun scripts/export-dynamics-lab.ts Dynamics-Lab.html` for the interactive offline lab.

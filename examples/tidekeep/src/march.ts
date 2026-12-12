@@ -8,6 +8,7 @@ import {
   Vec3,
   SpriteEmitter3D,
   desktopQuality,
+  cinematicPreset3D,
   type Scene3D,
 } from "@blackiron-studio/engine/three";
 import { Batch, brass, flagCloth, timber } from "./craft.ts";
@@ -91,6 +92,8 @@ export class March {
     this.view();
     Object.assign(env, {
       quality: desktopQuality(),
+      cinematic: cinematicPreset3D("strategy"),
+      fogColor: 0x777794,
       sunColor: 0xafc2eb,
       sunIntensity: 2.36,
       ambient: 0xb3b6cc,

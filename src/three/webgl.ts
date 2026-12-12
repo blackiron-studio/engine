@@ -1,3 +1,4 @@
+import { resolveCinematic3D } from "./cinematic.ts";
 import { surfaceCode } from "./material.ts";
 import { hiddenByBox } from "./world.ts";
 import { Film3D } from "./film.ts";
@@ -131,6 +132,9 @@ export class WebGL3DStage {
       "uSunDirection",
       "uSunColor",
       "uFogColor",
+      "uAir",
+      "uAirLight",
+      "uCurve",
       "uFogDensity",
       "uExposure",
       "uPointCount",
@@ -665,7 +669,9 @@ export class WebGL3DStage {
         drawCalls: 0,
         shadowDrawCalls: 0,
       };
-    const requested = this.floatTargets && (environment.quality === "high" || environment.quality === "cinematic");
+    const settings = resolveCinematic3D(environment, camera);
+    const requested = this.floatTargets && (environment.quality === "high" || environment.quality === "cinematic" ||
+      (environment.quality === undefined && (settings.lens !== undefined || environment.cinematic?.taa !== undefined)));
     if (requested) {
       this.enhanced ??= this.program(
         MESH3D_VERT,
@@ -740,7 +746,7 @@ export class WebGL3DStage {
     const fraction = Number.isFinite(scale) ? Math.max(0.5, Math.min(1, scale)) : 1;
     const worldWidth = Math.max(1, Math.round(width * fraction)),
       worldHeight = Math.max(1, Math.round(height * fraction));
-    if (this.film && !this.film.begin(worldWidth, worldHeight, frame, width, height)) {
+    if (this.film && !this.film.begin(worldWidth, worldHeight, frame, width, height, settings)) {
       this.film.destroy();
       this.film = undefined;
       this.floatTargets = false;
@@ -780,6 +786,9 @@ export class WebGL3DStage {
     color(u.uSunColor, environment.sunColor, Math.max(0, environment.sunIntensity));
     gl.uniform3f(u.uSunDirection, sun.x, sun.y, sun.z);
     color(u.uFogColor, environment.fogColor);
+    gl.uniform1f(u.uCurve, settings.curve);
+    const air = settings.air, view = camera.viewMatrix, ortho = camera.projection === "orthographic";
+    gl.uniform4f(u.uAirLight, air?.scattering ?? 0, ortho ? -view[2] : 0, ortho ? -view[6] : 0, ortho ? -view[10] : 0);
     gl.uniform1f(u.uFogDensity, Math.max(0, environment.fogDensity));
     gl.uniform1f(u.uExposure, Math.max(0.01, environment.exposure));
     gl.activeTexture(gl.TEXTURE6);
@@ -847,6 +856,8 @@ export class WebGL3DStage {
       frame.meshes.filter((m) => m.renderLayer !== "viewmodel"),
       frame.meshes.filter((m) => m.renderLayer === "viewmodel"),
     ];
+    let airEnabled = false;
+    gl.uniform4f(u.uAir, 0, 0, 0, 0);
     for (let layer = 0; layer < layers.length; layer++) {
       // Reserve the nearest depth band for viewmodels. This preserves their own
       // occlusion without clearing a multisampled depth target mid-pass (costly on tile GPUs).
@@ -887,6 +898,11 @@ export class WebGL3DStage {
         gl.uniform1f(u.uOpacity, Math.max(0, Math.min(1, material.opacity)));
         gl.uniform1i(u.uShading, material.shading === "unlit" ? 2 : material.shading === "lambert" ? 1 : 0);
         gl.uniform1f(u.uToneMapped, material.toneMapped ? 1 : 0);
+        if (air && airEnabled !== (material.fog !== false && layer === 0)) {
+          airEnabled = !airEnabled;
+          if (airEnabled) gl.uniform4f(u.uAir, air.haze, air.density, air.base, air.falloff);
+          else gl.uniform4f(u.uAir, 0, 0, 0, 0);
+        }
         gl.uniform1f(u.uFogDensity, material.fog === false ? 0 : Math.max(0, environment.fogDensity));
         gl.uniform3f(u.uLobe, surfaceCode(material.surfaceModel),
           Math.max(0, Math.min(1, material.surfaceStrength)), Math.max(0, material.thickness));
@@ -907,8 +923,8 @@ export class WebGL3DStage {
     }
     gl.depthRange(0, 1);
     if (this.film) {
-      this.film.finish(fbo, frame, eye, sun, this.lightMatrix);
-      stats.drawCalls++;
+      this.film.finish(fbo, frame, eye, sun, this.lightMatrix, settings);
+      stats.drawCalls += settings.lens ? 2 : 1;
     } else {
       // The multisampled scene is cleared every frame. Tile GPUs can discard
       // depth now, and the multisampled color after the resolve.

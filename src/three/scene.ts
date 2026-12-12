@@ -53,6 +53,8 @@ export class PointLight3D extends Node3D {
   }
 }
 export interface Environment3D {
+  /** Opt-in lens, tone curve and atmosphere. Explicit portable quality still wins. */
+  cinematic?: import("./cinematic.ts").Cinematic3D;
   /** Desktop WebGL enhancements. Missing float support falls back to the portable path. */
   occluders?: { min: Vec3; max: Vec3 }[];
   /** Render the world at this fraction of the output, then temporally resolve before UI. */

@@ -1,4 +1,4 @@
-import { SpriteEmitter3D, Weather3D, weatherPreset, desktopQuality, shadowResolution } from "@blackiron-studio/engine/three";
+import { SpriteEmitter3D, Weather3D, weatherPreset, desktopQuality, cinematicPreset3D, shadowResolution } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
 import { Node, VirtualSticks, type DrawContext } from "@blackiron-studio/engine/scene";
 import { NativePointerLockInput, PointerLockInput } from "@blackiron-studio/engine/input";
@@ -178,6 +178,7 @@ export class BreachScene extends Scene3D {
       exposure: 1.2,
       shadows: true,
       quality: desktopQuality(),
+      cinematic: cinematicPreset3D("action"),
       shadowMapSize: shadowResolution(),
       shadowFilter: "linear",
       shadowExtent: 34,

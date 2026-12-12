@@ -328,3 +328,22 @@ function tessellation(v: number, min: number): number {
     throw new RangeError(`Tessellation must be an integer from ${min} to 512`);
   return v;
 }
+
+/** Reuse dimensioned chamfers when building merged models. The caller owns any
+ * geometry it retains. Evicting a cache entry never invalidates a live mesh. */
+export class BeveledBoxCache3D {
+  private shapes = new Map<string, Geometry3D>();
+  constructor(readonly capacity = 128) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1) throw RangeError("Invalid bevel cache capacity");
+  }
+  get(width: number, height: number, depth: number, radius: number): Geometry3D {
+    const key = [width, height, depth, radius].join("/");
+    const found = this.shapes.get(key);
+    if (found && !found.disposed) return found;
+    const geometry = Geometry3D.beveledBox(width, height, depth, radius);
+    if (this.shapes.size >= this.capacity) this.shapes.delete(this.shapes.keys().next().value!);
+    this.shapes.set(key, geometry);
+    return geometry;
+  }
+  clear(): void { this.shapes.clear(); }
+}

@@ -191,6 +191,9 @@ uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uCurve;
+uniform vec4 uAir; // uniform extinction, layer density, base height, height falloff
+uniform vec4 uAirLight; // solar scatter and orthographic view direction
 uniform float uExposure;
 uniform int uPointCount;
 uniform vec4 uPointPositionRange[8];
@@ -293,16 +296,40 @@ bool pointData(int i,out vec3 delta,out float range,out vec3 radiance){
 vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
 // All modes finish in linear color so fog/post behavior stays consistent. Materials
 // that bypass tone mapping also bypass exposure, preserving authored palette values.
+// Analytic integral of an exponential layer. Start from the denser endpoint
+// to keep the exponential bounded for steep rays and near-horizontal views.
+vec3 atmosphere(vec3 color){
+  if(uAir.x<=0. && uAir.y<=0.)return color;
+  vec3 ray=vPosition-uEye;
+  bool parallel=dot(uAirLight.yzw,uAirLight.yzw)>.5;
+  float dist=parallel?max(0.,dot(ray,uAirLight.yzw)):length(ray);
+  vec3 dir=parallel?uAirLight.yzw:ray/max(.0001,dist);
+  float startY=vPosition.y-dir.y*dist;
+  float dh=abs(dir.y*dist)*uAir.w;
+  float average=dh<.001?1.-.5*dh:(1.-exp(-dh))/dh;
+  float density=uAir.y*exp(clamp((uAir.z-min(startY,vPosition.y))*uAir.w,-30.,10.));
+  float opacity=1.-exp(-dist*(uAir.x+density*average));
+  float phase=.5775/pow(max(.1225,1.4225-1.3*dot(dir,uSunDirection)),1.5);
+  vec3 light=linearColor(uFogColor)+uSunColor*(uAirLight.x*.12*phase);
+  return mix(color,light,opacity);
+}
 void finishColor(vec3 color){
+  color=atmosphere(color);
   #ifdef HDR
   if(uToneMapped<.5){
     vec3 y=clamp(color,0.,.999);
     // Invert the display curve for authored palette materials.
-    vec3 a=2.51-2.43*y,b=.03-.59*y;
-    color=(-b+sqrt(b*b+.56*a*y))/(2.*a*uExposure)+max(color-1.,vec3(0.));
+    if(uCurve<1.5){
+      vec3 a=2.51-2.43*y,b=.03-.59*y;
+      color=(-b+sqrt(b*b+.56*a*y))/(2.*a*uExposure)+max(color-1.,vec3(0.));
+    }else if(uCurve<2.5)color=y/((1.-y)*uExposure);
+    else color=color/uExposure;
   }
   #else
-  if(uToneMapped>0.5)color=aces(color*uExposure);
+  if(uToneMapped>0.5){
+    vec3 x=max(vec3(0.),color*uExposure);
+    color=uCurve<1.5?aces(x):(uCurve<2.5?x/(1.+x):min(x,vec3(1.)));
+  }
   #endif
   float fog=1.0-exp(-uFogDensity*length(uEye-vPosition));
   color=mix(color,linearColor(uFogColor),clamp(fog,0.0,1.0));

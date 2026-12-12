@@ -36,3 +36,4 @@ export * from "./model.ts";
 export * from "./articulation.ts";
 export * from "./deformation.ts";
 export * from "./fracture.ts";
+export * from "./cinematic.ts";
