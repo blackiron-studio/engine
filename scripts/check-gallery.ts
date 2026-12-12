@@ -155,7 +155,9 @@ for (const target of targets) {
     ],
     { stdout: "ignore", stderr: "ignore" },
   );
-  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), (process.env.GITHUB_ACTIONS ? 360000 : 45000) + frames * 125);
+  // A full Lumen playthrough takes about five minutes on a two-core software renderer.
+  const timeoutMs = (process.env.GITHUB_ACTIONS ? 900000 : 45000) + frames * 125;
+  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), timeoutMs);
   try {
     const check = await result.promise;
     let gzip = 0;
