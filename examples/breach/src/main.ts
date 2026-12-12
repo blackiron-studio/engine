@@ -1,4 +1,4 @@
-import { Weather3D, weatherPreset, desktopQuality,shadowResolution } from "@blackiron-studio/engine/three";
+import { SpriteEmitter3D, Weather3D, weatherPreset, desktopQuality, shadowResolution } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
 import { Node, VirtualSticks, type DrawContext } from "@blackiron-studio/engine/scene";
 import { NativePointerLockInput, PointerLockInput } from "@blackiron-studio/engine/input";
@@ -88,6 +88,11 @@ const DEFAULT_SETTINGS: Settings = {
 };
 export class BreachScene extends Scene3D {
   private weather!: Weather3D;
+  private steam: SpriteEmitter3D;
+  private vaporTime = 0;
+  private ventIndex = 0;
+  private readonly vents = [-5.12, 5.12].flatMap((x) => [-17.2, -6.4, 4.4, 12.5].map((z) => new Vec3(x, 0.065, z)));
+  private readonly draft = new Vec3();
   readonly state = new BreachRun();
   readonly look = new FirstPersonLook();
   readonly eye = new Vec3();
@@ -198,6 +203,9 @@ export class BreachScene extends Scene3D {
     const sky = this.world3D.findAll(Mesh3D).find((m) => m.name === "sky");
     if (sky) this.weather.setSky(sky);
     for (const layer of this.weather.meshes) this.world3D.add(layer);
+    this.steam = this.resources.own(this.world3D.add(new SpriteEmitter3D(this.camera3D, 80, 0x8db6ce, 188, "mist")));
+    this.steam.acceleration.set(0.06, 0.17, 0);
+    this.steam.material.opacity = 0.53;
     this.navigation = this.art.navigation();
     this.player = this.resources.own(
       new CharacterController3D(physicsWorld, {
@@ -876,6 +884,13 @@ export class BreachScene extends Scene3D {
     this.art.rotor.rotation.y += dt * (0.2 + s.relays.filter(Boolean).length * 0.85);
     this.art.animate(s.time);
     this.weather.advance(dt);
+    this.vaporTime += dt;
+    while (this.vaporTime >= 0.033) {
+      this.vaporTime -= 0.033;
+      const wind = this.weather.wind;
+      this.draft.set(wind.x * 0.2, 0.75, wind.z * 0.2);
+      this.steam.emit(this.vents[this.ventIndex++ % this.vents.length], this.draft, 1, 0.168, 1.65, 0.83);
+    }
     for (const r of this.art.relays) {
       const ring = r.children.find(
         (c) => c instanceof Mesh3D && c.geometry === this.art.ring,

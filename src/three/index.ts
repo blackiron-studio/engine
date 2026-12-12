@@ -25,3 +25,5 @@ export * from "./world.ts";
 export * from "./weather.ts";
 export * from "./auto-lod.ts";
 export * from "./surfaces.ts";
+export * from "./motion.ts";
+export * from "./secondary.ts";

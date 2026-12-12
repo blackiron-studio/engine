@@ -139,7 +139,7 @@ test("glTF morph clip and secondary UV data stay local to the animated instance"
         bufferView: 0,
         byteOffset: [0, 36, 72, 96][i],
       })),
-      meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_1: 2 }, targets: [{ POSITION: 1 }] }] }],
+      meshes: [{ extras: { targetNames: ["smile"] }, primitives: [{ attributes: { POSITION: 0, TEXCOORD_1: 2 }, targets: [{ POSITION: 1 }] }] }],
       nodes: [{ mesh: 0 }],
       animations: [{ samplers: [{ input: 3, output: 3 }], channels: [{ sampler: 0, target: { node: 0, path: "weights" } }] }],
     }),
@@ -152,6 +152,11 @@ test("glTF morph clip and secondary UV data stay local to the animated instance"
   const g = a.findAll(Mesh3D)[0].geometry;
   expect(g.uv1?.[2]).toBe(1);
   expect(g.positions[2]).toBe(0.5);
+  const face = a.findAll(Transform3D)[0];
+  face.setMorph("smile", 0.85);
+  a.prepareRender3D();
+  expect(g.positions[2]).toBeCloseTo(0.85);
+  expect(() => face.setMorph("bogus", 1)).toThrow();
   expect(b.findAll(Mesh3D)[0].geometry.positions[2]).toBe(0);
   a.dispose();
   b.dispose();

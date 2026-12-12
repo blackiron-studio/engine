@@ -556,7 +556,11 @@ export class WebGL3DStage {
       }
       gl.bindTexture(gl.TEXTURE_2D, gpu.bones);
       if (gpu.revision !== skin.revision) {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 8, skin.palette.length / 32, gl.RGBA, gl.FLOAT, skin.palette);
+        // A newly created texture, restored context or skipped frame needs all rows.
+        const contiguous = gpu.revision >= 0 && skin.revision === gpu.revision + 1;
+        const first = contiguous ? skin.firstRow ?? 0 : 0;
+        const end = contiguous ? skin.endRow ?? skin.palette.length / 32 : skin.palette.length / 32;
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, first, 8, end-first, gl.RGBA, gl.FLOAT, skin.palette, first*32);
         gpu.revision = skin.revision;
       }
     }

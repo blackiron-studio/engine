@@ -22,6 +22,13 @@ export function slerp(a: ArrayLike<number>, b: ArrayLike<number>, t: number): Qu
 /** glTF-compatible transform node. Euler nodes elsewhere retain their existing behavior. */
 export class Transform3D extends Node3D {
   morphWeights: number[] = [];
+  morphNames: string[] = [];
+  /** Resolve named glTF blend shapes without relying on exporter ordering. */
+  setMorph(name: string, value: number): void {
+    const index = this.morphNames.indexOf(name);
+    if (index < 0 || !Number.isFinite(value)) throw RangeError("Invalid morph " + name);
+    this.morphWeights[index] = value;
+  }
   quaternion: Quaternion = [0, 0, 0, 1];
   matrix: Mat4 | null = null;
   protected override composeLocal(): void {
@@ -185,8 +192,11 @@ export class AnimationPlayer3D extends Node3D {
     if (!this.playing) this.onFinished?.();
   }
 }
-/** Four-weight CPU skinning. Portable across renderers; each instance owns its deformed geometry. */
+/** Four influences per vertex. WebGL2 consumes changed palette rows, CPU hosts receive deformed vertices. */
 export class Skin3D {
+  private readonly inverse = mat4Identity();
+  private readonly combined = mat4Identity();
+  private readonly scratch = Array.from({length: 4}, () => new Float64Array(8));
   private readonly basePositions: Float32Array;
   private readonly baseNormals: Float32Array;
   private readonly matrices: Mat4[];
@@ -228,27 +238,43 @@ export class Skin3D {
     this.mesh.geometry.skin!.enabled = false;
   }
   update(gpu = false): void {
-    const inv = mat4Identity();
-    if (!mat4Invert(inv, this.mesh.updateWorldMatrix())) throw new Error("Singular skin transform");
+    const inv = this.inverse;
+    if (!mat4Invert(inv, this.mesh.updateWorldMatrix(), this.scratch)) throw new Error("Singular skin transform");
+    const skin = this.mesh.geometry.skin!;
+    const useGPU = gpu && this.joints.length <= 2048;
+    let first = this.joints.length, end = 0;
     for (let i = 0; i < this.joints.length; i++) {
       const m = this.matrices[i];
-      mat4Multiply(m, this.joints[i].updateWorldMatrix(), this.inverseBind[i]);
-      mat4Multiply(m, inv, m);
-      if (!mat4Invert(this.normals[i], m)) throw new Error("Singular joint transform");
+      mat4Multiply(this.combined, this.joints[i].updateWorldMatrix(), this.inverseBind[i]);
+      mat4Multiply(m, inv, this.combined);
+      const offset = i * 32;
+      if (useGPU && skin.enabled) {
+        let c = 0;
+        while (c < 16 && skin.palette[offset+c] === m[c]) c++;
+        if (c === 16) continue;
+      }
+      if (!mat4Invert(this.normals[i], m, this.scratch)) throw new Error("Singular joint transform");
+      if (useGPU) {
+        first = Math.min(first, i);
+        end = i+1;
+      }
     }
-    const skin = this.mesh.geometry.skin!;
-    if (gpu && this.joints.length <= 2048) {
+    if (useGPU) {
       if (!skin.enabled) {
         this.mesh.geometry.positions.set(this.basePositions);
         this.mesh.geometry.normals.set(this.baseNormals);
         this.mesh.geometry.touch(false);
       }
       skin.enabled = true;
-      for (let j = 0; j < this.joints.length; j++) {
-        skin.palette.set(this.matrices[j], 32 * j);
-        skin.palette.set(this.normals[j], 32 * j + 16);
+      if (end > first) {
+        for (let j = first; j < end; j++) {
+          skin.palette.set(this.matrices[j], 32 * j);
+          skin.palette.set(this.normals[j], 32 * j + 16);
+        }
+        skin.firstRow = first;
+        skin.endRow = end;
+        skin.revision++;
       }
-      skin.revision++;
       return;
     }
     skin.enabled = false;

@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.28.0** adds [characters and animation](docs/CHARACTERS.md). Open Lumen Salvage with `?studio=1` to pose Pip, inspect a crossfade frame by frame or test the scarf in different winds.
+
 **0.27.0** adds [detailed worlds](docs/DETAILED-WORLDS.md). Press **F** in Lumen Salvage to explore beyond the courtyard. Press **G** in Lumen or Signal Breach to change the weather.
 
 **0.26.0** adds optional HDR rendering for WebGL2, GPU skinning, world streaming helpers and an offline scene editor. See the [graphics guide](docs/GRAPHICS-0.26.md) for quality settings, asset import and measured frame times.

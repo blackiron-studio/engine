@@ -216,12 +216,14 @@ async function run(): Promise<void> {
     const joint = scene.world3D.add(new Node3D());
     joint.position.set(0.35, 0.25, 0);
     const attributes = new Float32Array((actor.geometry.positions.length / 3) * 4);
+    const secondJoint = scene.world3D.add(new Node3D());
+    secondJoint.position.copy(joint.position);
     const skin = new Skin3D(
       actor,
-      [joint],
-      [mat4Identity()],
-      attributes,
-      attributes.map((_, i) => +(i % 4 === 0)),
+      [joint, secondJoint],
+      [mat4Identity(), mat4Identity()],
+      attributes.map((_, i) => +(i % 4 === 1)),
+      attributes.map((_, i) => (i % 4 < 2 ? 0.5 : 0)),
     );
     skin.update(false);
     draw();
@@ -230,6 +232,29 @@ async function run(): Promise<void> {
     skin.update(true);
     draw();
     compareDepth(cpuPixels, "WebGL GPU and CPU skinning differ");
+    // Change the second row, then skip the draw between two independent edits.
+    secondJoint.y -= 0.5;
+    skin.update(true);
+    draw();
+    const partial = new Uint8Array(cpuPixels.length);
+    gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, partial);
+    joint.x -= 0.5;
+    skin.update(true);
+    secondJoint.y += 0.5;
+    skin.update(true);
+    draw();
+    const resumed = new Uint8Array(cpuPixels.length);
+    gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, resumed);
+    skin.update(false);
+    draw();
+    compareDepth(resumed, "Missed a palette edit across skipped draws");
+    joint.x += 0.5;
+    secondJoint.y -= 0.5;
+    skin.update(false);
+    draw();
+    compareDepth(partial, "Second-row update did not match CPU skinning");
+    secondJoint.y += 0.5;
+    skin.update(true);
     // Exercise many independent poses with non-rigid weights and a shared source mesh.
     const rigs: Skin3D[] = [];
     const shell = Geometry3D.sphere(0.23, 24, 16),
@@ -258,6 +283,9 @@ async function run(): Promise<void> {
       });
       draw();
     }
+    const revision = rigs[0].mesh.geometry.skin!.revision;
+    rigs[0].update(true);
+    if (rigs[0].mesh.geometry.skin!.revision !== revision) errors.push("Stationary skin uploaded again");
     const crowd = { ...renderer.stats3D };
     if (crowd.meshes < 65) errors.push("Missing GPU skinning instances");
     scene.environment.resolutionScale = 0.72;

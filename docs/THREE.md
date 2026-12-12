@@ -1,5 +1,7 @@
 # Basic 3D in Blackiron
 
+See [Characters and animation](CHARACTERS.md) for the 0.28 motion state machine, skinning, limb IK, morph targets, cloth and particles.
+
 See [Detailed worlds](DETAILED-WORLDS.md) for 0.27 mesh LOD, vegetation, water, weather, streaming and decals.
 
 For the WebGL2 High and Cinematic presets, animation tools and world streaming, see the [0.26 graphics guide](GRAPHICS-0.26.md).

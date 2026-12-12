@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.0 — Characters and animation (2026-12-12)
+
+- WebGL2 now skips stationary joint uploads and updates the changed span of each bone texture. CPU deformation remains available.
+- Added motion states with interruptible crossfades and timed events, two-bone rig controls, named glTF morph targets and procedural blend shapes.
+- Added constrained cloth, damped springs and pooled billboard particles for sparks, rings and mist.
+- Lumen Salvage features Pip, a playable fox courier, and an interactive [character studio](docs/CHARACTERS.md). Signal Breach adds wind-driven steam.
+
 ## 0.27.0 — Detailed worlds (2026-12-12)
 
 - Generate shared mesh detail levels for static scenery and select them by projected screen size.

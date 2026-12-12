@@ -87,7 +87,7 @@ interface Gltf {
     alphaCutoff?: number;
     extensions?: { KHR_materials_unlit?: object };
   }[];
-  meshes?: { primitives: Primitive[]; weights?:number[] }[];
+  meshes?: { primitives: Primitive[]; weights?:number[]; extras?:{targetNames?:unknown} }[];
   nodes?: GltfNode[];
   skins?: { joints: number[]; inverseBindMatrices?: number }[];
   animations?: {
@@ -747,6 +747,10 @@ export async function loadGltf(
               const count = index(meshes, n.mesh, "mesh")[0]?.targets.length ?? 0;
               const weights = n.weights ?? json.meshes![n.mesh].weights ?? new Array(count).fill(0);
               node.morphWeights = Array.from(finite(weights, count, "morph weights"));
+              const names = json.meshes![n.mesh].extras?.targetNames;
+              node.morphNames = Array.from({ length: count }, (_, i) =>
+                Array.isArray(names) && typeof names[i] === "string" ? names[i] : String(i),
+              );
             }
             return node;
           });

@@ -1,5 +1,7 @@
 # Lumen Salvage
 
+Play as Pip, a fox courier with a five-joint tail and simulated scarf. Add `?studio=1` to the browser URL to open [Character Studio](../../docs/CHARACTERS.md). Drag to turn Pip, combine motions and expressions, or step through the animation. **Play Lumen** returns to the game title.
+
 A 3D courtyard adventure combining procedural scenery with an animated Blender model. Recover six energy cores, avoid the patrol drones and return to the central beacon. Each recovered core lights a permanent channel on the sundial. The flowering trees thin when they obscure the courier.
 
 The courtyard streams an animated clockwork bird from `assets/sunbird.glb`. Look for wind in the flowering branches, ripples in the shallows and the pilot’s simulated scarf. Try `?quality=cinematic` for full effects or `?quality=portable` to reduce GPU time. See the [graphics guide](../../docs/GRAPHICS-0.26.md).

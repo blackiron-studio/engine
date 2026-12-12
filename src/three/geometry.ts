@@ -8,7 +8,7 @@ export class Geometry3D {
   readonly indices: Uint32Array;
   readonly uvs: Float32Array;
   /** Optional per-instance joint palette. The CPU path leaves enabled false. */
-  skin?: { indices:Float32Array; weights:Float32Array; palette:Float32Array; enabled:boolean; revision:number };
+  skin?: { indices:Float32Array; weights:Float32Array; palette:Float32Array; enabled:boolean; revision:number; firstRow?:number; endRow?:number };
   uv1?: Float32Array;
   version = 1;
   uvVersion = 1;

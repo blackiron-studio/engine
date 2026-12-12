@@ -1,6 +1,7 @@
+import { CourierStudio } from "./studio.ts";
+import { Courier } from "./courier.ts";
 import { wilds } from "./wilds.ts";
 import { orchard } from "./orchard.ts";
-import { Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality,Ribbon3D,WorldStream3D,loadGltf,computeNormals,twoBoneIK,shadowResolution } from "@blackiron-studio/engine/three";
 import { sundial } from "./garden.ts";
 import { createSceneRegistry, parseSceneDocument } from "@blackiron-studio/engine/content";
 import gateDocument from "../assets/scenes/main.blackiron.json";
@@ -16,6 +17,8 @@ import {
 } from "@blackiron-studio/engine/scene";
 import {
   Scene3D,
+  Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality, SpriteEmitter3D,
+  WorldStream3D, loadGltf, computeNormals, shadowResolution,
   Node3D,
   Mesh3D,
   Geometry3D,
@@ -79,10 +82,11 @@ export class SalvageScene extends Scene3D {
   private help?: Label;
   private scoutHeight = 3.17;
   private readonly launchTour = typeof location !== "undefined" && new URLSearchParams(location.search).get("explore") === "1";
-  private hero = new Node3D();
+  private hero = new Courier();
+  private motes!: SpriteEmitter3D;
+  private cheers = 0;
   private cores: Node3D[] = [];
   private drones: Node3D[] = [];
-  private rotor!: Mesh3D;
   private beacon!: Material3D;
   private status!: Label;
   private energy!: Label;
@@ -97,7 +101,6 @@ export class SalvageScene extends Scene3D {
   private readonly direction = new Vec3();
   private readonly shake = new CameraShake3D("lumen");
   private readonly debris = new Particles3D(160, "lumen-debris");
-  private readonly legs: Node3D[] = [];
   private readonly coreMarkers: Mesh3D[] = [];
   private readonly hullBars: Graphics2D[] = [];
   private contact!: Mesh3D;
@@ -106,11 +109,7 @@ export class SalvageScene extends Scene3D {
   private notification!: Label;
   private noticeTime = 0;
   private garden!: ReturnType<typeof sundial>;
-  private scarf!: Ribbon3D;
-  private arms: { root: Vec3; elbow: Mesh3D; hand: Mesh3D; links: Mesh3D[] }[] = [];
-  private scarfWind = new Vec3();
   private readonly canopies: { x: number; z: number; crowns: Mesh3D[] }[] = [];
-  private stride = 0;
   private moving = 0;
   private lastLanding = -1;
   private dash = false;
@@ -336,37 +335,15 @@ export class SalvageScene extends Scene3D {
       birds.focus(0, 0, 0);
     }
     this.garden = sundial(w, m.brass, m.stone);
-    // An articulated courier built entirely from primitives.
-    w.add(this.hero);
+    w.add(this.resources.own(this.hero));
+    this.motes = this.resources.own(w.add(new SpriteEmitter3D(this.camera3D, 112, 0xffcb65, "lumen sparks")));
+    this.motes.stretch = 0.13;
+    this.hero.machine.onEvent = (marker) => {
+      if (marker === "step") this.motes.emit(new Vec3(this.state.x, 0.085, this.state.z), new Vec3(0, 0.45, 0), 3, 0.5, 0.36, 0.115);
+    };
     this.contact = this.mesh(w, Geometry3D.ring(0.65, 0.56), palette.teal, 0, 0.045, 0);
     this.contact.castShadow = false;
     this.contact.material = new Material3D({ unlit: true, toneMapped: false });
-    this.box(this.hero, 0, 0.7, 0, 0.7, 0.75, 0.54, palette.teal);
-    this.box(this.hero, 0, 0.8, -0.32, 0.44, 0.35, 0.2, palette.gold);
-    this.mesh(this.hero, this.sphere(0.42), palette.stone, 0, 1.4, 0);
-    this.box(this.hero, 0, 1.4, 0.35, 0.56, 0.2, 0.12, palette.dark);
-    for (const x of [-0.17, 0.17]) this.box(this.hero, x, 1.42, 0.42, 0.08, 0.07, 0.03, 0xb6fff0);
-    for (const x of [-0.22, 0.22]) {
-      const leg = this.hero.add(new Node3D());
-      leg.x = x;
-      this.box(leg, 0, 0.2, 0, 0.22, 0.4, 0.3, palette.dark);
-      this.box(leg, 0, 0.08, 0.1, 0.27, 0.16, 0.43, palette.stone);
-      this.legs.push(leg);
-    }
-    for (const x of [-0.49, 0.49]) {
-      const root = new Vec3(x, 0.94, 0);
-      this.mesh(this.hero, this.sphere(0.156), palette.stone, x, 0.94, 0);
-      const hand = this.mesh(this.hero, this.sphere(0.135), palette.stone, x, 0.48, 0);
-      const elbow = this.mesh(this.hero, this.sphere(0.1), palette.gold, x, 0.72, 0);
-      const links = [0, 1].map(() => this.mesh(this.hero, this.cylinder(0.072, 1), palette.dark, x, 0.7, 0));
-      this.arms.push({ root, elbow, hand, links });
-    }
-    this.mesh(this.hero, this.torus(0.39, 0.073), 0xcf3c29, 0, 1.12, 0).rotation.x = Math.PI / 2;
-    this.scarf = this.hero.add(new Ribbon3D(0.25, 1.14, new Material3D({ color: 0xe54a32, doubleSided: true })));
-    this.scarf.setPosition(0.21, 1.04, -0.29);
-    for (const x of [-0.17, 0.17]) this.mesh(this.hero, this.torus(0.118, 0.027), palette.gold, x, 1.42, 0.42);
-    this.rotor = this.box(this.hero, 0, 1.98, 0, 1, 0.045, 0.11, palette.gold);
-    this.box(this.hero, 0, 1.8, 0, 0.06, 0.4, 0.06, palette.dark);
     for (const [i, p] of CORES.entries()) {
       const root = w.add(new Node3D());
       root.position.set(p[0], 1, p[1]);
@@ -927,13 +904,17 @@ export class SalvageScene extends Scene3D {
     const event = stepSalvage(this.state, dx, dz, this.jump, dt, { dash: this.dash });
     this.jump = this.dash = false;
     this.moving = Math.min(1, Math.hypot(this.state.x - beforeX, this.state.z - beforeZ) / Math.max(0.001, dt * 5.4));
-    this.stride += dt * this.moving * 13;
     if (v.x || v.y) this.hero.rotation.y = Math.atan2(dx, dz);
-    if (event.dashed) this.app.audio.play("dash");
+    if (event.dashed) {
+      this.app.audio.play("dash");
+      this.motes.emit(new Vec3(beforeX, 0.69, beforeZ), new Vec3(0, 1, 0), 22, 1.35, 0.49, 0.21);
+    }
     if (this.state.dashRemaining > 0) {
       this.debris.burst({ x: this.state.x, y: 0.3, z: this.state.z, color: palette.teal, count: 1, speed: 0.6, lifetime: 0.25, size: 0.12 });
     }
     for (const i of event.collected) {
+      this.cheers = 0.95;
+      this.motes.emit(new Vec3(CORES[i][0], 1, CORES[i][1]), new Vec3(0, 1.1, 0), 44, 1.75, 0.95, 0.19);
       this.cores[i].visible = false;
       this.coreMarkers[i].visible = false;
       this.debris.burst({ x: CORES[i][0], y: 1.1, z: CORES[i][1], color: palette.gold, count: 22, speed: 3.3 });
@@ -971,33 +952,21 @@ export class SalvageScene extends Scene3D {
     this.weather.advance(dt);
     this.meadow.focus(s.x, s.z, 2, 1);
     this.garden(t, s.collected);
-    this.scarf.simulate(dt, this.scarfWind.set(Math.sin(t * 7) * 4, -6 + Math.cos(t * 9) * 3, -5 - this.moving * 19));
-    this.scarf.rotation.y = Math.sin(t * 4) * 0.2;
     this.hero.position.set(s.x, s.y, s.z);
     const landing = Math.max(0, 1 - (t - this.lastLanding) / 0.23);
     this.hero.setScale(1 + 0.08 * landing, 1 - 0.16 * landing, 1 + 0.08 * landing);
     this.contact.position.set(s.x, 0.05, s.z);
     this.contact.setScale(1 + s.y * 0.1);
-    for (let i = 0; i < this.legs.length; i++) {
-      this.legs[i].z = Math.sin(this.stride + i * Math.PI) * 0.18 * this.moving;
-      this.legs[i].y = Math.max(0, Math.cos(this.stride + i * Math.PI)) * 0.08 * this.moving;
-    }
-    for (const { root, elbow, hand, links } of this.arms) {
-      const swing = Math.sign(root.x) * this.moving * Math.sin(this.stride);
-      const target = new Vec3(root.x * 1.16, 0.52 + 0.17 * Math.abs(swing) + 0.18 * Math.min(1, s.y), 0.08 + swing * 0.32);
-      const pose = twoBoneIK(root, target, new Vec3(root.x * 2, 0.68, -0.6), 0.29, 0.27);
-      elbow.position.copy(pose.joint);
-      hand.position.copy(pose.end);
-      const points = [root, pose.joint, pose.end];
-      for (const [i, link] of links.entries()) {
-        const delta = points[i + 1].clone().sub(points[i]);
-        link.position.copy(points[i]).lerp(points[i + 1], 0.5);
-        link.scale.y = delta.length;
-        link.rotation.set(Math.atan2(delta.z, delta.y), 0, -Math.asin(Math.max(-1, Math.min(1, delta.x / delta.length))));
-      }
-    }
+    this.cheers = Math.max(0, this.cheers - dt);
+    const motion =
+      s.dashRemaining > 0 ? "dash" :
+      s.y > 0.015 ? "jump" :
+      landing > 0.15 ? "land" :
+      this.moving > 0.1 ? "run" :
+      this.cheers > 0 ? "wave" : "idle";
+    const face = s.invulnerable > 0 ? "surprise" : this.cheers > 0 ? "grin" : "bright";
+    this.hero.pose(dt, motion, face, this.weather.wind.x);
     this.hero.visible = s.invulnerable <= 0 || Math.floor(t * 12) % 2 === 0;
-    this.rotor.rotation.y = t * 14;
     for (let i = 0; i < this.cores.length; i++) {
       this.cores[i].position.y = 1 + Math.sin(t * 2 + i) * 0.16;
       this.cores[i].rotation.y = t * 0.8 + i;
@@ -1073,5 +1042,11 @@ export default async function main(app: App): Promise<void> {
     duration: 0.6,
     volume: 0.3,
   });
-  app.scenes.change(new SalvageScene());
+  const play = () => app.scenes.change(new SalvageScene());
+  if (
+    typeof document !== "undefined" &&
+    (new URLSearchParams(location.search).get("studio") === "1" || document.documentElement.hasAttribute("data-courier-studio"))
+  ) {
+    app.scenes.change(new CourierStudio(play));
+  } else play();
 }
