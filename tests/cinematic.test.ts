@@ -35,10 +35,10 @@ test("legacy values survive overrides including explicit zero and disabled lens"
     e = s.environment,
     c = s.collectFrame3D().camera;
   e.temporalWeight = 0.67;
-  expect(resolveCinematic3D(e, c)).toEqual({ taa: 0.67, curve: 1, air: undefined, lens: undefined });
+  expect(resolveCinematic3D(e, c)).toEqual({ taa: 0.67, curve: 1, fxaa: false, air: undefined, lens: undefined });
   e.cinematic = { taa: 0, bloom: 0, depthOfField: { focus: 3, strength: 0 }, atmosphere: false };
   expect(cinematicBloom3D(e, 1)).toBe(0);
-  expect(resolveCinematic3D(e, c)).toEqual({ taa: 0, curve: 1, air: undefined, lens: undefined });
+  expect(resolveCinematic3D(e, c)).toEqual({ taa: 0, curve: 1, fxaa: false, air: undefined, lens: undefined });
   e.cinematic = cinematicPreset3D("action");
   expect(cinematicBloom3D(e, 0.43)).toBe(0.43);
   expect(resolveCinematic3D(e, c).taa).toBe(0.67);
@@ -98,4 +98,23 @@ test("bevel cache shares live shapes, bounds retention and leaves ownership with
   expect(box()).not.toBe(second);
   cache.clear();
   expect(() => new BeveledBoxCache3D(0)).toThrow();
+});
+
+test("FXAA and no AA suppress jitter without changing lens, bloom or stored TAA weight", () => {
+  const scene = new Scene3D(),
+    env = scene.environment,
+    camera = scene.collectFrame3D().camera;
+  const settings = (env.cinematic = cinematicPreset3D("portrait") as Cinematic3D);
+  const original = resolveCinematic3D(env, camera);
+  expect(original.taa).toBe(0.74);
+  for (const antiAliasing of ["fxaa", "none", "taa"] as const) {
+    settings.antiAliasing = antiAliasing;
+    const frame = resolveCinematic3D(env, camera);
+    expect(frame.fxaa).toBe(antiAliasing === "fxaa");
+    expect(frame.taa).toBe(antiAliasing === "taa" ? 0.74 : 0);
+    expect(frame.lens).toEqual(original.lens);
+    expect(cinematicBloom3D(env, 0)).toBe(0.35);
+  }
+  settings.antiAliasing = "invalid" as Cinematic3D["antiAliasing"];
+  expect(() => resolveCinematic3D(env, camera)).toThrow(RangeError);
 });

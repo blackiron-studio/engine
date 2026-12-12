@@ -341,16 +341,72 @@ async function run(): Promise<void> {
       draw();
       const clear = pixel(400, 300);
       scene.environment.temporalWeight = 0.74;
+      for (let i = 0; i < 5; i++) draw();
       moving.x = 0;
       draw();
       const covered = pixel(400, 300);
       if (Math.abs(clear[1] - covered[1]) < 45) errors.push("Insufficient motion test contrast");
+      for (let i = 0; i < 5; i++) draw();
       moving.x = 6;
       draw();
       const revealed = pixel(400, 300);
       taaRevealError = Math.max(...revealed.map((v, i) => Math.abs(v - clear[i])));
       if (taaRevealError > 4)
         errors.push("TAA trail on revealed background " + [clear, covered, revealed].join(" / "));
+    }
+    let stability: Record<string, number> | undefined;
+    if (info && "hdr" in info && info.hdr) {
+      // High contrast bars thinner than two pixels, tilted to cross both
+      // jitter phases. Zero change alone would also pass with AA disabled.
+      scene.world3D.clear();
+      const camera = scene.camera3D,
+        env = scene.environment;
+      camera.setPosition(0, 0, 4).lookAt(0, 0, 0);
+      camera.projection = "orthographic";
+      camera.orthoHeight = 6;
+      const black = new Material3D({ color: 0x000000, unlit: true });
+      const white = new Material3D({ color: 0xffffff, unlit: true });
+      scene.world3D.add(new Mesh3D(cube, black)).setScale(8, 6, 0.01);
+      for (let i = -25; i <= 25; i++) {
+        const bar = scene.world3D.add(new Mesh3D(cube, white));
+        bar.setScale(0.014, 2, 0.01).setPosition(i * 0.041, 0, 0.02);
+        bar.rotation.z = 0.27;
+      }
+      const crop = () => {
+        draw();
+        const data = new Uint8Array(128 * 64 * 4);
+        gl.readPixels(336, 268, 128, 64, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        return data;
+      };
+      const count = (a: Uint8Array, b: Uint8Array) => {
+        let n = 0;
+        for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) >= 10) n++;
+        return n;
+      };
+      env.cinematic = { antiAliasing: "none", taa: 0.74 };
+      const off = crop();
+      env.cinematic.antiAliasing = "taa";
+      for (let i = 0; i < 5; i++) draw();
+      const fixed = crop(),
+        smoothed = count(fixed, off);
+      let changed = 0;
+      for (let i = 0; i < 4; i++) changed += count(crop(), fixed);
+      if (changed > 8 || smoothed < 200) errors.push("Unstable or inactive TAA " + [changed, smoothed]);
+      // Pan to disjoint content then return and verify a fresh stationary pair.
+      camera.setPosition(2.5, 0, 4).lookAt(2.5, 0, 0);
+      const pan = crop();
+      if (pan.some((v, i) => i % 4 === 0 && v > 15)) errors.push("Stale history after pan");
+      camera.setPosition(0, 0, 4).lookAt(0, 0, 0);
+      for (let i = 0; i < 5; i++) draw();
+      if (count(crop(), fixed) > 8) errors.push("TAA did not settle after pan");
+      env.cinematic.antiAliasing = "fxaa";
+      const fx = crop(),
+        fxaaSmoothed = count(fx, off);
+      if (fxaaSmoothed < 200 || count(fx, crop()) !== 0 || pixel(40, 570)[1] < 200) errors.push("FXAA regression");
+      env.cinematic.antiAliasing = "none";
+      if (count(off, crop()) !== 0) errors.push("AA toggle retained history");
+      env.cinematic = undefined;
+      stability = { changed, smoothed, fxaaSmoothed };
     }
     let optics: Record<string, number> | undefined;
     if (info && "hdr" in info && info.hdr) {
@@ -441,7 +497,7 @@ async function run(): Promise<void> {
       };
     }
     const result = {
-      responses, indirect, reflected, taaRevealError, optics,
+      responses, indirect, reflected, taaRevealError, stability, optics,
       graphics,
       palette,
       content,

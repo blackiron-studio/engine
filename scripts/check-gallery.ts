@@ -155,8 +155,10 @@ for (const target of targets) {
     ],
     { stdout: "ignore", stderr: "ignore" },
   );
-  // A full Lumen playthrough takes about five minutes on a two-core software renderer.
-  const timeoutMs = (process.env.GITHUB_ACTIONS ? 900000 : 45000) + frames * 125;
+  // Tidekeep can exceed 15 minutes on a two-core software rasterizer.
+  // Keep the full resolution, simulation checks and frame count on CI.
+  const ciTimeout = target === "examples/tidekeep" ? 1_800_000 : 900_000;
+  const timeoutMs = (process.env.GITHUB_ACTIONS ? ciTimeout : 45_000) + frames * 125;
   const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), timeoutMs);
   try {
     const check = await result.promise;

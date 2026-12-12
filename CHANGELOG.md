@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.1 — Temporal stability (2026-12-12)
+
+- Stabilized fine details in stationary WebGL2 HDR views with paired subpixel samples and per-pixel motion rejection. Moving cameras use smaller offsets and reproject onto the unjittered history grid.
+- Added [FXAA and explicit anti-aliasing controls](docs/CINEMATIC.md#anti-aliasing). Existing temporal settings still work. Stationary TAA uses eight extra bytes per output pixel.
+- Added pixel checks for static edge coverage, moving objects, camera pans and switching between TAA, FXAA and no AA.
+- Increased the Tidekeep gallery timeout on software-rendered CI workers while retaining full resolution and the same playthrough.
+
 ## 0.31.0 — Cinematic rendering (2026-12-12)
 
 - Added [per-scene cinematic settings](docs/CINEMATIC.md) and strategy, portrait, landscape and action presets. Existing scenes retain their defaults.

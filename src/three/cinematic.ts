@@ -24,6 +24,8 @@ export interface Atmosphere3D {
   scattering?: number;
 }
 export interface Cinematic3D {
+  /** Optional WebGL2 HDR method. FXAA and none suppress temporal jitter and history. */
+  antiAliasing?: "taa" | "fxaa" | "none";
   taa?: number;
   bloom?: number;
   toneMapping?: "aces" | "reinhard" | "linear";
@@ -81,6 +83,8 @@ export function resolveCinematic3D(env: Environment3D, camera: Camera3D) {
   const options = env.cinematic;
   const tone = options?.toneMapping ?? "aces";
   if (tone !== "aces" && tone !== "reinhard" && tone !== "linear") throw RangeError("Invalid tone mapping");
+  const aa = options?.antiAliasing ?? "taa";
+  if (aa !== "taa" && aa !== "fxaa" && aa !== "none") throw RangeError("Invalid anti-aliasing method");
   const taa =
     options?.taa === undefined
       ? Math.min(0.94, Math.max(0, env.temporalWeight ?? 0.74))
@@ -104,7 +108,8 @@ export function resolveCinematic3D(env: Environment3D, camera: Camera3D) {
         }
       : undefined;
   return {
-    taa,
+    taa: aa === "taa" ? taa : 0,
+    fxaa: aa === "fxaa",
     lens,
     curve: tone === "aces" ? 1 : tone === "reinhard" ? 2 : 3,
     air: air

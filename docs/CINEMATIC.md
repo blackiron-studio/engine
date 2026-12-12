@@ -37,6 +37,21 @@ env.cinematic = {
 | `landscape` | Moderate depth blur and low-lying mist | Elevated outdoor cameras |
 | `action` | Light haze and no lens blur, preserving the game's TAA and bloom settings | Signal Breach and Lumen Salvage gameplay |
 
+## Anti-aliasing
+
+The default WebGL2 HDR path uses temporal anti-aliasing (TAA). To compare it with single-frame FXAA without changing the lens, bloom or stored temporal weight, switch the method on the same scene.
+
+```ts
+env.cinematic = { ...env.cinematic, antiAliasing: "fxaa" };
+// Other values are "taa" and "none".
+```
+
+- **TAA** uses a symmetric pair of subpixel samples when the camera is fixed. The renderer compares each pixel with the same sample position two frames earlier. If its color or depth changes, it rejects the pair and flags that sample so the following frame cannot reuse it. Allow four frames to settle. The two samples are weighted equally for stable coverage. Lowering `taa` below 0.74 reduces the sampling radius. A zero weight still disables TAA, including on the strategy preset.
+- **Moving cameras** use a smaller four-position pattern, reprojection onto the unjittered grid, depth checks and neighborhood clipping. Here `taa` controls the history weight. Rapid movement, thin boundaries in depth blur and effects that change between samples can still shimmer. Reprojection has no per-object motion vectors.
+- **FXAA** filters high-contrast edges in display space before the lens and HUD. It uses no jitter or previous frames. It can soften fine textures. **None** disables both methods.
+
+Stationary TAA keeps two additional RGBA8 sample buffers, eight bytes per output pixel (about 9.9 MiB at 1440 × 900 or 63.3 MiB at 3840 × 2160). They are reused during camera motion and released on switching to FXAA or disabling TAA. Camera changes, size changes, tone curve and temporal weight changes invalidate the relevant history.
+
 ## Camera and focus
 
 Focus is an axial distance in world units. The default `"cameraTarget"` tracks the distance between the camera and its look-at target each frame. A positive number fixes the focus plane. Set `focusRange` to the desired sharp half-width on either side of the plane. For example, focus 10 and range 2 keep depths 8 through 12 sharp.
@@ -59,11 +74,11 @@ Use `depthOfField: false` to skip this pass. The independent `post.focus` contro
 
 | Feature | WebGL2 HDR | Portable WebGL2 | Native wgpu / Metal |
 | --- | --- | --- | --- |
-| Depth focus and TAA | Yes | Skipped | Skipped |
+| Depth focus, TAA and FXAA | Yes | Skipped | Skipped |
 | Height fog, haze and sun scattering | Yes | Yes | Yes |
 | Tone curves, bloom and geometry | Yes | Yes | Yes |
 
-Choose `high` or `cinematic` quality for HDR on supported devices. When quality is unspecified, an active lens or an explicit cinematic TAA weight requests HDR. Explicit `portable` quality takes precedence. Missing floating-point targets also select the portable path.
+Choose `high` or `cinematic` quality for HDR on supported devices. When quality is unspecified, an active lens, explicit TAA or FXAA selection, or a cinematic TAA weight requests HDR. Explicit `portable` quality takes precedence. Missing floating-point targets also select the portable path.
 
 `taa` (0 to 0.94) overrides `temporalWeight`. Zero disables jitter and history contribution. `bloom` (0 to 10) overrides scene bloom strength while keeping the post settings for threshold and passes. Omitted values retain the game's settings. Tone mapping accepts `"aces"` (default approximation), `"reinhard"` or `"linear"` (clipped). Materials with `toneMapped: false` retain their authored palette response.
 
@@ -81,4 +96,4 @@ Treat returned geometry as shared. Clearing or evicting entries drops cache refe
 
 ## Verification
 
-Run `bun test tests/cinematic.test.ts` and `bun run check:3d`. The HDR regression focuses two striped surfaces at the same screen height and switches focus between them. It also checks the HUD, height fog, sun direction, material exclusions and tone curves. Native GPU tests include a pixel readback for height fog and Reinhard output.
+Run `bun test tests/cinematic.test.ts` and `bun run check:3d`. The HDR tests measure stability and edge coverage on fine bars, check for trails after camera and object motion, and verify FXAA and AA toggling. The lens regression focuses two striped surfaces at the same screen height and switches focus between them. It also checks the HUD, height fog, sun direction, material exclusions and tone curves. Native GPU tests include a pixel readback for height fog and Reinhard output.

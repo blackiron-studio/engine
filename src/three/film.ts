@@ -2,21 +2,23 @@ import type { CinematicFrame3D } from "./cinematic.ts";
 import { LightClusters } from "./clusters.ts";
 import { mat4Identity, mat4Invert, Vec3 } from "./math.ts";
 import type { RenderFrame3D } from "./scene.ts";
-import { RESOLVE_VERT, RESOLVE_FRAG, LENS_FRAG } from "./resolve.ts";
+import { RESOLVE_VERT, RESOLVE_FRAG, LENS_FRAG, FXAA_FRAG } from "./resolve.ts";
 
 interface Shader {
   program: WebGLProgram;
   uniforms: Record<string, WebGLUniformLocation | null>;
 }
-const sequence = [
-  [0.5, 1 / 3],
-  [0.25, 2 / 3],
-  [0.75, 1 / 9],
-  [0.125, 4 / 9],
-  [0.625, 7 / 9],
-  [0.375, 2 / 9],
-  [0.875, 5 / 9],
-  [0.0625, 8 / 9],
+// Opposite samples are centred on the pixel. Keep motion jitter small enough
+// that neighbourhood rejection does not expose a full-pixel jump.
+const motionPattern = [
+  [-0.18, 0.06],
+  [0.06, 0.18],
+  [0.18, -0.06],
+  [-0.06, -0.18],
+];
+const fixedPattern = [
+  [-0.24, 0.18],
+  [0.24, -0.18],
 ];
 export class Film3D {
   private width = 0;
@@ -31,6 +33,10 @@ export class Film3D {
   private inverse = mat4Identity();
   private camera?: RenderFrame3D["camera"];
   private step = 0;
+  private fixedFrames = 0;
+  private lastTaa = 0;
+  private fxaa?: Shader;
+  private offset = [0, 0];
   private resolve: Shader;
   private lens?: Shader;
   private lastCurve = 1;
@@ -39,7 +45,11 @@ export class Film3D {
     return [this.width, this.height];
   }
   get bytes() {
-    return this.width * this.height * 16 + this.outputWidth * this.outputHeight * 4 + this.clusters.data.byteLength;
+    return (
+      this.width * this.height * 16 +
+      this.outputWidth * this.outputHeight * 4 * Math.max(0, this.colors.length - 3) +
+      this.clusters.data.byteLength
+    );
   }
   get lights() {
     return this.clusters.count;
@@ -55,7 +65,7 @@ export class Film3D {
     this.resolve = compile(
       RESOLVE_VERT,
       RESOLVE_FRAG,
-      "hdr depthMap surface history shadowMap invVP vp prevVP lightVP sun eye haze pixel ao rays temporal reflections bounce exposure grade ortho forward curve".split(
+      "hdr depthMap surface history samePhase paired jitter shadowMap invVP vp prevVP lightVP sun eye haze pixel ao rays temporal reflections bounce exposure grade ortho forward curve".split(
         " ",
       ),
     );
@@ -116,15 +126,32 @@ export class Film3D {
       this.camera = undefined;
     }
     const camera = frame.camera;
-    if (camera !== this.camera || this.lastCurve !== settings.curve) this.step = 0;
+    if (camera !== this.camera || this.lastCurve !== settings.curve || this.lastTaa !== settings.taa) this.step = 0;
     this.lastCurve = settings.curve;
+    this.lastTaa = settings.taa;
     this.camera = camera;
     this.projection.set(camera.viewProjection);
-    const j = sequence[this.step % 8];
+    let fixed = settings.taa > 0;
+    if (this.step) for (let i = 0; i < 16 && fixed; i++) fixed = this.projection[i] === this.previous[i];
+    this.fixedFrames = fixed ? (this.step ? this.fixedFrames + 1 : 1) : 0;
+    if (fixed && this.colors.length === 4) {
+      this.colors.push(
+        this.texture(g.RGBA8, outputWidth, outputHeight),
+        this.texture(g.RGBA8, outputWidth, outputHeight),
+      );
+    } else if (!settings.taa && this.colors.length > 4) {
+      for (const t of this.colors.splice(4)) g.deleteTexture(t);
+    }
+    const j = fixed ? fixedPattern[(this.fixedFrames - 1) % 2] : motionPattern[this.step % 4];
+    // A lower temporal weight narrows the sample footprint. Equal weights
+    // within a stationary pair keep the result independent of phase order.
+    const radius = Math.min(1, settings.taa / 0.74);
+    this.offset[0] = (radius * j[0]) / w;
+    this.offset[1] = (radius * j[1]) / h;
     if (settings.taa > 0)
       for (let k = 0; k < 16; k += 4) {
-        this.projection[k] += ((2 * j[0] - 1) / w) * this.projection[k + 3];
-        this.projection[k + 1] += ((2 * j[1] - 1) / h) * this.projection[k + 3];
+        this.projection[k] += 2 * this.offset[0] * this.projection[k + 3];
+        this.projection[k + 1] += 2 * this.offset[1] * this.projection[k + 3];
       }
     mat4Invert(this.inverse, this.projection);
     this.clusters.build(frame, w, h);
@@ -157,16 +184,26 @@ export class Film3D {
       m = frame.camera.viewMatrix;
     g.viewport(0, 0, this.outputWidth, this.outputHeight);
     g.bindFramebuffer(g.FRAMEBUFFER, fbo);
-    g.drawBuffers([g.COLOR_ATTACHMENT0]);
+    // Leave attachment 1 to the 2D normal buffer. When fixed, the spare
+    // history target receives the unblended sample for this jitter phase.
+    const fixed = this.fixedFrames > 0;
+    if (fixed) {
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT2, g.TEXTURE_2D, this.colors[3], 0);
+      g.drawBuffers([g.COLOR_ATTACHMENT0, g.NONE, g.COLOR_ATTACHMENT2]);
+    } else g.drawBuffers([g.COLOR_ATTACHMENT0]);
     g.disable(g.BLEND);
     g.disable(g.DEPTH_TEST);
     g.disable(g.CULL_FACE);
     g.bindVertexArray(null);
     g.useProgram(this.resolve.program);
     for (const [i, name] of ["hdr", "depthMap", "surface", "history"].entries()) {
-      this.bind(this.colors[i], i);
+      this.bind(this.colors[fixed && i === 3 ? 4 : i], i);
       g.uniform1i(u[name], i);
     }
+    this.bind(this.colors[fixed ? 5 : 3], 4);
+    g.uniform1i(u.samePhase, 4);
+    g.uniform1f(u.paired, Math.min(3, this.fixedFrames));
+    g.uniform2f(u.jitter, this.offset[0], this.offset[1]);
     g.uniform1i(u.shadowMap, 6);
     g.uniformMatrix4fv(u.invVP, false, this.inverse);
     g.uniformMatrix4fv(u.vp, false, this.projection);
@@ -187,10 +224,30 @@ export class Film3D {
     g.uniform1f(u.reflections, Math.max(0, Math.min(1, e.screenReflections ?? (e.quality === "cinematic" ? 1 : 0))));
     g.uniform1f(u.bounce, Math.max(0, Math.min(3, e.screenBounce ?? 0)));
     g.drawArrays(g.TRIANGLES, 0, 3);
+    if (fixed) {
+      g.drawBuffers([g.COLOR_ATTACHMENT0]);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT2, g.TEXTURE_2D, null, 0);
+      // Rotate raw samples. The oldest target can now hold the sharp result
+      // for the lens and for a possible moving-camera frame.
+      const current = this.colors[3];
+      this.colors[3] = this.colors[5];
+      this.colors[5] = this.colors[4];
+      this.colors[4] = current;
+    }
+    this.bind(this.colors[3], 3);
     // Store display colour + nonlinear rejection depth, then restore opaque alpha for the 2D compositor.
     g.readBuffer(g.COLOR_ATTACHMENT0);
     g.copyTexSubImage2D(g.TEXTURE_2D, 0, 0, 0, 0, 0, this.outputWidth, this.outputHeight);
     const lens = settings.lens;
+    if (settings.fxaa) {
+      this.fxaa ??= this.compile(RESOLVE_VERT, FXAA_FRAG, ["history", "pixel"]);
+      const v = this.fxaa.uniforms;
+      g.useProgram(this.fxaa.program);
+      g.uniform1i(v.history, 3);
+      g.uniform2f(v.pixel, 1 / this.outputWidth, 1 / this.outputHeight);
+      g.drawArrays(g.TRIANGLES, 0, 3);
+      if (lens) g.copyTexSubImage2D(g.TEXTURE_2D, 0, 0, 0, 0, 0, this.outputWidth, this.outputHeight);
+    }
     if (lens) {
       this.lens ??= this.compile(RESOLVE_VERT, LENS_FRAG, ["history", "depthMap", "lens", "camera", "pixel"]);
       const v = this.lens.uniforms;
@@ -207,7 +264,7 @@ export class Film3D {
       g.clear(g.COLOR_BUFFER_BIT);
       g.colorMask(true, true, true, true);
     }
-    this.previous.set(this.projection);
+    this.previous.set(frame.camera.viewProjection);
     this.step++;
   }
   destroy() {
@@ -216,6 +273,7 @@ export class Film3D {
     g.deleteTexture(this.grid);
     g.deleteFramebuffer(this.target);
     g.deleteProgram(this.resolve.program);
+    if (this.fxaa) g.deleteProgram(this.fxaa.program);
     if (this.lens) g.deleteProgram(this.lens.program);
   }
 }

@@ -670,8 +670,11 @@ export class WebGL3DStage {
         shadowDrawCalls: 0,
       };
     const settings = resolveCinematic3D(environment, camera);
+    const implicitHDR =
+      settings.lens !== undefined || settings.fxaa ||
+      environment.cinematic?.antiAliasing === "taa" || environment.cinematic?.taa !== undefined;
     const requested = this.floatTargets && (environment.quality === "high" || environment.quality === "cinematic" ||
-      (environment.quality === undefined && (settings.lens !== undefined || environment.cinematic?.taa !== undefined)));
+      (environment.quality === undefined && implicitHDR));
     if (requested) {
       this.enhanced ??= this.program(
         MESH3D_VERT,

@@ -9,8 +9,11 @@ void main(){
 export const RESOLVE_FRAG = `#version 300 es
 precision highp float;
 in vec2 uv;
-out vec4 outColor;
-uniform sampler2D hdr, depthMap, surface, history;
+layout(location=0) out vec4 outColor;
+layout(location=2) out vec4 rawSample;
+uniform highp sampler2D hdr, depthMap, surface, history, samePhase;
+uniform float paired;
+uniform vec2 jitter;
 uniform highp sampler2DShadow shadowMap;
 uniform mat4 invVP, vp, prevVP, lightVP;
 uniform vec3 sun, eye, haze;
@@ -146,8 +149,30 @@ void main(){
    c+=haze*scatter*rays*.125*(1.-exp(-dist*.045))*(.25+pow(max(dot(-V,sun),0.),4.));
  }
  vec3 rgb=displayRGB(c);
- if(temporal>0. && valid){
-   vec4 prev=prevVP*vec4(w,1.);
+ // Compare *equal* subpixel locations two frames apart. Different samples
+ // of a stationary silhouette may legitimately have unrelated colours/depths.
+ float zcode=round(127.*sqrt(max(0.,1.-d)));
+ vec3 raw=round(255.*clamp(rgb,0.,1.))/255.;
+ rawSample=vec4(raw,(zcode+(paired<2.5 || d<=.02 ? 128.:0.))/255.);
+ if(paired>2.5 && temporal>0. && d>.02){
+   ivec2 at=ivec2(gl_FragCoord.xy);
+   vec4 last=texelFetch(history,at,0);
+   vec4 ref=texelFetch(samePhase,at,0);
+   vec3 delta=abs(raw-ref.rgb);
+   float change=max(delta.x,max(delta.y,delta.z));
+   float dz=abs(mod(round(ref.a*255.),128.)-zcode);
+   // Mark a changed sample for one frame so the other phase cannot
+   // bring it back. A stationary pixel uses a symmetric two-tap average.
+   bool reactive=change>0.055 || dz>1.;
+   if(reactive) rawSample.a+=128./255.;
+   if(!reactive && last.a<.5){
+     float trust=1.-smoothstep(.012,.055,change);
+     rgb=mix(raw,(raw+last.rgb)*.5,trust);
+   }
+ }else if(paired<.5 && temporal>0. && valid){
+   // Display-space history lives on the unjittered grid. Undo the current
+   // sample offset before projecting through the previous clean camera.
+   vec4 prev=prevVP*vec4(world(uv+jitter,d),1.);
    if(prev.w>0.){
      vec3 ndc=prev.xyz/prev.w;
      vec2 q=ndc.xy*.5+.5;
@@ -226,4 +251,31 @@ void main(){
    weights+=weight;
  }
  outColor.rgb=mix(center,sqrt(sum/weights),smoothstep(.5,1.5,r));
+}`;
+
+// Directional FXAA in display space, prior to lens effects and the HUD.
+export const FXAA_FRAG = `#version 300 es
+precision highp float;
+in vec2 uv;
+out vec4 outColor;
+uniform highp sampler2D history;
+uniform vec2 pixel;
+float luma(vec3 x){return dot(x,vec3(.299,.587,.114));}
+vec3 sampleAt(vec2 offset){return texture(history,uv+offset*pixel).rgb;}
+void main(){
+ vec3 c=sampleAt(vec2(0.));
+ float m=luma(c);
+ float nw=luma(sampleAt(vec2(-1.,1.))), ne=luma(sampleAt(vec2(1.,1.)));
+ float sw=luma(sampleAt(vec2(-1.,-1.))), se=luma(sampleAt(vec2(1.,-1.)));
+ float lo=min(m,min(min(nw,ne),min(sw,se)));
+ float hi=max(m,max(max(nw,ne),max(sw,se)));
+ outColor=vec4(c,1.);
+ if(hi-lo<max(.0312,hi*.125))return;
+ vec2 dir=vec2(nw+ne-sw-se,sw+nw-se-ne);
+ float reduce=max((nw+ne+sw+se)/32.,1./128.);
+ dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),vec2(-8.),vec2(8.));
+ vec3 a=.5*(sampleAt(-dir/6.)+sampleAt(dir/6.));
+ vec3 b=.5*a+.25*(sampleAt(-.5*dir)+sampleAt(.5*dir));
+ float y=luma(b);
+ outColor.rgb=y<lo || y>hi?a:b;
 }`;
