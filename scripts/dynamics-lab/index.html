@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blackiron · Dynamics Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b0f14;color:#e9edf0;font:15px/1.45 system-ui,sans-serif}main{max-width:1180px;width:94%;margin:auto;padding:2.5vh 0}header,nav,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:20px;justify-content:space-between}small,output,.label{font:600 11px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:1.55px;color:#99adc0}header small{color:#f5ae69}b{letter-spacing:2px;font-size:13px}h1{font-size:clamp(23px,3vw,34px);letter-spacing:-1px;margin:2px 0 0;font-weight:550}
+button,select{cursor:pointer;background:#1a222d;color:#d4deed;border:1px solid #354050;font:600 14px system-ui;padding:10px 16px;border-radius:6px}
+button:hover,select:hover{border-color:#e9ad74}button[aria-pressed=true]{color:#ffb36b;border-color:#94643c;background:#32271e}nav{gap:6px}#action{color:#171410;background:#ffb36b;border-color:#ffc284}#action:hover{background:#ffca99}
+section{position:relative;background:#141d29;border:1px solid #344250;overflow:hidden;border-radius:10px}canvas{width:100%;display:block;cursor:crosshair;touch-action:none}output,.label{position:absolute;top:15px;padding:5px 10px;background:#0d141ee0;border-radius:4px;pointer-events:none}.label{left:16px;color:#ffbd80}output{right:16px;color:#bedce2}
+footer{justify-content:space-between;padding:18px 0 10px}.row{gap:8px}p{color:#b4c3d2;margin:5px 0 16px}#error{color:#ffb36b}button:disabled{opacity:.42;cursor:default}
+@media(max-width:750px){main{width:96%}header{margin-bottom:12px}nav{width:100%}button,select{padding:9px;font-size:13px}nav button{flex:1}output,.label{font-size:9px;letter-spacing:.3px;top:4px;padding:3px}.label{left:4px}output{right:4px}footer{padding-top:10px}}
+</style></head>
+<body><main>
+<header><div><small>Blackiron &nbsp; / &nbsp; 0.30</small><h1>Dynamics Lab</h1></div>
+<nav aria-label="Experiments"><button id="rig">Jointed rig</button><button id="panel">Deformation</button><button id="wall">Fracture</button></nav></header>
+<section><canvas id="gl" width="1280" height="608" aria-label="Interactive physics scene"></canvas><div class="label" id="label">Loading physics</div><output id="stats"></output></section>
+<footer><div class="row"><button id="action" disabled>Loading</button><button id="secondary" hidden></button><button id="reset">Reset</button></div>
+<div class="row" id="tools"><button id="pause">Pause</button><button id="step">Step</button></div></footer>
+<p id="hint"></p><p id="error" role="alert"></p></main>
+<script type="module">/*ENTRY*/</script></body></html>

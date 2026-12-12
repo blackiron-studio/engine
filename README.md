@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.30.0** adds [articulated physics, persistent mesh deformation and fracture](docs/DYNAMICS.md). Run `bun scripts/export-dynamics-lab.ts Dynamics-Lab.html` for the interactive offline lab.
+
 **0.29.0** adds [advanced lighting, material and geometry tools](docs/RENDERING-0.29.md), model recipes, BVH animation import and optional WebGPU compute passes. Run `bun scripts/export-render-lab.ts lab.html` for the offline viewer.
 
 **0.28.0** adds [characters and animation](docs/CHARACTERS.md). Open Lumen Salvage with `?studio=1` to pose Pip, inspect a crossfade frame by frame or test the scarf in different winds.

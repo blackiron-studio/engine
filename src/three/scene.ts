@@ -1,4 +1,6 @@
-import { createPhysics3D, type ScenePhysics3D } from "./physics.ts";
+import type { Articulation3D } from "./articulation.ts";
+import { NativePhysicsWorld3D } from "./physics-native.ts";
+import { createPhysics3D, type PhysicsBackend3D, type ScenePhysics3D, PhysicsWorld3D } from "./physics.ts";
 import { Scene } from "../scene/scene.ts";
 import type { DrawContext } from "../scene/draw.ts";
 import { Node } from "../scene/node.ts";
@@ -130,6 +132,19 @@ export interface RenderStats3D {
  */
 export class Scene3D extends Scene {
   physics3D: ScenePhysics3D | null = null;
+  private rigs = new Map<Articulation3D, ((dt: number) => void) | undefined>();
+  /** Built-in backend for systems that require Rapier joints and body controls. */
+  get dynamics3D(): PhysicsBackend3D {
+    const world = this.physics3D;
+    if (world instanceof PhysicsWorld3D || world instanceof NativePhysicsWorld3D) return world;
+    throw Error("Enable the built-in physics backend first");
+  }
+  /** Sample before the scene's single shared step and write poses back before rendering. */
+  bindRig3D(rig: Articulation3D, animate?: (dt: number) => void): () => void {
+    if (rig.world !== this.dynamics3D || !rig.bodies.length || this.rigs.has(rig)) throw Error("Invalid rig binding");
+    this.rigs.set(rig, animate);
+    return () => this.rigs.delete(rig);
+  }
   private physicsEpoch = 0;
   private physicsPending: Promise<ScenePhysics3D> | null = null;
   enablePhysics3D(gravity = { x: 0, y: -9.81, z: 0 }): Promise<ScenePhysics3D> {
@@ -154,9 +169,18 @@ export class Scene3D extends Scene {
   override updateTree(dt: number): void {
     const attached = this.attachedApp;
     super.updateTree(dt);
-    if (attached === this.attachedApp && this.worldStep > 0 && !this.world3D.paused) this.physics3D?.step(this.worldStep);
+    if (attached === this.attachedApp && this.worldStep > 0 && !this.world3D.paused && this.physics3D) {
+      const step = this.worldStep;
+      for (const [rig, animate] of this.rigs) {
+        if (rig.isDisposed) this.rigs.delete(rig);
+        else rig.prepare(step, animate && (() => animate(step)));
+      }
+      this.physics3D.step(step);
+      for (const rig of this.rigs.keys()) rig.sync();
+    }
   }
   override detach(): void {
+    this.rigs.clear();
     this.physicsEpoch++;
     this.physicsPending = null;
     this.physics3D?.dispose();

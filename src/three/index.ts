@@ -33,3 +33,6 @@ export * from "./capture.ts";
 export * from "./meshlets.ts";
 export * from "./compute.ts";
 export * from "./model.ts";
+export * from "./articulation.ts";
+export * from "./deformation.ts";
+export * from "./fracture.ts";

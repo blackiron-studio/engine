@@ -39,10 +39,13 @@ export function projectDecals(receiver: Mesh3D, marks: readonly Decal3D[]): Geom
     n: number[] = [],
     uv: number[] = [],
     idx: number[] = [];
-  const point = (i: number) => {
-    const j = g.indices[i] * 3;
-    return mat4Point(m, new Vec3(g.positions[j], g.positions[j + 1], g.positions[j + 2]));
-  };
+  if (!marks.length) return null;
+  // Transform each indexed vertex once per batch. Only allocate clipping polygons for nearby faces.
+  const points: Vec3[] = [];
+  for (let j = 0; j < g.positions.length; j += 3) {
+    const p = new Vec3(g.positions[j], g.positions[j + 1], g.positions[j + 2]);
+    points.push(mat4Point(m, p, p));
+  }
   for (const mark of marks) {
     const { center, width, height, depth, angle = 0, offset = 0.008 } = mark;
     const dir = new Vec3().copy(mark.normal ?? new Vec3(0, 1, 0)).normalize();
@@ -63,10 +66,13 @@ export function projectDecals(receiver: Mesh3D, marks: readonly Decal3D[]): Geom
       [v, height],
       [dir, depth],
     ];
+    const radius = Math.hypot(width, height, depth) / 2;
     for (let i = 0; i < g.indices.length; i += 3) {
-      const a = point(i),
-        b = point(i + 1),
-        c = point(i + 2);
+      const pa = points[g.indices[i]], pb = points[g.indices[i + 1]], pc = points[g.indices[i + 2]];
+      if (Math.min(pa.x,pb.x,pc.x) > center.x+radius || Math.max(pa.x,pb.x,pc.x) < center.x-radius ||
+          Math.min(pa.y,pb.y,pc.y) > center.y+radius || Math.max(pa.y,pb.y,pc.y) < center.y-radius ||
+          Math.min(pa.z,pb.z,pc.z) > center.z+radius || Math.max(pa.z,pb.z,pc.z) < center.z-radius) continue;
+      const a = pa.clone(), b = pb.clone(), c = pc.clone();
       const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
       if (normal.dot(dir) < 0.12) continue;
       let poly = [a.sub(center), b.sub(center), c.sub(center)];

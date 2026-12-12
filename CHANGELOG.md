@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.30.0 — Dynamics and deformation (2026-12-12)
+
+- Added [articulation and deformation](docs/DYNAMICS.md) to the shared 3D API, including ragdolls, animation blending, distance-based suspension, local marks, serializable mesh edits, material responses and supported fracture graphs.
+- Extended the Rust Rapier bridge with joint and motion commands. Added an offline lab for the browser.
 
 - Added [Tidekeep](examples/tidekeep/README.md), a single-player fantasy RTS with settlement building, group orders and a scrollable 3D battlefield. The optional Pearl Isles game includes detailed ships and an interactive fleet viewer.
 

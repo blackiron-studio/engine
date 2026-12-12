@@ -72,23 +72,8 @@ impl World {
                 }
                 .translation(p)
                 .ccd_enabled(o["ccd"].as_bool().unwrap_or(false));
-                if let Some(q) = c["rotation"].as_array() {
-                    if q.len() != 4 {
-                        return Err("Invalid quaternion".into());
-                    }
-                    let q = Quaternion::new(
-                        num(&q[3], 1.0)?,
-                        num(&q[0], 0.0)?,
-                        num(&q[1], 0.0)?,
-                        num(&q[2], 0.0)?,
-                    );
-                    if q.norm() < 1e-8 {
-                        return Err("Zero quaternion".into());
-                    }
-                    b = b.position(Isometry::from_parts(
-                        Translation::from(p),
-                        UnitQuaternion::new_normalize(q),
-                    ));
+                if !c["rotation"].is_null() {
+                    b = b.position(Isometry::from_parts(Translation::from(p), rotation(&c["rotation"])?));
                 }
                 let shape = &o["shape"];
                 let positive = |v: &Value| -> Result<f32, String> {
@@ -243,6 +228,65 @@ impl World {
                 );
                 Ok(Value::Null)
             }
+            "joint" => {
+                let a = self.handle(id(&c["a"])?)?;
+                let b = self.handle(id(&c["b"])?)?;
+                if a == b { return Err("Joint requires distinct bodies".into()); }
+                let p = vec(&c["anchorA"], Vector::zeros())?;
+                let q = vec(&c["anchorB"], Vector::zeros())?;
+                let contacts = c["contacts"].as_bool().unwrap_or(false);
+                let joint: GenericJoint = match c["kind"].as_str() {
+                    Some("ball") => SphericalJointBuilder::new()
+                        .local_anchor1(p.into()).local_anchor2(q.into())
+                        .contacts_enabled(contacts).build().into(),
+                    Some("fixed") => {
+                        let relative = self.bodies[b].rotation().inverse() * self.bodies[a].rotation();
+                        FixedJointBuilder::new().local_anchor1(p.into())
+                            .local_frame2(Isometry::from_parts(q.into(), relative))
+                            .contacts_enabled(contacts).build().into()
+                    }
+                    Some("hinge") => {
+                        let axis = vec(&c["axis"], Vector::zeros())?;
+                        if !axis.norm().is_finite() || axis.norm() < 1e-8 {
+                            return Err("Invalid hinge axis".into());
+                        }
+                        let mut hinge = RevoluteJointBuilder::new(rapier3d::na::Unit::new_normalize(axis))
+                            .local_anchor1(p.into()).local_anchor2(q.into()).contacts_enabled(contacts);
+                        if !c["limits"].is_null() {
+                            let l = c["limits"].as_array().filter(|a| a.len()==2).ok_or("Invalid hinge limits")?;
+                            let (low, high) = (num(&l[0],0.)?,num(&l[1],0.)?);
+                            if low > high { return Err("Invalid hinge limits".into()); }
+                            hinge = hinge.limits([low,high]);
+                        }
+                        hinge.build().into()
+                    }
+                    _ => return Err("Invalid joint kind".into()),
+                };
+                self.joints.insert(a,b,joint,true);
+                Ok(Value::Null)
+            }
+            "motion" => {
+                let h = self.handle(id(&c["body"])?)?;
+                let b = &mut self.bodies[h];
+                match c["mode"].as_str() {
+                    Some("dynamic") => {
+                        b.set_body_type(RigidBodyType::Dynamic, true);
+                        b.recompute_mass_properties_from_colliders(&self.colliders);
+                    }
+                    Some("kinematic") => b.set_body_type(RigidBodyType::KinematicPositionBased, true),
+                    Some("sleep") => b.sleep(),
+                    Some("wake") => b.wake_up(true),
+                    Some("disable") => b.set_enabled(false),
+                    Some("enable") => b.set_enabled(true),
+                    Some("target") => {
+                        let position = vec(&c["position"], Vector::zeros())?;
+                        let r = rotation(&c["rotation"])?;
+                        b.set_next_kinematic_position(Isometry::from_parts(position.into(),r));
+                    }
+                    _ => return Err("Invalid motion command".into()),
+                }
+                Ok(Value::Null)
+            }
             "characterMove" => {
                 let h = self.handle(id(&c["body"])?)?;
                 let dt = num(&c["dt"], 0.0)?;
@@ -323,6 +367,14 @@ impl World {
             _ => Err("Unknown physics3D operation".into()),
         }
     }
+}
+fn rotation(v: &Value) -> Result<UnitQuaternion<f32>, String> {
+    let q = v.as_array().filter(|a| a.len() == 4).ok_or("Invalid quaternion")?;
+    let q = Quaternion::new(num(&q[3], 1.)?, num(&q[0], 0.)?, num(&q[1], 0.)?, num(&q[2], 0.)?);
+    if !q.norm().is_finite() || q.norm() < 1e-8 {
+        return Err("Invalid quaternion".into());
+    }
+    Ok(UnitQuaternion::new_normalize(q))
 }
 fn num(v: &Value, default: f32) -> Result<f32, String> {
     if v.is_null() {
@@ -420,6 +472,34 @@ mod tests {
     use super::*;
     fn test_body(world: &mut World, kind:&str, x:f32,y:f32,z:f32, shape:Value)->u32 {
         world.call(&json!({"op":"createBody","options":{"type":kind,"position":{"x":x,"y":y,"z":z},"shape":shape}})).unwrap()["id"].as_u64().unwrap() as u32
+    }
+    #[test]
+    fn articulation_and_motion() {
+        let mut world = World::new(vector![0.,-9.81,0.]);
+        let shape = json!({"kind":"sphere","radius":0.1});
+        let a = test_body(&mut world,"fixed",0.,2.,0.,shape.clone());
+        let b = test_body(&mut world,"dynamic",0.,1.,0.,shape);
+        let mut joint = json!({"op":"joint","a":a,"b":b,"kind":"hinge","axis":{"z":1},"anchorB":{"y":1},"limits":[-0.4,0.4]});
+        world.call(&joint).unwrap();
+        joint["axis"] = json!({});
+        assert!(world.call(&joint).is_err());
+        for _ in 0..60 { world.call(&json!({"op":"step","dt":1./60.})).unwrap(); }
+        let h = world.handle(b).unwrap();
+        assert!((world.bodies[h].translation().y-1.).abs()<0.01);
+        for mode in ["sleep","disable","enable","wake","kinematic","target"] {
+            world.call(&json!({"op":"motion","body":b,"mode":mode,"position":{"x":2},"rotation":[0,0,1,0]})).unwrap();
+        }
+        world.call(&json!({"op":"step","dt":1./60.})).unwrap();
+        assert_eq!(world.bodies[h].translation().x,2.);
+        assert!(world.bodies[h].rotation().angle()>3.);
+        world.call(&json!({"op":"motion","body":b,"mode":"dynamic"})).unwrap();
+        assert!(world.bodies[h].is_dynamic());
+        for kind in ["fixed","ball"] {
+            joint["kind"]=json!(kind);
+            world.call(&joint).unwrap();
+        }
+        world.call(&json!({"op":"removeBody","body":b})).unwrap();
+        assert_eq!(world.joints.len(),0);
     }
     fn move_test(world:&mut World,id:u32,desired:Value)->Value {
         let result=world.call(&json!({"op":"characterMove","body":id,"desired":desired,"dt":1.0/60.0,"stepHeight":0.35,"snapDistance":0.22,"maxSlope":0.785})).unwrap();
