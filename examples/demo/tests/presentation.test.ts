@@ -13,7 +13,10 @@ import { defineAudio } from "../src/audio.ts";
 beforeAll(async () => {
   resetSpriteRegistry();
   resetImageRegistry();
-  await import(new URL("../src/art.ts", import.meta.url).href + "?presentation-tests");
+  // Bun can reuse art.ts across test files even with a query string. Re-register after the reset.
+  const art = new URL("../src/art.ts", import.meta.url).pathname;
+  delete require.cache[art];
+  await import(art);
 });
 
 async function makeApp(): Promise<App> {
