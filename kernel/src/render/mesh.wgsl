@@ -66,13 +66,33 @@ fn shadow(v:Out,n:vec3<f32>)->f32 {
   for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let xy=clamp(at+vec2(x,y),vec2(0),vec2<i32>(size)-vec2(1));let d=textureLoad(shadowMap,xy,0);lit+=select(0.0,1.0,p.z-bias<=d);}}
   return lit/9.0;
 }
-fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,rough:f32,metal:f32)->vec3<f32>{
-  let nl=max(dot(n,l),0.0);let nv=max(dot(n,v),0.001);if(nl<=0.0){return vec3(0.0);}
-  let h=normalize(v+l);let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
+fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,rough:f32,metal:f32,strand:vec3<f32>)->vec3<f32>{
+  let nl=max(dot(n,l),0.0);let nv=max(dot(n,v),0.001);if(nl<=0.0 && u.material.z != -1.0){return vec3(0.0);}
+  let h=(v+l)/max(length(v+l),0.00001);let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
   let a=max(0.045,rough*rough);let a2=a*a;let denom=nh*nh*(a2-1.0)+1.0;let d=a2/(3.14159265*denom*denom);
   let k=(rough+1.0)*(rough+1.0)/8.0;let g=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
   let f0=mix(vec3(0.04),base,metal);let f=f0+(vec3(1.0)-f0)*pow(1.0-vh,5.0);
-  let spec=d*g*f/max(4.0*nv*nl,0.001);let diffuse=(vec3(1.0)-f)*(1.0-metal)*base/3.14159265;return(diffuse+spec)*radiance*nl;
+  let spec=d*g*f/max(4.0*nv*nl,0.001);let diffuse=(vec3(1.0)-f)*(1.0-metal)*base/3.14159265;
+  var lit=(diffuse+spec)*nl;
+  let amount=u.ambient.w;
+  if(u.material.z == -1.0){
+    let mu=dot(n,l);
+    let tr=exp(-vec3(1.0,3.8,6.0)*u.ground.w/max(0.25,-mu));
+    let wrap=max(0.0,(mu+0.44)/1.44)/1.44;
+    lit+=amount*diffuse*(vec3(wrap-nl)+max(-mu,0.0)*tr);
+  }else if(u.material.z == -2.0){
+    let a1=dot(strand,h)+0.12;
+    let a2=a1-0.34;
+    let width=0.065+0.31*rough;
+    let primary=exp(-a1*a1/(width*width))/width;
+    let secondary=exp(-a2*a2/(2.0*width*width))/width;
+    lit=mix(lit,nl*(diffuse+(vec3(0.19*primary)+base*0.32*secondary)/3.14159265),amount);
+  }else if(u.material.z == -3.0){
+    let inv=1.0/max(rough,0.12);
+    let sheen=(2.0+inv)*pow(max(1.0-nh*nh,0.0),0.5*inv)/6.2831853;
+    lit+=amount*sqrt(base)*sheen*nl/max(0.01,4.0*(nl+nv-nl*nv));
+  }
+  return lit*radiance;
 }
 @fragment fn fs(v:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
   let texel=textureSample(baseMap,baseSampler,v.uv);let mrTex=textureSample(mrMap,mrSampler,v.uv);let normalTex=textureSample(normalMap,normalSampler,v.uv);let emissionTex=textureSample(emissionMap,emissionSampler,v.uv);
@@ -87,14 +107,16 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
   if(u.glow.w!=0.0){
     n=normalize(n+u.glow.w*vec3<f32>(-1.2*cos(v.position.x*2.0+u.glow.y),0.0,1.2*sin(v.position.z*3.0+u.glow.y*1.4)));
   }
+  var strand=vec3(0.0,1.0,0.0);
+  if(abs(det)>0.000001 && dot(b,b)>0.000001){strand=normalize(b*sign(det));}
   if(u.maps.y>0.5 && abs(det)>0.000001 && dot(t,t)>0.000001 && dot(b,b)>0.000001){n=normalize(mat3x3(normalize(t*sign(det)),normalize(b*sign(det)),n)*(normalTex.xyz*2.0-1.0));}
   var color=base;
   if(u.material.z<1.5){
     let view=normalize(u.eye.xyz-v.position);let sun=u.sunColor.rgb*max(dot(n,u.sun.xyz),0.0)*shadow(v,n);
     var lighting=vec3(u.ambient.w)+u.ground.w*sun;
-    color=base*mix(linear(u.ground.rgb),linear(u.ambient.rgb),n.y*0.5+0.5)*(1.0-0.65*metal)+brdf(n,view,u.sun.xyz,u.sunColor.rgb,base,rough,metal)*shadow(v,n);
+    color=base*mix(linear(u.ground.rgb),linear(u.ambient.rgb),n.y*0.5+0.5)*(1.0-0.65*metal)+brdf(n,view,u.sun.xyz,u.sunColor.rgb,base,rough,metal,strand)*shadow(v,n);
     let refl=reflect(-view,n);let envColor=mix(linear(u.ground.rgb),linear(u.ambient.rgb),smoothstep(-0.25,0.65,refl.y));let f0=mix(vec3(0.04),base,metal);let envFresnel=f0+(max(vec3(1.0-rough),f0)-f0)*pow(1.0-max(dot(n,view),0.0),5.0);color+=envColor*envFresnel*(1.0-rough*0.75);
-    for(var i=0u;i<8u;i++){if(f32(i)>=u.flags.x){break;}let delta=u.points[i].xyz-v.position;let dist=length(delta);let range=u.points[i].w;let falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);let direction=delta/max(dist,0.0001);lighting+=u.ground.w*u.pointColors[i].rgb*falloff*max(dot(n,direction),0.0);color+=brdf(n,view,direction,u.pointColors[i].rgb*falloff,base,rough,metal);}
+    for(var i=0u;i<8u;i++){if(f32(i)>=u.flags.x){break;}let delta=u.points[i].xyz-v.position;let dist=length(delta);let range=u.points[i].w;let falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);let direction=delta/max(dist,0.0001);lighting+=u.ground.w*u.pointColors[i].rgb*falloff*max(dot(n,direction),0.0);color+=brdf(n,view,direction,u.pointColors[i].rgb*falloff,base,rough,metal,strand);}
     if(u.material.z>0.5){color=linear(palette*lighting);}
   }
   color+=emission+base*v.glow;if(u.material.w>0.5){color=aces(color*max(0.01,u.eye.w));}

@@ -1,3 +1,4 @@
+import { surfaceCode } from "./material.ts";
 import type { RenderFrame3D } from "./scene.ts";
 import type { Geometry3D } from "./geometry.ts";
 import type { Texture3D } from "./texture.ts";
@@ -155,7 +156,7 @@ export class Native3DEncoder {
         [
           m.roughness,
           m.metallic,
-          m.shading === "unlit" ? 2 : m.shading === "lambert" ? 1 : 0,
+          m.shading === "unlit" ? 2 : m.shading === "lambert" ? 1 : -surfaceCode(m.surfaceModel),
           m.toneMapped ? 1 : 0,
         ],
         68,
@@ -167,6 +168,11 @@ export class Native3DEncoder {
       u[83] = m.lambertAmbient;
       u.set(rgb(e.groundColor, e.ambientIntensity), 84);
       u[87] = m.lambertDiffuse;
+      // Negative PBR codes reuse the two Lambert-only slots without changing the packet ABI.
+      if (u[70] < 0) {
+        u[83] = Math.max(0, Math.min(1, m.surfaceStrength));
+        u[87] = Math.max(0, m.thickness);
+      }
       u.set([sun.x, sun.y, sun.z, e.shadowBias], 88);
       u.set(rgb(e.sunColor, e.sunIntensity), 92);
       u[95] = e.shadows && mesh.receiveShadow && !viewmodel ? 1 : 0;

@@ -52,7 +52,7 @@ export class Film3D {
     this.resolve = compile(
       RESOLVE_VERT,
       RESOLVE_FRAG,
-      "hdr depthMap surface history shadowMap invVP vp prevVP lightVP sun eye haze pixel ao rays temporal reflections exposure grade ortho forward".split(
+      "hdr depthMap surface history shadowMap invVP vp prevVP lightVP sun eye haze pixel ao rays temporal reflections bounce exposure grade ortho forward".split(
         " ",
       ),
     );
@@ -160,7 +160,8 @@ export class Film3D {
     g.uniform1f(u.temporal, this.step ? Math.min(0.94, Math.max(0, e.temporalWeight ?? 0.74)) : 0);
     g.uniform1f(u.exposure, Math.max(0.01, e.exposure));
     g.uniform1f(u.grade, e.colorGrade ?? 0.7);
-    g.uniform1f(u.reflections, e.quality === "cinematic" ? 1 : 0);
+    g.uniform1f(u.reflections, Math.max(0, Math.min(1, e.screenReflections ?? (e.quality === "cinematic" ? 1 : 0))));
+    g.uniform1f(u.bounce, Math.max(0, Math.min(3, e.screenBounce ?? 0)));
     g.drawArrays(g.TRIANGLES, 0, 3);
     // Store display colour + nonlinear rejection depth, then restore opaque alpha for the 2D compositor.
     g.readBuffer(g.COLOR_ATTACHMENT0);

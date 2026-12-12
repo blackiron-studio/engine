@@ -1,5 +1,7 @@
 # Basic 3D in Blackiron
 
+See [Rendering 0.29](RENDERING-0.29.md) for light transfer, material models, static geometry streaming, scans, BVH and opt-in WebGPU passes.
+
 See [Characters and animation](CHARACTERS.md) for the 0.28 motion state machine, skinning, limb IK, morph targets, cloth and particles.
 
 See [Detailed worlds](DETAILED-WORLDS.md) for 0.27 mesh LOD, vegetation, water, weather, streaming and decals.

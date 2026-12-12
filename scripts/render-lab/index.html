@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blackiron · Render Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a1016;color:#efece4;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1360px,94%);margin:auto}header,section,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:82px}small,header b{font:600 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.13em}
+em{color:#ffb262;font-style:normal}small{color:#92bdbb}
+section{align-items:stretch;gap:0;border:1px solid #2e3942;border-radius:20px;overflow:hidden;background:#101b25}
+figure{margin:0;flex:1;background:#080e18;display:grid;align-content:center;position:relative;min-width:0}
+canvas{display:block;width:100%;height:auto;touch-action:none;cursor:grab}canvas[hidden],[hidden]{display:none}
+aside{padding:32px;width:318px;border-left:1px solid #2e3942;background:linear-gradient(140deg,#172531,#101820)}
+h1{font:400 44px/1 Georgia,serif;letter-spacing:-.04em;margin:12px 0 30px}
+button{color:#d5e0e5;background:#0c141c;font:inherit;border:1px solid #33444f;border-radius:9px;padding:9px 16px;cursor:pointer}
+button:hover{border-color:#ffbe78}button[aria-pressed=true]{color:#1b1610;background:#ffc784;font-weight:600}
+#choices{display:grid;gap:6px;grid-template-columns:1fr 1fr;margin:10px 0 24px}label{display:block;margin:14px 0}
+input{accent-color:#ffc784;vertical-align:middle}input[type=range]{width:100%;margin:12px 0 0}
+input[type=checkbox]{width:17px;height:17px;margin:0 10px 0 0}
+output{color:#ffca91}p,footer{font-size:14px;color:#a8bac7}footer{padding:20px 0;flex-wrap:wrap}
+#status{position:absolute;bottom:5%;left:5%;color:#e2eceb;text-shadow:0 1px 5px #000;pointer-events:none}
+#pause{margin-top:16px;width:100%}#error{color:#ffb998}
+@media(max-width:930px){section{flex-direction:column}aside{width:100%;padding:20px;border:0}header{height:auto;flex-wrap:wrap;padding:16px 0}h1{font-size:32px;margin:6px 0 14px}#choices{margin:8px 0;grid-template-columns:repeat(4,1fr)}button{padding:8px;font-size:13px}small,header b{font-size:11px}nav{gap:6px}}
+</style></head>
+<body><main><header><b><em>◆</em> Blackiron &nbsp; <small>0.29</small></b><nav><button id="surface" aria-pressed="true">Materials</button><button id="compute" aria-pressed="false">WebGPU</button></nav></header>
+<section><figure><canvas id="gl" width="1152" height="864"></canvas><canvas id="gpu" hidden width="1152" height="864"></canvas><small id="status"></small></figure>
+<aside><small>Render lab &nbsp; / &nbsp; 01</small><h1 id="title">Light &amp; form</h1>
+<div id="controls"><small>Surface response</small><div id="choices"></div>
+<label>Roughness <output id="roughness"></output><input type="range" id="rough" min="5" max="95" value="34"></label>
+<label><input id="displace" type="checkbox" checked>Displacement</label>
+<label><input id="gi" type="checkbox" checked>Indirect light</label>
+<label><input id="ssr" type="checkbox" checked>Reflections</label>
+<p>Drag the sculpture to inspect its ridges. Switch materials to compare highlights under the same lights.</p></div>
+<div id="gpuControls" hidden><small>Compute &amp; indirect draw</small><p id="stats"></p>
+<label><input id="occlude" type="checkbox">Occlusion test</label>
+<label><input id="sparks" type="checkbox" checked>GPU particles</label>
+<p>The test places an invisible solid box in front of the left half of the knot. Only fully covered meshlets disappear.</p></div>
+<button id="pause">Pause motion</button><p id="error" role="alert"></p></aside></section>
+<footer><span>Trefoil study &nbsp; · &nbsp; Real-time rendering</span><span id="mode"></span></footer></main>
+<script type="module">/*ENTRY*/</script></body></html>

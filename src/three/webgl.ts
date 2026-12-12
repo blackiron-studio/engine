@@ -1,3 +1,4 @@
+import { surfaceCode } from "./material.ts";
 import { hiddenByBox } from "./world.ts";
 import { Film3D } from "./film.ts";
 import { Texture3D } from "./texture.ts";
@@ -101,6 +102,7 @@ export class WebGL3DStage {
       "uDrift", "uRight", "uUp", "uParticle", "uRain", "uFieldSize", "uSurfaceField",
       "uBank",
       "uBounce",
+      "uFieldGain",
       "uField",
       "uSurface",
       "uOcclusion",
@@ -120,6 +122,7 @@ export class WebGL3DStage {
       "uOpacity",
       "uShading",
       "uToneMapped",
+      "uLobe",
       "uLambertAmbient",
       "uLambertDiffuse",
       "uEye",
@@ -829,6 +832,7 @@ export class WebGL3DStage {
     }
     this.bindTexture(environment.irradiance?.map ?? null, 10);
     gl.uniform1i(u.uBounce, 10);
+    gl.uniform1f(u.uFieldGain, environment.irradiance?.gain ?? 1);
     gl.uniform1f(u.uField, environment.irradiance?.extent ?? 0);
     this.wind(u, frame);
     const v = camera.viewMatrix;
@@ -884,6 +888,8 @@ export class WebGL3DStage {
         gl.uniform1i(u.uShading, material.shading === "unlit" ? 2 : material.shading === "lambert" ? 1 : 0);
         gl.uniform1f(u.uToneMapped, material.toneMapped ? 1 : 0);
         gl.uniform1f(u.uFogDensity, material.fog === false ? 0 : Math.max(0, environment.fogDensity));
+        gl.uniform3f(u.uLobe, surfaceCode(material.surfaceModel),
+          Math.max(0, Math.min(1, material.surfaceStrength)), Math.max(0, material.thickness));
         gl.uniform1f(u.uLambertAmbient, Math.max(0, material.lambertAmbient));
         gl.uniform1f(u.uLambertDiffuse, Math.max(0, material.lambertDiffuse));
         gl.uniform1f(u.uReceiveShadow, group.receiveShadow ? 1 : 0);

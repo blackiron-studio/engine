@@ -2,7 +2,17 @@ import type { Texture3D } from "./texture.ts";
 let nextMaterial = 1;
 export type Shading3D = "standard" | "lambert" | "unlit";
 
+export type SurfaceModel3D = "standard" | "skin" | "hair" | "fabric";
+export function surfaceCode(model: SurfaceModel3D) {
+  return model === "skin" ? 1 : model === "hair" ? 2 : model === "fabric" ? 3 : 0;
+}
 export interface Material3DOptions {
+  /** Direct light response of a standard (PBR) material. Hair follows texture V. */
+  surfaceModel?: SurfaceModel3D;
+  /** Strength of the specialised response, from 0 to 1. */
+  surfaceStrength?: number;
+  /** Optical thickness in relative units. Increasing this attenuates transmitted light. */
+  thickness?: number;
   color?: number;
   occlusionMap?: Texture3D | null;
   occlusionUV?: 0 | 1;
@@ -50,6 +60,9 @@ export interface Material3DOptions {
 /** Lit material; base and emissive maps are sRGB, normal and metallic/roughness maps are linear. */
 export class Material3D {
   readonly id = nextMaterial++;
+  surfaceModel: SurfaceModel3D = "standard";
+  surfaceStrength = 0.75;
+  thickness = 0.55;
   color = 0xffffff;
   occlusionMap: Texture3D | null = null;
   occlusionUV: 0 | 1 = 0;

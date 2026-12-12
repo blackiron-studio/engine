@@ -298,7 +298,37 @@ async function run(): Promise<void> {
     if (gl.getError() !== gl.NO_ERROR) errors.push("Portable renderer restoration error");
     for (const rig of rigs) rig.dispose();
     skin.dispose();
+    scene.world3D.clear();
+    scene.camera3D.setPosition(0, 1.8, 5).lookAt(0, 0.6, 0);
+    Object.assign(scene.environment, {quality: "high", temporalWeight: 0, shadows: false, screenReflections: 0});
+    const sample = new Material3D({color: 0xd68368, roughness: 0.38, surfaceStrength: 1});
+    scene.world3D.add(new Mesh3D(Geometry3D.sphere(0.9, 48, 32), sample)).y = 0.9;
+    scene.world3D.add(new Mesh3D(Geometry3D.plane(8, 8), new Material3D({roughness: 0.18})));
+    const capture = () => {
+      draw();
+      const p = new Uint8Array(800 * 600 * 4);
+      gl.readPixels(0, 0, 800, 600, gl.RGBA, gl.UNSIGNED_BYTE, p);
+      return p;
+    };
+    const reference = capture();
+    const changes = () => capture().reduce((n, v, i) => n + Number(Math.abs(v - reference[i]) > 1), 0);
+    const responses = [];
+    for (const model of ["skin", "hair", "fabric"] as const) {
+      sample.surfaceModel = model;
+      responses.push(changes());
+    }
+    sample.surfaceModel = "standard";
+    scene.environment.screenBounce = 1.2;
+    const indirect = changes();
+    scene.environment.screenBounce = 0;
+    scene.environment.screenReflections = 1;
+    const reflected = changes();
+    if (responses.some(count => count < 100)) errors.push("Missing material response " + responses);
+    const info = renderer.diagnostics.mesh;
+    if (info && "hdr" in info && info.hdr && (indirect < 100 || reflected < 100))
+      errors.push("Missing indirect or reflection response " + [indirect, reflected]);
     const result = {
+      responses, indirect, reflected,
       graphics,
       palette,
       content,

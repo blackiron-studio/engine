@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.0 — Lighting, geometry and asset tools (2026-12-12)
+
+- Added dynamic patch radiosity, optional HDR diffuse gathering and refined screen-space reflections.
+- Added skin, hair and fabric shading on WebGL2 and native wgpu, with additional skin diffusion in WebGL2 HDR.
+- Added streamed static geometry pages, meshlet construction and GPU visibility tests with indirect drawing.
+- Added WebGPU particle simulation, a standalone Render Lab and a hardware compute check.
+- Added named glTF material replacement, scanned PBR inputs, height displacement and BVH motion binding. See the [rendering guide](docs/RENDERING-0.29.md) for usage and backend limits.
+
 ## 0.28.0 — Characters and animation (2026-12-12)
 
 - WebGL2 now skips stationary joint uploads and updates the changed span of each bone texture. CPU deformation remains available.

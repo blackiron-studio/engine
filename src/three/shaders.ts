@@ -156,7 +156,7 @@ float variation(vec2 p){
  return mix(mix(hashCell(a),hashCell(a+vec2(1.,0.)),f.x),
             mix(hashCell(a+vec2(0.,1.)),hashCell(a+1.),f.x),f.y);
 }
-uniform float uField;
+uniform float uField, uFieldGain;
 uniform vec3 uSurface;
 uniform vec3 uMotion;
 #ifdef HDR
@@ -181,6 +181,7 @@ uniform vec3 uEmissive;
 uniform float uOpacity;
 uniform highp int uShading;
 uniform float uToneMapped;
+uniform vec3 uLobe;
 uniform float uLambertAmbient;
 uniform float uLambertDiffuse;
 uniform vec3 uEye;
@@ -212,10 +213,11 @@ float metallic;
 vec3 emission;
 const float PI=3.14159265359;
 vec3 linearColor(vec3 c){return pow(c,vec3(2.2));}
+vec3 strand;
 vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   float nl=max(dot(N,L),0.0),nv=max(dot(N,V),0.001);
-  if(nl<=0.0)return vec3(0.0);
-  vec3 H=normalize(V+L);
+  if(nl<=0.0 && uLobe.x!=1.)return vec3(0.0);
+  vec3 H=(V+L)/max(length(V+L),1.e-5);
   float nh=max(dot(N,H),0.0),vh=max(dot(V,H),0.0);
   float a=max(0.045,roughness*roughness),a2=a*a;
   float denom=nh*nh*(a2-1.0)+1.0;
@@ -226,7 +228,25 @@ vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   vec3 F=F0+(1.0-F0)*pow(1.0-vh,5.0);
   vec3 spec=D*G*F/max(4.0*nv*nl,0.001);
   vec3 diffuse=(1.0-F)*(1.0-metallic)*base/PI;
-  return (diffuse+spec)*radiance*nl;
+  vec3 lit=(diffuse+spec)*nl;
+  if(uLobe.x==1.){
+    // Wrapped diffuse and wavelength-dependent Beer attenuation through thin tissue.
+    float mu=dot(N,L);
+    vec3 tr=exp(-vec3(1.0,3.8,6.0)*uLobe.z/max(.25,-mu));
+    float wrap=max(0.,(mu+.44)/1.44)/1.44;
+    lit+=uLobe.y*diffuse*(wrap-nl+max(-mu,0.)*tr);
+  }else if(uLobe.x==2.){
+    float a1=dot(strand,H)+.12, a2=a1-.34;
+    float width=.065+.31*roughness;
+    float primary=exp(-a1*a1/(width*width))/width;
+    float secondary=exp(-a2*a2/(2.*width*width))/width;
+    lit=mix(lit,nl*(diffuse+(.19*primary+base*.32*secondary)/PI),uLobe.y);
+  }else if(uLobe.x==3.){
+    float inv=1./max(roughness,.12);
+    float sheen=(2.+inv)*pow(max(1.-nh*nh,0.),.5*inv)/(2.*PI);
+    lit+=uLobe.y*sqrt(base)*sheen*nl/max(.01,4.*(nl+nv-nl*nv));
+  }
+  return lit*radiance;
 }
 float farShadow(vec3 N){
   if(uShadowEnabled<0.5||uReceiveShadow<0.5)return 1.0;
@@ -344,14 +364,16 @@ void main(){
   vec3 N=normalize(vNormal);
   if(!gl_FrontFacing)N=-N;
   if(uGrass>0.)N=normalize(vec3(N.x*.6,abs(N.y)+.4,N.z*.6));
-  if(uMaps.y>0.5){
+  strand=vec3(0.,1.,0.);
+  if(uMaps.y>0.5 || uLobe.x==2.){
     vec3 dp1=dFdx(vPosition),dp2=dFdy(vPosition);
     vec2 duv1=dFdx(vUV),duv2=dFdy(vUV);
     vec3 T=dp1*duv2.y-dp2*duv1.y,B=-dp1*duv2.x+dp2*duv1.x;
     float det=duv1.x*duv2.y-duv1.y*duv2.x;
     if(abs(det)>0.000001 && dot(T,T)>0.000001 && dot(B,B)>0.000001){
       T=normalize(T*sign(det)); B=normalize(B*sign(det));
-      N=normalize(mat3(T,B,N)*(texture(uNormalMap,vUV).xyz*2.0-1.0));
+      strand=B;
+      if(uMaps.y>0.5)N=normalize(mat3(T,B,N)*(texture(uNormalMap,vUV).xyz*2.0-1.0));
     }
   }
   if(uMotion.z!=0.){
@@ -378,7 +400,12 @@ void main(){
   }
   #ifdef HDR
   // Transparent fragments do not write depth. Preserve the underlying normal and gloss too.
-  if(uBlendAlpha<.5)outSurface=vec4(N*.5+.5,max(.01,1.-roughness));
+  if(uBlendAlpha<.5){
+    // Reserve the high bit for tissue, the remaining seven bits hold gloss.
+    float bits=max(1.,round(127.*(1.-roughness)));
+    if(uShading==0 && uLobe.x==1. && uLobe.y>0.)bits+=128.;
+    outSurface=vec4(N*.5+.5,bits/255.);
+  }
   #endif
   if(uShading==1){
     vec3 lighting=vec3(uLambertAmbient);
@@ -398,7 +425,7 @@ void main(){
   vec3 hemi=mix(linearColor(uGround),linearColor(uAmbient),N.y*0.5+0.5);
   if(uField>0.){
     vec2 q=vPosition.xz/uField;
-    hemi+=texture(uBounce,q*.5+.5).rgb*(1.-smoothstep(.85,1.,max(abs(q.x),abs(q.y))))/(1.+abs(vPosition.y)*.65);
+    hemi+=uFieldGain*texture(uBounce,q*.5+.5).rgb*(1.-smoothstep(.85,1.,max(abs(q.x),abs(q.y))))/(1.+abs(vPosition.y)*.65);
   }
   vec3 color=base*hemi*(1.0-0.65*metallic);
   // Environment reflection from the sky/ground hemisphere: smooth and metallic surfaces pick up

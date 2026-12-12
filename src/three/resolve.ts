@@ -15,7 +15,7 @@ uniform highp sampler2DShadow shadowMap;
 uniform mat4 invVP, vp, prevVP, lightVP;
 uniform vec3 sun, eye, haze;
 uniform vec2 pixel;
-uniform float ao, rays, temporal, reflections, exposure, grade, ortho;
+uniform float ao, rays, temporal, reflections, bounce, exposure, grade, ortho;
 uniform vec3 forward;
 vec3 world(vec2 p,float d){
  vec4 w=invVP*vec4(p*2.-1.,(d-.02)/.49-1.,1.);
@@ -33,11 +33,31 @@ void main(){
  vec3 c=texture(hdr,uv).rgb;
  vec3 w=world(uv,d);
  bool valid=d>.02001 && d<1. && normal.a>0.;
+ bool skin=normal.a>.5;
+ normal.a=(normal.a*255.-(skin?128.:0.))/127.;
  vec3 N=normal.xyz*2.-1.;
+ // Bilateral diffusion in screen space. Red travels farther than blue.
+ if(valid && skin){
+   vec3 sum=c, weights=vec3(1.);
+   for(int i=0;i<12;i++){
+     float a=2.399963*float(i);
+     float r=sqrt((float(i)+1.)/12.);
+     vec2 q=uv+vec2(cos(a),sin(a))*r*pixel*5.;
+     vec4 s=texture(surface,q);
+     if(s.a<=.5 || inside(q)<.5)continue;
+     float z=texture(depthMap,q).r;
+     float edge=max(0.,dot(N,s.rgb*2.-1.))*(1.-smoothstep(.012,.065,abs(dot(N,world(q,z)-w))));
+     vec3 k=edge*exp(-r*r*vec3(3.,7.,14.));
+     sum+=texture(hdr,q).rgb*k;
+     weights+=k;
+   }
+   c=mix(c,sum/weights,.68);
+ }
  vec3 V=ortho>.5?-forward:normalize(eye-w);
  float dist=length(eye-w);
  float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
- if(valid && ao>0.){
+ if(valid && (ao>0. || bounce>0.)){
+   vec3 indirect=vec3(0.);
    float radius=clamp(1.2*length(project(w+vec3(0.,.6,0.)).xy-uv),.008,.07);
    float occ=0.;
    vec2 dir=vec2(cos(noise*6.283),sin(noise*6.283));
@@ -49,8 +69,16 @@ void main(){
      float z=texture(depthMap,q).r;
      vec3 delta=world(q,z)-w;
      float len=length(delta);
+     // Screen-space form factor between two visible patches, integrated over a spiral.
+     if(bounce>0. && z>.02 && z<1. && inside(q)>.5 && len>.015 && len<2.){
+       vec4 src=texture(surface,q);
+       vec3 ray=delta/len;
+       float weight=max(0.,dot(N,ray))*max(0.,dot(1.-2.*src.rgb,ray));
+       if(src.a>0. && weight>0.)indirect+=min(texture(hdr,q).rgb,vec3(5.))*weight*(1.-smoothstep(.2,2.,len));
+     }
      occ+=inside(q)*step(.02,z)*max(dot(N,delta)/max(len,.001)-.08,0.)*(1.-smoothstep(.15,1.3,len));
    }
+   c+=bounce*indirect*clamp(sqrt(max(c,vec3(0.))),.17,1.)/float(samples);
    c*=1.-min(.66,occ*ao*1.9/float(samples));
    // Short sun contact rays catch feet, leaf clusters and joints missed by the depth bias.
    if(reflections>0. && dot(N,sun)>.05){
@@ -64,17 +92,38 @@ void main(){
  }
  if(valid && reflections>0. && normal.a>.26){
    vec3 R=reflect(-V,N);
+   float front=.04;
    for(int i=1;i<=14;i++){
      float stepLen=.045*float(i*i)+.1;
      vec3 t=w+N*.04+R*stepLen;
      vec3 q=project(t);
      if(inside(q.xy)<.5 || q.z>=1. || q.z<=.02)break;
      float z=texture(depthMap,q.xy).r;
-     if(z>.02 && z<q.z && distance(t,world(q.xy,z))<.09+stepLen*.08){
-       float edge=1.-smoothstep(.35,.5,max(abs(q.x-.5),abs(q.y-.5)));
-       c=mix(c,texture(hdr,q.xy).rgb,reflections*normal.a*edge*(.68-.45*max(dot(N,V),0.)));
+     if(z>.02 && z<q.z){
+       float lo=front,hi=stepLen;
+       for(int j=0;j<4;j++){
+         float mid=.5*(lo+hi);
+         vec3 m=project(w+N*.04+R*mid);
+         float md=texture(depthMap,m.xy).r;
+         if(md>.02 && md<m.z)hi=mid;else lo=mid;
+       }
+       t=w+N*.04+R*hi;
+       q=project(t);
+       z=texture(depthMap,q.xy).r;
+       float err=distance(t,world(q.xy,z));
+       float confidence=1.-smoothstep(.035,.095+hi*.045,err);
+       if(confidence>0.){
+         float edge=1.-smoothstep(.35,.5,max(abs(q.x-.5),abs(q.y-.5)));
+         vec2 blur=pixel*min(5.,hi*1.6)*(1.-normal.a);
+         vec3 hit=texture(hdr,q.xy).rgb;
+         if(normal.a<.85){
+           hit=(hit*2.+texture(hdr,q.xy+blur).rgb+texture(hdr,q.xy-blur).rgb)*.25;
+         }
+         c=mix(c,hit,confidence*reflections*normal.a*edge*(.68-.45*max(dot(N,V),0.)));
+       }
        break;
      }
+     front=stepLen;
    }
  }
  if(d>.02 && rays>0.){

@@ -60,6 +60,10 @@ export interface Environment3D {
   quality?: "portable" | "high" | "cinematic";
   reflectionMap?: import("./texture.ts").Texture3D;
   indirectIntensity?: number;
+  /** Screen-space diffuse bounce. Zero (default) avoids the additional HDR reads. */
+  screenBounce?: number;
+  /** Screen-space reflection weight in HDR. Defaults to 1 in cinematic and 0 in high. */
+  screenReflections?: number;
   contactOcclusion?: number;
   lightShafts?: number;
   colorGrade?: number;
@@ -69,7 +73,7 @@ export interface Environment3D {
   wetness?: number;
   rain?: number;
   cascadeTarget?: Vec3;
-  irradiance?: { map: import("./texture.ts").Texture3D; extent: number };
+  irradiance?: { map: import("./texture.ts").Texture3D; extent: number; gain?: number };
   ambient: number;
   ambientIntensity: number;
   groundColor: number;

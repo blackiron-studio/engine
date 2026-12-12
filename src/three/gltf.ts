@@ -71,6 +71,7 @@ interface Gltf {
     wrapT?: number;
   }[];
   materials?: {
+    name?: string;
     pbrMetallicRoughness?: {
       baseColorFactor?: number[];
       baseColorTexture?: TextureInfo;
@@ -113,6 +114,8 @@ export interface GltfLoadOptions {
   decodeImage?: (bytes: Uint8Array, mime: string) => Promise<DecodedImage>;
   maxBytes?: number;
   compressColorMaps?:boolean;
+  /** Substitute a separately owned material by authored name or slot. */
+  materialFor?: (name: string, slot: number, original: Material3D) => Material3D | undefined;
 }
 const components: Record<string, number> = {
   SCALAR: 1,
@@ -530,11 +533,11 @@ export async function loadGltf(
         throw new Error("Only untransformed TEXCOORD_0 is supported");
       return index(textures, info.index, "texture");
     };
-    const materials = (json.materials ?? []).map((m) => {
+    const materials = (json.materials ?? []).map((m, slot) => {
       const p = m.pbrMetallicRoughness ?? {},
         base = finite(p.baseColorFactor ?? [1, 1, 1, 1], 4, "base color"),
         emissive = finite(m.emissiveFactor ?? [0, 0, 0], 3, "emissive");
-      return new Material3D({
+      const original = new Material3D({
         occlusionMap: map(m.occlusionTexture,true),
         occlusionUV:m.occlusionTexture?.texCoord===1?1:0,
         occlusionStrength: m.occlusionTexture?.strength ?? 1,
@@ -553,8 +556,9 @@ export async function loadGltf(
         alphaCutoff: m.alphaCutoff ?? 0.5,
         shading: m.extensions?.KHR_materials_unlit ? "unlit" : "standard",
       });
+      if(options.compressColorMaps){original.map?.compress();original.emissiveMap?.compress();}
+      return options.materialFor?.(m.name ?? "", slot, original) ?? original;
     });
-    if(options.compressColorMaps)for(const m of materials){m.map?.compress();m.emissiveMap?.compress();}
     const meshes = (json.meshes ?? []).map((mesh) =>
       mesh.primitives.map((p) => {
         if ((p.mode ?? 4) !== 4 || p.extensions)
