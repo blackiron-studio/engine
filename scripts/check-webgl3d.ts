@@ -59,10 +59,11 @@ let html = "";
 try {
   const reader = proc.stdout.getReader();
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  const timeoutMs = process.env.GITHUB_ACTIONS ? 120000 : 25000;
   const timeout = new Promise<never>((_, reject) => {
     deadline = setTimeout(
-      () => reject(new Error("Chrome WebGL check timed out after 25 seconds")),
-      25000,
+      () => reject(new Error(`Chrome WebGL check timed out after ${timeoutMs / 1000} seconds`)),
+      timeoutMs,
     );
   });
   try {

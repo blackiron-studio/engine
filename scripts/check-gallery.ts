@@ -28,6 +28,16 @@ if (!targets.length)
     ...["demo", "knight", "lumen", "lowline", "breach", "tidekeep", "sentry-yard", "bench"].map((name) => "examples/" + name),
     ...["isometric", "blank", "physics", "tactics", "topdown", "platformer"].map((name) => "templates/" + name),
   );
+// Keep the full-resolution playthrough on software-rendered CI workers.
+const shard = process.env.GALLERY_SHARD;
+if (shard && !profile3D) {
+  const [index, count] = shard.split("/").map(Number);
+  if (!/^\d+\/\d+$/.test(shard) || index < 1 || index > count || count > targets.length)
+    throw Error("Invalid GALLERY_SHARD, expected index/count");
+  const selected = targets.filter((_, i) => i % count === index - 1);
+  targets.splice(0, targets.length, ...selected);
+  console.log("Gallery shard", shard, targets);
+}
 const chrome =
   process.env.CHROME_PATH ??
   (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
@@ -145,7 +155,7 @@ for (const target of targets) {
     ],
     { stdout: "ignore", stderr: "ignore" },
   );
-  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), 45000 + frames * 125);
+  const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), (process.env.GITHUB_ACTIONS ? 360000 : 45000) + frames * 125);
   try {
     const check = await result.promise;
     let gzip = 0;
