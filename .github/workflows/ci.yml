@@ -21,7 +21,7 @@ jobs:
           google-chrome --version
           cat > "$RUNNER_TEMP/ci-chrome" <<'SH'
           #!/bin/sh
-          exec /usr/bin/google-chrome --use-angle=swiftshader --enable-unsafe-swiftshader "$@"
+          exec /usr/bin/google-chrome --use-gl=angle --use-angle=swiftshader-webgl --enable-unsafe-swiftshader --disable-gpu-compositing --disable-frame-rate-limit --disable-gpu-vsync "$@"
           SH
           chmod +x "$RUNNER_TEMP/ci-chrome"
           echo "CHROME_PATH=$RUNNER_TEMP/ci-chrome" >> "$GITHUB_ENV"
@@ -56,7 +56,7 @@ jobs:
           google-chrome --version
           cat > "$RUNNER_TEMP/ci-chrome" <<'SH'
           #!/bin/sh
-          exec /usr/bin/google-chrome --use-angle=swiftshader --enable-unsafe-swiftshader "$@"
+          exec /usr/bin/google-chrome --use-gl=angle --use-angle=swiftshader-webgl --enable-unsafe-swiftshader --disable-gpu-compositing --disable-frame-rate-limit --disable-gpu-vsync "$@"
           SH
           chmod +x "$RUNNER_TEMP/ci-chrome"
           echo "CHROME_PATH=$RUNNER_TEMP/ci-chrome" >> "$GITHUB_ENV"
