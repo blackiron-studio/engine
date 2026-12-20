@@ -32,6 +32,12 @@ export class Texture3D {
       throw new RangeError("Invalid RGBA texture dimensions");
     this.data = new Uint8Array(rgba);
   }
+  /** Create an independently owned copy with new sampler settings. Reuse across frames. */
+  withSampling(filter: "nearest" | "linear", minFilter: MinFilter3D = filter): Texture3D {
+    if (this.disposed) throw new Error("Cannot copy a disposed texture");
+    return new Texture3D(this.width, this.height, this.data, filter, this.wrap, this.wrapT, minFilter);
+  }
+
   /** Rasterized sign/label textures on browser Canvas or native font services. */
   static fromText(
     text: string,

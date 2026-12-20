@@ -7,6 +7,7 @@ export function surfaceCode(model: SurfaceModel3D) {
   return model === "skin" ? 1 : model === "hair" ? 2 : model === "fabric" ? 3 : 0;
 }
 export interface Material3DOptions {
+  lighting?: import("./art.ts").Lighting3D | false;
   /** Direct light response of a standard (PBR) material. Hair follows texture V. */
   surfaceModel?: SurfaceModel3D;
   /** Strength of the specialised response, from 0 to 1. */
@@ -59,6 +60,7 @@ export interface Material3DOptions {
 }
 /** Lit material; base and emissive maps are sRGB, normal and metallic/roughness maps are linear. */
 export class Material3D {
+  lighting?: import("./art.ts").Lighting3D | false;
   readonly id = nextMaterial++;
   surfaceModel: SurfaceModel3D = "standard";
   surfaceStrength = 0.75;

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blackiron · Art direction</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1216;color:#edf0eb;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+header,footer,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{height:66px;padding:0 3vw;border-bottom:1px solid #293137}b{letter-spacing:.18em;font-size:13px}b:before{content:'◈';color:#ffb877;font-size:22px;vertical-align:-2px;margin-right:12px}
+small,.mono,output{font:11px/1.5 ui-monospace,Menlo,monospace;letter-spacing:.08em;color:#95abae}small{text-transform:uppercase}
+main{max-width:1780px;margin:auto;padding:28px 3vw;display:grid;grid-template-columns:minmax(0,1fr) 286px;gap:30px}
+h1,h2{margin:0;font:normal clamp(30px,3vw,48px) Georgia,serif;letter-spacing:-.03em}h2{font-size:24px}
+button,select{background:#192228;border:1px solid #37444b;border-radius:6px;color:#dfe6e7;font:inherit;font-size:13px;padding:9px 13px;cursor:pointer}
+button:hover,select:hover{border-color:#f6bf8c}button[aria-pressed=true]{background:#f6bf8c;border-color:#f6bf8c;color:#151c21}
+nav{margin:20px 0 16px;justify-content:flex-start;gap:6px}
+figure{margin:0;position:relative}canvas{width:100%;display:block;cursor:grab;touch-action:none;border-radius:9px;background:#1a2934}
+figcaption{position:absolute;bottom:15px;left:15px;pointer-events:none;background:#0d141ad9;padding:7px 10px;border-radius:5px;color:#dce7e9!important}
+aside{background:#131a1f;border:1px solid #29343a;border-radius:12px;padding:20px}
+label{font-size:13px;color:#c3d0d5;display:block;padding:7px 0}output{float:right;color:#f6bf8c}input{display:block;width:100%;margin:7px 0 0;height:12px;accent-color:#f6bf8c}
+label:has(select){display:flex;align-items:center;justify-content:space-between}select{padding:5px 7px;min-width:110px}
+#panel{margin:12px 0;border-top:1px solid #2c3439;padding-top:7px}footer{margin-top:16px}#save{width:100%;margin-top:6px}
+#result{color:#eccfa8;letter-spacing:0;display:block;padding-top:10px}#reset{border:none;background:none;padding:0;color:#f6bf8c}
+@media(max-width:900px){main{grid-template-columns:1fr;padding:18px 4vw;gap:16px}nav button{padding:8px;font-size:12px}figcaption{bottom:8px;left:8px}header{height:50px}header small{font-size:9px}}
+</style>
+<header><b>BLACKIRON</b><small>Art direction &nbsp; / &nbsp; 0.32.4</small></header>
+<main><section><div class="row"><div><small>Tidekeep &nbsp; / &nbsp; WebGL 2</small><h1>Lantern Strait</h1></div><button id="compare" aria-pressed="false">Original</button></div>
+<nav id="looks" aria-label="Lighting profiles"></nav>
+<figure><canvas id="gl" width="1152" height="768" aria-label="Drag to orbit the ship"></canvas><figcaption class="mono" id="status">Preparing the harbour…</figcaption></figure>
+<footer><div class="row"><button id="motion">Pause</button><button id="focus" aria-pressed="false">Mark ship</button><button id="orbit">Reset view</button></div><button id="run">Benchmark</button></footer>
+<span class="mono" id="result" aria-live="polite">Drag the scene to orbit. Press Original to compare lighting.</span>
+</section>
+<aside><div class="row"><h2>Adjustments</h2><button id="reset">Reset</button></div><div id="panel"></div><button id="save">Save profile ↓</button></aside></main>
+<script>/*ENTRY*/</script></html>

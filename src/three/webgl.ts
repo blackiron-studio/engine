@@ -1,3 +1,6 @@
+import {ART_MASK_FRAG, ART_POST_FRAG} from "./art-post.ts";
+import {RESOLVE_VERT} from "./resolve.ts";
+import { ArtFrame3D } from "./art.ts";
 import { resolveCinematic3D } from "./cinematic.ts";
 import { surfaceCode } from "./material.ts";
 import { hiddenByBox } from "./world.ts";
@@ -132,6 +135,7 @@ export class WebGL3DStage {
       "uSunDirection",
       "uSunColor",
       "uFogColor",
+      "uArt[0]",
       "uAir",
       "uAirLight",
       "uCurve",
@@ -434,6 +438,7 @@ export class WebGL3DStage {
     shadow: boolean,
     eye: Readonly<Vec3>,
     stats: RenderStats3D,
+    art?: ArtFrame3D,
   ): Group[] {
     const map = new Map<string, Group>(),
       transparent: Group[] = [];
@@ -466,6 +471,7 @@ export class WebGL3DStage {
         !mesh.material.grass &&
         !mesh.material.wind &&
         !mesh.material.water &&
+        !(art?.geometry && art.hidden(art.group(mesh))) &&
         this.blockers.some((box) => hiddenByBox(eye, center, radius, box, this.nearClip))
       ) {
         stats.culled++;
@@ -669,6 +675,8 @@ export class WebGL3DStage {
         drawCalls: 0,
         shadowDrawCalls: 0,
       };
+    const maskGroups:Group[]=[];
+    const outputWidth=width, outputHeight=height;
     const settings = resolveCinematic3D(environment, camera);
     const implicitHDR =
       settings.lens !== undefined || settings.fxaa ||
@@ -755,7 +763,9 @@ export class WebGL3DStage {
       this.floatTargets = false;
     }
     const program = this.film ? this.enhanced! : this.mesh;
-    if (!this.film) this.targetDepth(width, height);
+    const art = new ArtFrame3D(frame, !this.film);
+    const userScale=environment.resolutionScale!==undefined;
+    if (!this.film) this.targetDepth(userScale?worldWidth:width, userScale?worldHeight:height);
     else if (this.depthBuffer) {
       gl.deleteRenderbuffer(this.depthBuffer);
       gl.deleteRenderbuffer(this.colorBuffer);
@@ -763,7 +773,7 @@ export class WebGL3DStage {
       this.sceneFramebuffer = this.depthBuffer = this.colorBuffer = null;
       this.depthWidth = this.depthHeight = 0;
     }
-    if (this.film) {
+    if (this.film || userScale) {
       width = worldWidth;
       height = worldHeight;
     }
@@ -859,14 +869,21 @@ export class WebGL3DStage {
       frame.meshes.filter((m) => m.renderLayer !== "viewmodel"),
       frame.meshes.filter((m) => m.renderLayer === "viewmodel"),
     ];
+    let lastLight:Float32Array|undefined;
     let airEnabled = false;
     gl.uniform4f(u.uAir, 0, 0, 0, 0);
     for (let layer = 0; layer < layers.length; layer++) {
       // Reserve the nearest depth band for viewmodels. This preserves their own
       // occlusion without clearing a multisampled depth target mid-pass (costly on tile GPUs).
       gl.depthRange(layer === 0 ? 0.02 : 0, layer === 0 ? 1 : 0.02);
-      for (const group of this.groups(layers[layer], frustumPlanes(camera.viewProjection), false, eye, stats)) {
+      for (const group of this.groups(layers[layer], frustumPlanes(camera.viewProjection), false, eye, stats,art)) {
         const material = group.material;
+        if(art.geometry&&!group.blend&&layer===0)maskGroups.push(group);
+        const light=art.material(material,layer===1);
+        if(light!==lastLight){
+          gl.uniform4fv(u["uArt[0]"],light);
+          lastLight=light;
+        }
         this.bindTexture(material.surfaceField, 14);
         gl.uniform1f(u.uFieldSize, material.surfaceField && !material.surfaceField.disposed ? material.fieldSize : 0);
         gl.uniform1f(u.uGrass, material.grass ? 1 : 0);
@@ -939,6 +956,7 @@ export class WebGL3DStage {
       gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     }
+    this.drawArt(art,frame,maskGroups,fbo,outputWidth,outputHeight,this.film?outputWidth:width,this.film?outputHeight:height,stats);
     gl.depthMask(true);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
@@ -948,6 +966,174 @@ export class WebGL3DStage {
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
     return stats;
+  }
+  private artTargets?: {
+    width: number;
+    height: number;
+    sourceWidth: number;
+    sourceHeight: number;
+    scene: WebGLTexture;
+    mask: WebGLTexture;
+    depth: WebGLTexture;
+    fbo: WebGLFramebuffer;
+    geometry: boolean;
+  };
+  private artPost?: Program;
+  private artMask?: Program;
+  private artBuffer?: WebGLBuffer;
+  private releaseArtTargets() {
+    const t = this.artTargets,
+      g = this.gl;
+    if (!t) return;
+    for (const tex of [t.scene, t.mask, t.depth]) g.deleteTexture(tex);
+    g.deleteFramebuffer(t.fbo);
+    this.artTargets = undefined;
+  }
+  private drawArt(
+    art: ArtFrame3D,
+    frame: RenderFrame3D,
+    groups: Group[],
+    target: WebGLFramebuffer,
+    width: number,
+    height: number,
+    sourceWidth: number,
+    sourceHeight: number,
+    stats: RenderStats3D,
+  ) {
+    const g = this.gl;
+    if (!art.post) {
+      this.releaseArtTargets();
+      return;
+    }
+    if (!this.artPost) {
+      this.artPost = this.program(RESOLVE_VERT, ART_POST_FRAG, ["sceneTex", "maskTex", "depthTex", "lutTex"]);
+      this.artBuffer = g.createBuffer()!;
+      g.uniformBlockBinding(this.artPost.program, g.getUniformBlockIndex(this.artPost.program, "Art"), 0);
+    }
+    if (
+      this.artTargets?.width !== width ||
+      this.artTargets.height !== height ||
+      this.artTargets.sourceWidth !== sourceWidth ||
+      this.artTargets.sourceHeight !== sourceHeight ||
+      this.artTargets.geometry !== art.geometry
+    ) {
+      this.releaseArtTargets();
+      g.activeTexture(g.TEXTURE0);
+      const allocate = (format: number, full: boolean, tw = width, th = height) => {
+        const tex = g.createTexture()!;
+        g.bindTexture(g.TEXTURE_2D, tex);
+        g.texStorage2D(g.TEXTURE_2D, 1, format, full ? tw : 1, full ? th : 1);
+        for (const param of [g.TEXTURE_MAG_FILTER, g.TEXTURE_MIN_FILTER])
+          g.texParameteri(g.TEXTURE_2D, param, g.NEAREST);
+        for (const param of [g.TEXTURE_WRAP_S, g.TEXTURE_WRAP_T]) g.texParameteri(g.TEXTURE_2D, param, g.CLAMP_TO_EDGE);
+        return tex;
+      };
+      this.artTargets = {
+        width,
+        height,
+        sourceWidth,
+        sourceHeight,
+        scene: allocate(g.RGBA8, true, sourceWidth, sourceHeight),
+        mask: allocate(g.RGBA8, art.geometry),
+        depth: allocate(g.DEPTH_COMPONENT24, art.geometry),
+        fbo: g.createFramebuffer()!,
+        geometry: art.geometry,
+      };
+      g.bindFramebuffer(g.FRAMEBUFFER, this.artTargets.fbo);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, this.artTargets.mask, 0);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.TEXTURE_2D, this.artTargets.depth, 0);
+      if (g.checkFramebufferStatus(g.FRAMEBUFFER) !== g.FRAMEBUFFER_COMPLETE) throw Error("Incomplete art framebuffer");
+    }
+    const t = this.artTargets;
+    g.viewport(0, 0, width, height);
+    g.bindFramebuffer(g.FRAMEBUFFER, target);
+    g.readBuffer(g.COLOR_ATTACHMENT0);
+    g.activeTexture(g.TEXTURE0);
+    g.bindTexture(g.TEXTURE_2D, t.scene);
+    g.copyTexSubImage2D(g.TEXTURE_2D, 0, 0, 0, 0, 0, sourceWidth, sourceHeight);
+    g.disable(g.BLEND);
+    if (art.geometry) {
+      this.artMask ??= this.program(MESH3D_VERT, ART_MASK_FRAG, [
+        "uViewProjection",
+        "uSkinned",
+        "uBones",
+        "uMotion",
+        "uWind",
+        "uObstacle",
+        "uGrass",
+        "uParticle",
+        "uShading",
+        "uMap",
+        "uCutoff",
+        "uIndex",
+      ]);
+      const mask = this.artMask,
+        u = mask.uniforms;
+      g.bindFramebuffer(g.FRAMEBUFFER, t.fbo);
+      g.depthMask(true);
+      g.enable(g.DEPTH_TEST);
+      g.depthFunc(g.LEQUAL);
+      g.clearBufferfv(g.COLOR, 0, [0.5, 0.5, 0, 0]);
+      g.clearBufferfv(g.DEPTH, 0, [1]);
+      g.useProgram(mask.program);
+      g.uniformMatrix4fv(u.uViewProjection, false, frame.camera.viewProjection);
+      this.wind(u, frame);
+      g.uniform1i(u.uMap, 0);
+      const draw = (batch: Group, id: number) => {
+        const m = batch.material;
+        g.uniform1f(u.uIndex, id);
+        g.uniform1f(u.uGrass, m.grass ? 1 : 0);
+        g.uniform3f(u.uMotion, frame.environment.windTime ?? 0, m.wind, m.water);
+        const cut = m.alphaMode === "MASK" && !!m.map;
+        this.bindTexture(cut ? m.map : null, 0);
+        g.uniform1f(u.uCutoff, cut ? m.alphaCutoff : -1);
+        this.draw(batch, mask);
+        stats.drawCalls++;
+      };
+      const through: { batch: Group; id: number }[] = [];
+      g.colorMask(true, true, true, false);
+      for (const group of groups) {
+        if (!frame.environment.outlines && !group.meshes.some((m) => m.outline)) {
+          draw(group, 0);
+          continue;
+        }
+        const byStyle = new Map<number, Mesh3D[]>();
+        for (const mesh of group.meshes) {
+          const id = art.group(mesh);
+          if (!byStyle.has(id)) byStyle.set(id, []);
+          byStyle.get(id)!.push(mesh);
+        }
+        for (const [id, meshes] of byStyle) {
+          const batch = { ...group, meshes };
+          draw(batch, id);
+          if (art.hidden(id)) through.push({ batch, id });
+        }
+      }
+      g.colorMask(false, false, false, true);
+      g.disable(g.DEPTH_TEST);
+      for (const { batch, id } of through) draw(batch, id);
+      g.colorMask(true, true, true, true);
+    }
+    const post = this.artPost;
+    g.bindFramebuffer(g.FRAMEBUFFER, target);
+    g.drawBuffers([g.COLOR_ATTACHMENT0]);
+    g.disable(g.DEPTH_TEST);
+    g.disable(g.CULL_FACE);
+    g.bindVertexArray(null);
+    g.useProgram(post.program);
+    g.bindBuffer(g.UNIFORM_BUFFER, this.artBuffer!);
+    g.bufferData(g.UNIFORM_BUFFER, art.post, g.DYNAMIC_DRAW);
+    g.bindBufferBase(g.UNIFORM_BUFFER, 0, this.artBuffer!);
+    [t.scene, t.mask, t.depth].forEach((tex, i) => {
+      g.activeTexture(g.TEXTURE0 + i);
+      g.bindSampler(i, null);
+      g.bindTexture(g.TEXTURE_2D, tex);
+    });
+    this.bindTexture(art.lut ?? null, 3);
+    for (const [i, key] of ["sceneTex", "maskTex", "depthTex", "lutTex"].entries()) g.uniform1i(post.uniforms[key], i);
+    g.drawArrays(g.TRIANGLES, 0, 3);
+    stats.drawCalls++;
+    g.bindBufferBase(g.UNIFORM_BUFFER, 0, null);
   }
   private bindTexture(texture: Texture3D | null, slot: number): void {
     const gl = this.gl;
@@ -1060,6 +1246,7 @@ export class WebGL3DStage {
       clusterOverflow: this.film?.overflow ?? 0,
       targetBytes:
         (this.film?.bytes ?? 0) +
+        (this.artTargets ? this.artTargets.sourceWidth*this.artTargets.sourceHeight*4 + (this.artTargets.geometry ? this.artTargets.width*this.artTargets.height*8 : 8):0) +
         this.nearSize ** 2 * 4 +
         (this.spotMap ? 512 * 512 * 4 : 0) +
         this.depthWidth * this.depthHeight * 8 * this.samples +
@@ -1073,6 +1260,10 @@ export class WebGL3DStage {
     for (const gpu of this.textures.values()) gl.deleteTexture(gpu.handle);
     this.textures.clear();
     this.dropStaticDepth();
+    this.releaseArtTargets();
+    if(this.artPost)gl.deleteProgram(this.artPost.program);
+    if(this.artMask)gl.deleteProgram(this.artMask.program);
+    if(this.artBuffer)gl.deleteBuffer(this.artBuffer);
     gl.deleteBuffer(this.instanceBuffer);
     this.film?.destroy();
     this.releaseNear();

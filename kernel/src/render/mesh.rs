@@ -1,9 +1,15 @@
+#[path = "art.rs"]
+mod art;
 use serde::{Deserialize,Serialize};
 use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 #[derive(Deserialize,Serialize)]
 pub struct Packet {
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    art: Vec<f32>,
+    #[serde(default)]
+    lut: u32,
     version: u32,
     geometries: Vec<GeometryData>,
     textures: Vec<TextureData>,
@@ -63,6 +69,7 @@ struct Texture {
     bytes: usize,
 }
 struct Draw {
+    occluded: bool,
     geometry: u32,
     uniform: wgpu::Buffer,
     maps: [u32;4],
@@ -74,6 +81,9 @@ struct Draw {
     instances: Option<(wgpu::Buffer, u32, usize)>,
 }
 pub struct MeshStage {
+    art: Option<art::Stage>,
+    masks: Option<[wgpu::RenderPipeline;4]>,
+    shader: wgpu::ShaderModule,
     samples: u32,
     geometries: HashMap<u32, Geometry>,
     textures: HashMap<u32, Texture>,
@@ -93,7 +103,7 @@ pub struct MeshStage {
     shadows: bool,
 }
 /// Uniform floats per mesh: the shader block, the point colours, then the texture window and glow.
-const UNIFORM_FLOATS: usize = 180;
+const UNIFORM_FLOATS: usize = 244;
 const INSTANCE_FLOATS: usize = 42;
 /// Neighbours that differ only in per-instance values draw as one instanced call. Blended meshes
 /// arrive sorted back to front and instances keep their order, so blended runs batch too.
@@ -132,7 +142,7 @@ fn instance_data(group: &[MeshData]) -> Vec<f32> {
 pub fn coalesce(previous:&str,next:&str)->Result<String,String>{
     let old=Packet::parse(previous)?;let mut new=Packet::parse(next)?;
     let used_geometry:HashSet<_>=new.meshes.iter().map(|m|m.geometry).collect();
-    let used_textures:HashSet<_>=new.meshes.iter().flat_map(|m|m.maps).collect();
+    let used_textures:HashSet<_>=new.meshes.iter().flat_map(|m|m.maps).chain([new.lut]).collect();
     let replaced_geometry:HashSet<_>=new.geometries.iter().map(|g|g.id).collect();
     let replaced_textures:HashSet<_>=new.textures.iter().map(|t|t.id).collect();
     new.geometries.extend(old.geometries.into_iter().filter(|g|used_geometry.contains(&g.id)&&!replaced_geometry.contains(&g.id)));
@@ -187,8 +197,17 @@ impl Packet {
                 return Err("Invalid 3D texture".into());
             }
         }
-        for m in &p.meshes {
-            if m.uniforms.len() != UNIFORM_FLOATS || m.uniforms.iter().any(|v| !v.is_finite()) {
+        if (!p.art.is_empty() && p.art.len()!=244*4) || p.art.iter().any(|v| !v.is_finite()) {
+            return Err("Invalid art parameters".into());
+        }
+        if p.art.is_empty() && p.lut != 0 {
+            return Err("Color LUT requires display settings".into());
+        }
+        for m in &mut p.meshes {
+            if m.uniforms.len()==180 {m.uniforms.resize(UNIFORM_FLOATS,0.0);}
+            if m.uniforms.len() != UNIFORM_FLOATS || m.uniforms.iter().any(|v| !v.is_finite())
+                || ![193,194].iter().all(|i| (0.0..=4.0).contains(&m.uniforms[*i]))
+                || !(0.0..=32.0).contains(&m.uniforms[195]) {
                 return Err("Invalid 3D uniforms".into());
             }
         }
@@ -228,6 +247,40 @@ impl Packet {
     }
 }
 impl MeshStage {
+    fn pipeline(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,depth_layout:&wgpu::BindGroupLayout,shader:&wgpu::ShaderModule,
+                samples:u32,blend:bool,depth:bool,instanced:bool,mask:u8)->wgpu::RenderPipeline {
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[if depth { depth_layout } else { layout }],
+                push_constant_ranges: &[],
+            });
+            let targets = [Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: if blend {
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
+                } else {
+                    None
+                },
+                write_mask: match mask {1=>wgpu::ColorWrites::COLOR,2=>wgpu::ColorWrites::ALPHA,_=>wgpu::ColorWrites::ALL},
+            })];
+            let instance_attributes = wgpu::vertex_attr_array![
+                3=>Float32x4, 4=>Float32x4, 5=>Float32x4, 6=>Float32x4,
+                7=>Float32x4, 8=>Float32x4, 9=>Float32x4, 10=>Float32x4,
+                11=>Float32x4, 12=>Float32, 13=>Float32x4, 14=>Float32
+            ];
+            let vertex_layout = wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2] };
+            let instance_layout = wgpu::VertexBufferLayout { array_stride: (INSTANCE_FLOATS * 4) as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attributes };
+            let buffers = if instanced { vec![vertex_layout, instance_layout] } else { vec![vertex_layout] };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                label:Some("Blackiron mesh pipeline"),layout:Some(&pl),
+                vertex:wgpu::VertexState{module:shader,entry_point:Some(match (depth,instanced) {(true,true)=>"depth_vs_instanced",(true,false)=>"depth_vs",(false,true)=>"vs_instanced",(false,false)=>"vs"}),compilation_options:Default::default(),buffers:&buffers},
+                fragment:Some(wgpu::FragmentState{module:shader,entry_point:Some(if depth{"depth_fs"}else if mask!=0{"art_mask"}else{"fs"}),compilation_options:Default::default(),targets:if depth{&[]}else{&targets}}),
+                primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
+                depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:!blend && mask!=2,depth_compare:if mask==2{wgpu::CompareFunction::Always}else{wgpu::CompareFunction::LessEqual},stencil:Default::default(),bias:if depth{wgpu::DepthBiasState{constant:2,slope_scale:1.5,clamp:0.0}}else{Default::default()}}),
+                multisample:wgpu::MultisampleState{count:if depth||mask!=0{1}else{samples},..Default::default()},multiview:None,cache:None,
+            })
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32) -> Self {
         assert!(samples == 1 || samples == 4);
         let uniform = wgpu::BindGroupLayoutEntry {
@@ -283,38 +336,7 @@ impl MeshStage {
             label: Some("Blackiron mesh shaders"),
             source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
         });
-        let pipeline = |blend: bool, depth: bool, instanced: bool| {
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[if depth { &depth_layout } else { &layout }],
-                push_constant_ranges: &[],
-            });
-            let targets = [Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                blend: if blend {
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
-                } else {
-                    None
-                },
-                write_mask: wgpu::ColorWrites::ALL,
-            })];
-            let instance_attributes = wgpu::vertex_attr_array![
-                3=>Float32x4, 4=>Float32x4, 5=>Float32x4, 6=>Float32x4,
-                7=>Float32x4, 8=>Float32x4, 9=>Float32x4, 10=>Float32x4,
-                11=>Float32x4, 12=>Float32, 13=>Float32x4, 14=>Float32
-            ];
-            let vertex_layout = wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2] };
-            let instance_layout = wgpu::VertexBufferLayout { array_stride: (INSTANCE_FLOATS * 4) as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attributes };
-            let buffers = if instanced { vec![vertex_layout, instance_layout] } else { vec![vertex_layout] };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
-                label:Some("Blackiron mesh pipeline"),layout:Some(&pl),
-                vertex:wgpu::VertexState{module:&shader,entry_point:Some(match (depth,instanced) {(true,true)=>"depth_vs_instanced",(true,false)=>"depth_vs",(false,true)=>"vs_instanced",(false,false)=>"vs"}),compilation_options:Default::default(),buffers:&buffers},
-                fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some(if depth{"depth_fs"}else{"fs"}),compilation_options:Default::default(),targets:if depth{&[]}else{&targets}}),
-                primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
-                depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:!blend,depth_compare:wgpu::CompareFunction::LessEqual,stencil:Default::default(),bias:if depth{wgpu::DepthBiasState{constant:2,slope_scale:1.5,clamp:0.0}}else{Default::default()}}),
-                multisample:wgpu::MultisampleState{count:if depth{1}else{samples},..Default::default()},multiview:None,cache:None,
-            })
-        };
+        let pipeline = |blend,depth,instanced| Self::pipeline(device,&layout,&depth_layout,&shader,samples,blend,depth,instanced,0);
         let opaque = pipeline(false, false, false);
         let transparent = pipeline(true, false, false);
         let shadow_pipeline = pipeline(false, true, false);
@@ -336,7 +358,7 @@ impl MeshStage {
             },
         );
         Self {
-            samples,
+            samples,shader,art:None,masks:None,
             geometries: HashMap::new(),
             textures: HashMap::new(),
             white,
@@ -483,6 +505,15 @@ impl MeshStage {
                 return Err("Missing mesh resource".into());
             }
         }
+        if p.lut!=0 && !texture_ids.contains(&p.lut) {return Err("Missing color LUT".into());}
+        if p.art.is_empty(){
+            self.art=None;
+        }else{
+            if p.art[76]>0.5 && self.masks.is_none(){
+                self.masks=Some(std::array::from_fn(|i|Self::pipeline(device,&self.layout,&self.depth_layout,&self.shader,1,false,false,i%2==1,1+(i/2) as u8)));
+            }
+            self.art.get_or_insert_with(||art::Stage::new(device)).upload(queue,&p.art,p.lut);
+        }
         let shadow_changed = self.shadow.as_ref().map(|s| s.2) != Some(p.shadow_size);
         if shadow_changed {
             let (t, v) = Self::depth_texture(device, p.shadow_size, p.shadow_size, 1);
@@ -533,7 +564,7 @@ impl MeshStage {
             self.textures.insert(t.id, Self::texture(device, queue, t));
         }
         let mut used_geometry = HashSet::new();
-        let mut used_textures = HashSet::new();
+        let mut used_textures = HashSet::from([p.lut]);
         for group in batch_meshes(p.meshes) {
             let m = &group[0];
             let instance_values = (group.len() > 1).then(|| instance_data(&group));
@@ -557,6 +588,7 @@ impl MeshStage {
                         }
                         *count = group.len() as u32;
                     }
+                    draw.occluded=m.uniforms[211]>0.5;
                     draw.geometry=m.geometry;draw.blend=m.blend;draw.shadow=m.shadow;draw.viewmodel=m.viewmodel;
                     self.draws.push(draw);
                     continue;
@@ -597,6 +629,7 @@ impl MeshStage {
                 entries: &entries,
             });
             self.draws.push(Draw {
+                occluded:m.uniforms[211]>0.5,
                 geometry: m.geometry,
                 uniform,
                 maps:m.maps,
@@ -630,6 +663,8 @@ impl MeshStage {
         if self.draws.is_empty() {
             return false;
         }
+        let output=(w,h);
+        let (w,h)=self.art.as_ref().map_or(output,|a|a.source_size(w,h));
         if self.depth.as_ref().map(|d| (d.2, d.3)) != Some((w, h)) {
             let (t, v) = Self::depth_texture(device, w, h, self.samples);
             self.depth = Some((t, v, w, h));
@@ -676,11 +711,12 @@ impl MeshStage {
                 pass.draw_indexed(0..g.count, 0, 0..d.instances.as_ref().map(|i| i.1).unwrap_or(1));
             }
         }
+        let destination=self.art.as_mut().map(|a|a.resize(device,output.0,output.1)).unwrap_or(target);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mesh world"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: self.msaa_color.as_ref().map(|t| &t.1).unwrap_or(target),
-                resolve_target: if self.samples > 1 { Some(target) } else { None },
+                view: self.msaa_color.as_ref().map(|t| &t.1).unwrap_or(destination),
+                resolve_target: if self.samples > 1 { Some(destination) } else { None },
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(clear),
                     store: if self.samples > 1 { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
@@ -715,6 +751,8 @@ impl MeshStage {
             pass.draw_indexed(0..g.count, 0, 0..d.instances.as_ref().map(|i| i.1).unwrap_or(1));
         }
         }
+        drop(pass);
+        if let Some(a)=&self.art {a.render(self,device,encoder,target);}
         true
     }
     pub fn resources(&self) -> (usize, usize, usize) {
@@ -723,6 +761,7 @@ impl MeshStage {
             self.textures.len(),
             self.geometries.values().map(|g| g.bytes).sum::<usize>()
                 + self.textures.values().map(|t| t.bytes).sum::<usize>()
+                + self.art.as_ref().map_or(0,art::Stage::bytes)
                 + self.draws.len() * UNIFORM_FLOATS * 4
                 + self.draws.iter().filter_map(|d| d.instances.as_ref().map(|i| i.2)).sum::<usize>()
                 + self
@@ -750,7 +789,7 @@ mod tests {
         let adapter=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter required");
         let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(),None)).unwrap();
         let mut stage=MeshStage::new(&device,&queue,1);
-        let packet=||Packet {version:1,geometries:vec![GeometryData{id:1,positions:vec![0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],normals:vec![0.0;9],uvs:vec![0.0;6],indices:vec![0,1,2]}],textures:vec![],meshes:vec![MeshData{instances:vec![],geometry:1,maps:[0;4],uniforms:vec![0.0;UNIFORM_FLOATS],blend:false,shadow:true,viewmodel:false}],shadows:true,shadow_size:128};
+        let packet=||Packet {art:vec![],lut:0,version:1,geometries:vec![GeometryData{id:1,positions:vec![0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],normals:vec![0.0;9],uvs:vec![0.0;6],indices:vec![0,1,2]}],textures:vec![],meshes:vec![MeshData{instances:vec![],geometry:1,maps:[0;4],uniforms:vec![0.0;UNIFORM_FLOATS],blend:false,shadow:true,viewmodel:false}],shadows:true,shadow_size:128};
         stage.submit(&device,&queue,packet()).unwrap();
         let uniform=stage.draws[0].uniform.clone();let bind=stage.draws[0].main.clone();let vertex=stage.geometries[&1].vertices.clone();
         for _ in 0..120 { stage.submit(&device,&queue,packet()).unwrap(); }
@@ -787,7 +826,62 @@ mod tests {
         assert!(high[1] > 170 && low[1] < 15, "expected redder fog below: {high:?}, {low:?}");
     }
 
+    #[test]
+    #[ignore = "requires GPU"]
+    fn display_effects_resolve_msaa_and_mask() {
+        let mut p=vec![0.0;244*4];
+        p[..2].fill(1.);
+        p[12..24].fill(1.);
+        p[72]=1.;
+        p[81]=1.;
+        let green=render_styled_triangle(|_|{},p.clone());
+        let center=(32*64+32)*4;
+        assert_eq!(&green[center..center+4],&[0,255,0,255]);
+        p[72]=0.;
+        p[74]=0.5;
+        p[76]=1.;
+        p[336]=1.;
+        p[343]=1.;
+        let red=render_styled_triangle(|u|u[195]=1.,p);
+        assert_eq!(&red[center..center+4],&[255,0,0,255]);
+        assert_eq!(&red[..4],&[0,0,0,255]);
+    }
+    #[test]
+    #[ignore = "requires GPU"]
+    fn native_diffuse_bands_and_volume() {
+        let center=(32*64+32)*4;
+        let lambert=|u:&mut [f32]| {
+            u[70]=1.;
+            u[78]=4.;
+            u[87]=1.;
+            u[88]=0.916515;
+            u[90]=0.4;
+            u[92..95].fill(1.);
+        };
+        let plain=render_triangle(lambert);
+        let banded=render_triangle(|u| {
+            lambert(u);
+            u[180]=2.;
+            u[182..184].fill(1.);
+            u[188..192].fill(1.);
+            u[192]=1.;
+        });
+        assert!(plain[center]>90 && banded[center]<2);
+        let mist=render_triangle(|u| {
+            u[78]=4.;
+            u[171]= -1.;
+            u[194]=1.;
+            u[214]=2.;
+            u[215]=0.6;
+            u[218]=1.;
+            u[219]=8.;
+        });
+        assert!(mist[center+2]>250 && mist[center]<8);
+    }
     fn render_triangle(configure: impl FnOnce(&mut [f32])) -> Vec<u8> {
+        render_styled_triangle(configure,vec![])
+    }
+    fn render_styled_triangle(configure: impl FnOnce(&mut [f32]),art:Vec<f32>) -> Vec<u8> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter required");
         let color = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm).flags;
@@ -804,8 +898,9 @@ mod tests {
         uniforms[70] = 2.0; // Unlit material.
         uniforms[75] = -1.0; // No alpha cutout.
         configure(&mut uniforms);
+        let scaled=art.get(74)==Some(&0.5);
         stage.submit(&device, &queue, Packet {
-            version: 1,
+            art,lut:0,version: 1,
             geometries: vec![GeometryData {
                 id: 1,
                 positions: vec![-0.8, -0.8, 0.0, 0.8, -0.8, 0.0, 0.0, 0.8, 0.0],
@@ -832,6 +927,7 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("MSAA test") });
         assert!(stage.render(&device, &mut encoder, &view, 64, 64, wgpu::Color::BLACK));
         assert_eq!(stage.msaa_color.as_ref().unwrap().0.sample_count(), 4);
+        assert_eq!(stage.msaa_color.as_ref().unwrap().2,if scaled{32}else{64});
         assert_eq!(stage.depth.as_ref().unwrap().0.sample_count(), 4);
         assert_eq!(stage.shadow.as_ref().unwrap().0.sample_count(), 1);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -854,7 +950,7 @@ mod tests {
         let result = pixels.to_vec();
         drop(pixels);
         readback.unmap();
-        assert!(pollster::block_on(device.pop_error_scope()).is_none(), "MSAA pass must not trigger GPU validation errors");
+        if let Some(error)=pollster::block_on(device.pop_error_scope()){panic!("GPU validation failed {error}");}
         result
     }
     #[test]
@@ -875,7 +971,7 @@ mod tests {
         second[28] = 0.5;
         second[64] = 0.0; second[65] = 1.0;
         stage.submit(&device, &queue, Packet {
-            version: 1,
+            art:vec![],lut:0,version: 1,
             geometries: vec![GeometryData {
                 id: 1,
                 positions: vec![-0.25, -0.25, 0.0, 0.25, -0.25, 0.0, 0.0, 0.25, 0.0],

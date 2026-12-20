@@ -2,7 +2,7 @@ struct Uniforms {
   vp: mat4x4<f32>, model: mat4x4<f32>, normal: mat4x4<f32>, light: mat4x4<f32>,
   color: vec4<f32>, material: vec4<f32>, emission: vec4<f32>, eye: vec4<f32>, ambient: vec4<f32>, ground: vec4<f32>, sun: vec4<f32>, sunColor: vec4<f32>, fog: vec4<f32>, maps: vec4<f32>, flags: vec4<f32>,
   points: array<vec4<f32>,8>, pointColors: array<vec4<f32>,8>,
-  uvRect: vec4<f32>, glow: vec4<f32>,
+  uvRect: vec4<f32>, glow: vec4<f32>, art: array<vec4<f32>,16>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var baseMap: texture_2d<f32>;
@@ -66,6 +66,22 @@ fn shadow(v:Out,n:vec3<f32>)->f32 {
   for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let xy=clamp(at+vec2(x,y),vec2(0),vec2<i32>(size)-vec2(1));let d=textureLoad(shadowMap,xy,0);lit+=select(0.0,1.0,p.z-bias<=d);}}
   return lit/9.0;
 }
+fn diffuseResponse(nl:f32)->vec3<f32>{
+ if(u.art[3].x==0.0){return vec3(nl);}
+ let levels=u.art[0].x-1.0;
+ var x=nl;
+ if(levels>0.0){
+   let t=x*levels;let w=max(0.00001,0.5*u.art[0].y);
+   x=(floor(t)+smoothstep(0.5-w,0.5+w,fract(t)))/levels;
+ }
+ var k=vec3(1.0);
+ if(u.art[3].y>1.0){
+   let t=x*(u.art[3].y-1.0);
+   let i=min(i32(t),i32(u.art[3].y)-2);
+   k=mix(u.art[4+i].rgb,u.art[5+i].rgb,t-f32(i));
+ }
+ return x*k;
+}
 fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,rough:f32,metal:f32,strand:vec3<f32>)->vec3<f32>{
   let nl=max(dot(n,l),0.0);let nv=max(dot(n,v),0.001);if(nl<=0.0 && u.material.z != -1.0){return vec3(0.0);}
   let h=(v+l)/max(length(v+l),0.00001);let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
@@ -74,6 +90,7 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
   let f0=mix(vec3(0.04),base,metal);let f=f0+(vec3(1.0)-f0)*pow(1.0-vh,5.0);
   let spec=d*g*f/max(4.0*nv*nl,0.001);let diffuse=(vec3(1.0)-f)*(1.0-metal)*base/3.14159265;
   var lit=(diffuse+spec)*nl;
+  if(u.art[3].x>0.0){lit=diffuse*diffuseResponse(nl)+spec*nl*u.art[0].z;}
   let amount=u.ambient.w;
   if(u.material.z == -1.0){
     let mu=dot(n,l);
@@ -112,14 +129,31 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
   if(u.maps.y>0.5 && abs(det)>0.000001 && dot(t,t)>0.000001 && dot(b,b)>0.000001){n=normalize(mat3x3(normalize(t*sign(det)),normalize(b*sign(det)),n)*(normalTex.xyz*2.0-1.0));}
   var color=base;
   if(u.material.z<1.5){
-    let view=normalize(u.eye.xyz-v.position);let sun=u.sunColor.rgb*max(dot(n,u.sun.xyz),0.0)*shadow(v,n);
+    let view=normalize(u.eye.xyz-v.position);let sun=u.sunColor.rgb*diffuseResponse(max(dot(n,u.sun.xyz),0.0))*shadow(v,n);
     var lighting=vec3(u.ambient.w)+u.ground.w*sun;
     color=base*mix(linear(u.ground.rgb),linear(u.ambient.rgb),n.y*0.5+0.5)*(1.0-0.65*metal)+brdf(n,view,u.sun.xyz,u.sunColor.rgb,base,rough,metal,strand)*shadow(v,n);
-    let refl=reflect(-view,n);let envColor=mix(linear(u.ground.rgb),linear(u.ambient.rgb),smoothstep(-0.25,0.65,refl.y));let f0=mix(vec3(0.04),base,metal);let envFresnel=f0+(max(vec3(1.0-rough),f0)-f0)*pow(1.0-max(dot(n,view),0.0),5.0);color+=envColor*envFresnel*(1.0-rough*0.75);
-    for(var i=0u;i<8u;i++){if(f32(i)>=u.flags.x){break;}let delta=u.points[i].xyz-v.position;let dist=length(delta);let range=u.points[i].w;let falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);let direction=delta/max(dist,0.0001);lighting+=u.ground.w*u.pointColors[i].rgb*falloff*max(dot(n,direction),0.0);color+=brdf(n,view,direction,u.pointColors[i].rgb*falloff,base,rough,metal,strand);}
+    let refl=reflect(-view,n);let envColor=mix(linear(u.ground.rgb),linear(u.ambient.rgb),smoothstep(-0.25,0.65,refl.y));let f0=mix(vec3(0.04),base,metal);let envFresnel=f0+(max(vec3(1.0-rough),f0)-f0)*pow(1.0-max(dot(n,view),0.0),5.0);color+=envColor*envFresnel*(1.0-rough*0.75)*select(1.0,u.art[0].z,u.art[3].x>0.0);
+    for(var i=0u;i<8u;i++){if(f32(i)>=u.flags.x){break;}let delta=u.points[i].xyz-v.position;let dist=length(delta);let range=u.points[i].w;let falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);let direction=delta/max(dist,0.0001);lighting+=u.ground.w*u.pointColors[i].rgb*falloff*diffuseResponse(max(dot(n,direction),0.0));color+=brdf(n,view,direction,u.pointColors[i].rgb*falloff,base,rough,metal,strand);}
     if(u.material.z>0.5){color=linear(palette*lighting);}
+    if(u.art[3].x>0.0){
+      let tint=mix(u.art[2].rgb,vec3(1.0),max(0.0,dot(n,u.sun.xyz))*shadow(v,n));
+      let rim=pow(clamp(1.0-dot(n,view),0.0,1.0),u.art[2].w);
+      color=max(vec3(0.0),(color-vec3(0.18))*u.art[0].w+vec3(0.18))*tint+rim*u.art[1].rgb*u.art[1].w;
+    }
   }
   color+=emission+base*v.glow;
+  for(var i=0;i<4;i++){
+    if(f32(i)>=u.art[3].z){break;}
+    let sphere=u.art[8+2*i];let fog=u.art[9+2*i];
+    let axis=vec3(u.pointColors[5].w,u.pointColors[6].w,u.pointColors[7].w);
+    let ortho=dot(axis,axis)>0.5;let ray=v.position-u.eye.xyz;
+    let len=select(length(ray),max(0.0,dot(ray,axis)),ortho);
+    let dir=select(ray/max(0.0001,len),axis,ortho);
+    let delta=sphere.xyz-v.position;let t=-dot(delta,dir);
+    let h=sqrt(max(0.0,sphere.w*sphere.w-dot(delta,delta)+t*t));
+    let chord=max(0.0,min(len,t+h)-max(0.0,t-h));
+    color=mix(color,linear(fog.rgb),1.0-exp(-chord*fog.w));
+  }
   // Match WebGL's exponential height integral. The colour vectors store light RGB in xyz.
   let air=vec4(u.pointColors[0].w,u.pointColors[1].w,u.pointColors[2].w,u.pointColors[3].w);
   if(air.x>0.0 || air.y>0.0){
@@ -143,4 +177,14 @@ fn brdf(n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>,base:vec3<f32>,ro
     else{color=min(x,vec3(1.0));}
   }
   let fog=clamp(1.0-exp(-max(0.0,u.fog.w)*length(u.eye.xyz-v.position)),0.0,1.0);color=mix(color,linear(u.fog.rgb),fog);color=pow(max(color,vec3(0.0)),vec3(1.0/2.2));let opacity=select(1.0,alpha,u.flags.y>0.5);return vec4(color*opacity,opacity);
+}
+
+@fragment fn art_mask(v:Out,@builtin(front_facing) front:bool)->@location(0) vec4<f32>{
+  let texel=textureSample(baseMap,baseSampler,v.uv);
+  let facing=front!=(v.mirror>0.5);
+  if(!facing && u.flags.z<0.5){discard;}
+  if(u.emission.w>=0.0 && select(1.0,texel.a,u.maps.x>0.5)*v.color.a<u.emission.w){discard;}
+  let n=v.normal/max(0.000001,dot(abs(v.normal),vec3f(1.0)));
+  let folded=(1.0-abs(n.yx))*select(vec2f(-1),vec2f(1),n.xy>=vec2f(0));
+  return vec4f(select(n.xy,folded,n.z<0.0)*0.5+0.5,vec2f(u.art[3].w/255.0));
 }

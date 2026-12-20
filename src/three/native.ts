@@ -1,3 +1,4 @@
+import {ArtFrame3D} from "./art.ts";
 import { resolveCinematic3D } from "./cinematic.ts";
 import { surfaceCode } from "./material.ts";
 import type { RenderFrame3D } from "./scene.ts";
@@ -66,6 +67,26 @@ export class Native3DEncoder {
         return score(b) - score(a);
       })
       .slice(0, 8);
+    const retain = (t: Texture3D | null | undefined) => {
+      if (!t || t.disposed) return 0;
+      usedTexture.add(t);
+      if (this.textureVersions.get(t) !== t.version) {
+        textures.push({
+          id: t.id,
+          width: t.width,
+          height: t.height,
+          data: Array.from(t.data),
+          filter: t.filter,
+          minFilter: t.minFilter,
+          wrap: t.wrap,
+          wrapT: t.wrapT,
+        });
+        this.textureVersions.set(t, t.version);
+      }
+      return t.id;
+    };
+    const art = new ArtFrame3D(frame, true);
+    const lut = retain(art.lut);
     type Entry = {
       geometry: number; maps: number[]; uniforms: number[]; blend: boolean;
       shadow: boolean; viewmodel: boolean; depth: number; instances?: number[];
@@ -84,7 +105,7 @@ export class Native3DEncoder {
       // transform is a 32-bit change mask and its float values relative to that
       // first record. Blended entries must remain independent until depth sort.
       if (this.protocol === 2 && previous && !base.blend &&
-          previous.geometry === g && previous.material === m &&
+          previous.geometry === g && previous.material === m && art.group(previous)===art.group(mesh) &&
           previous.renderLayer === mesh.renderLayer &&
           previous.receiveShadow === mesh.receiveShadow && previous.castShadow === mesh.castShadow &&
           previous.tint === mesh.tint && previous.opacity === mesh.opacity &&
@@ -121,24 +142,7 @@ export class Native3DEncoder {
         m.normalMap,
         m.metallicRoughnessMap,
         m.emissiveMap,
-      ].map((t) => {
-        if (!t || t.disposed) return 0;
-        usedTexture.add(t);
-        if (this.textureVersions.get(t) !== t.version) {
-          textures.push({
-            id: t.id,
-            width: t.width,
-            height: t.height,
-            data: Array.from(t.data),
-            filter: t.filter,
-            minFilter: t.minFilter,
-            wrap: t.wrap,
-            wrapT: t.wrapT,
-          });
-          this.textureVersions.set(t, t.version);
-        }
-        return t.id;
-      });
+      ].map(retain);
       // Uniform vectors: viewProjection, model, normal matrix, light matrix, then 16-byte fields.
       const u = new Float32Array(180);
       u.set(frame.camera.viewProjection, 0);
@@ -209,6 +213,8 @@ export class Native3DEncoder {
         uniforms[151] = air.base;
         uniforms[155] = air.falloff;
         uniforms[159] = air.scattering;
+      }
+      if ((air || e.fogVolumes?.length) && m.fog!==false && !viewmodel) {
         if (frame.camera.projection === "orthographic") {
           const v = frame.camera.viewMatrix;
           uniforms[163] = -v[2];
@@ -224,10 +230,17 @@ export class Native3DEncoder {
         uniforms[178] = m.wind * (e.wind ? Math.hypot(e.wind.x, e.wind.z) : 1);
         uniforms[179] = m.water;
       }
+      const style=art.group(mesh);
+      const packed=Array.from(uniforms);
+      if(style || m.lighting || e.lighting || e.fogVolumes?.length){
+        packed.push(...art.material(m,viewmodel));
+        packed[195]=style;
+        packed[211]=art.hidden(style)?1:0;
+      }
       meshes.push({
         geometry: g.id,
         maps,
-        uniforms: Array.from(uniforms),
+        uniforms: packed,
         blend,
         shadow: mesh.castShadow && !blend && !viewmodel,
         viewmodel,
@@ -244,6 +257,7 @@ export class Native3DEncoder {
     );
     return JSON.stringify({
       version: this.protocol,
+      ...(art.post?{art:Array.from(art.post),lut}:{}),
       geometries,
       textures,
       meshes,

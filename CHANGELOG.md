@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.32.4 — Art direction (2026-12-20)
+
+This cumulative 0.32 release delivers five areas of [reusable rendering controls](docs/ART-DIRECTION.md).
+
+- Lighting supports soft diffuse bands, ramps, tinted shadows, material overrides and independent rim and specular controls.
+- Colour grading includes trilinear LUTs, fixed palettes, configurable channel precision, ordered or blue-noise dithering, grain and display simulation.
+- Depth and normal contours support groups, individual objects, visible highlights and silhouettes behind cover.
+- Contact shadows and ambient occlusion work independently of reflections. Local fog volumes and retained drifting particles add atmosphere.
+- Five profiles, a browser tuning panel and a standalone Tidekeep benchmark demonstrate the controls. Explicit render scaling also works in portable WebGL2 and native wgpu.
+
+New effects are opt-in. Rebuild native hosts with the matching kernel before enabling extended material settings. Older mesh packets remain readable.
+
 ## 0.31.1 — Temporal stability (2026-12-12)
 
 - Stabilized fine details in stationary WebGL2 HDR views with paired subpixel samples and per-pixel motion rejection. Moving cameras use smaller offsets and reproject onto the unjittered history grid.

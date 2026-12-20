@@ -215,7 +215,7 @@ export class Film3D {
     g.uniform3f(u.haze, ((e.sunColor >> 16) & 255) / 255, ((e.sunColor >> 8) & 255) / 255, (e.sunColor & 255) / 255);
     g.uniform2f(u.pixel, 1 / this.width, 1 / this.height);
     g.uniform1f(u.ortho, frame.camera.projection === "orthographic" ? 1 : 0);
-    g.uniform1f(u.ao, e.contactOcclusion ?? 0.86);
+    g.uniform1f(u.ao, e.contactShadows ? 0 : (e.contactOcclusion ?? 0.86));
     g.uniform1f(u.rays, e.shadows && e.quality === "cinematic" ? (e.lightShafts ?? 0.12) : 0);
     g.uniform1f(u.temporal, this.step ? settings.taa : 0);
     g.uniform1f(u.curve, settings.curve);

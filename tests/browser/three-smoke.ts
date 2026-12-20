@@ -6,6 +6,7 @@ import { WebGL2Renderer } from "../../src/render/webgl2.ts";
 import { defaultPost } from "../../src/render/types.ts";
 import {
   Scene3D,
+  createColorLut3D,
   Skin3D,
   Node3D,
   mat4Identity,
@@ -496,7 +497,117 @@ async function run(): Promise<void> {
         linear,
       };
     }
+    scene.world3D.clear();
+    scene.camera3D.setPosition(0, 0, 4).lookAt(0, 0, 0);
+    scene.camera3D.projection = "orthographic";
+    scene.camera3D.orthoHeight = 6;
+    const artEnv = scene.environment;
+    Object.assign(artEnv, {
+      cinematic: { taa: 0, toneMapping: "linear" },
+      temporalWeight: 0,
+      contactOcclusion: 0,
+      colorGrade: 0,
+      exposure: 1,
+      fogDensity: 0,
+      shadows: false,
+    });
+    const slate = new Material3D({ color: 0x808080, unlit: true });
+    const unit = scene.world3D.add(new Mesh3D(cube, slate)).setScale(2, 2, 0.1);
+    unit.outlineGroup = "focus";
+    const artSample = () => {
+      draw();
+      return pixel(400, 300);
+    };
+    const plain = artSample();
+    artEnv.colorGrading = { lut: createColorLut3D(4, () => [0, 1, 0]) };
+    const graded = artSample();
+    if (graded[1] < 220 || graded[0] > 10) errors.push("3D LUT " + graded);
+    artEnv.colorGrading = { palette: [0xff0000] };
+    const matched = artSample();
+    if (matched[0] < 220 || matched[1] > 10 || pixel(40, 570)[1] < 200) errors.push("Palette or HUD " + matched);
+    const tile = () => {
+      draw();
+      const p = new Uint8Array(16 * 16 * 4);
+      gl.readPixels(380, 280, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, p);
+      return p.filter((_, i) => i % 4 === 0);
+    };
+    for (const pattern of ["bayer4", "bayer8", "blueNoise"] as const) {
+      artEnv.colorGrading = { colorDepth: [1, 1, 1], dithering: { pattern } };
+      const a = tile();
+      if (new Set(a).size !== 2 || a.join() !== tile().join()) errors.push("Dither stability " + pattern);
+    }
+    artEnv.colorGrading = undefined;
+    artEnv.outlines = {
+      taggedOnly: true,
+      groups: { focus: { color: 0xff0000, strength: 1, thickness: 4, occluded: 1 } },
+    };
+    const center = artSample(),
+      edge = pixel(498, 300);
+    if (edge[0] < 220 || edge[1] > 15 || center[1] < 50) errors.push("Outline " + edge + " center " + center);
+    const shield = scene.world3D.add(new Mesh3D(cube, slate)).setScale(3, 3, 0.1);
+    shield.z = 1;
+    const hidden = artSample();
+    if (hidden[0] < 220 || hidden[1] > 10) errors.push("Occluded highlight " + hidden);
+    artEnv.outlines = undefined;
+    artEnv.fogVolumes = [{ center: { x: 0, y: 0, z: 2 }, radius: 0.6, color: 0x0000ff, density: 8 }];
+    const mist = artSample();
+    if (mist[2] < mist[0] + 80) errors.push("Local fog " + mist);
+    slate.fog = false;
+    const exempt = artSample();
+    if (Math.abs(exempt[0] - plain[0]) > 4) errors.push("Local fog bypass " + exempt);
+    artEnv.fogVolumes = undefined;
+    artEnv.sunDirection.set(1, 0, 0.4);
+    artEnv.sunColor = 0xffffff;
+    artEnv.sunIntensity = 1;
+    shield.material = new Material3D({ shading: "lambert", lambertAmbient: 0, lambertDiffuse: 1 });
+    const continuous = artSample();
+    artEnv.lighting = { diffuseBands: 2, bandSoftness: 0 };
+    const banded = artSample();
+    shield.material.lighting = false;
+    const restored = artSample();
+    if (continuous[0] < banded[0] + 35 || Math.abs(restored[0] - continuous[0]) > 4)
+      errors.push("Diffuse lighting " + [continuous, banded, restored]);
+    artEnv.lighting = undefined;
+    shield.material = slate;
+    shield.setScale(4, 4, 0.1).setPosition(0, 0, -0.2);
+    unit.x = 0.6;
+    unit.setScale(0.8, 2, 0.1);
+    artEnv.screenReflections = 0;
+    artEnv.contactShadows = { strength: 1, radius: 1, falloff: 1, color: 0xff0000 };
+    const contact = artSample();
+    if (contact[0] - contact[1] < 40) errors.push("Contact without reflections " + contact);
+    artEnv.contactShadows = { strength: 0, radius: 1, occlusion: 2 };
+    const ao = artSample();
+    if (ao[0] >= plain[0]) errors.push("Ambient occlusion " + ao);
+    artEnv.contactShadows = undefined;
+    artEnv.colorGrading = { scanlines: 1, curvature: 0.1, phosphor: 0.05 };
+    const line = artSample();
+    if (pixel(400, 301)[0] > 5 || line[0] < 80) errors.push("Display sampling " + line);
+    artEnv.quality = "portable";
+    artEnv.resolutionScale = 0.5;
+    artEnv.colorGrading = undefined;
+    artEnv.outlines = { taggedOnly: true, groups: { focus: { highlight: 1, color: 0xff0000 } } };
+    const scaled = artSample(),
+      mark = pixel(460, 300);
+    if (mark[0] < 230 || mark[1] > 15 || scaled[1] < 40 || pixel(40, 570)[1] < 200)
+      errors.push("Portable resolution scale " + [scaled, mark]);
+    const artPixels = {
+      plain,
+      graded,
+      matched,
+      edge,
+      hidden,
+      mist,
+      exempt,
+      continuous,
+      banded,
+      restored,
+      contact,
+      ao,
+      line,
+    };
     const result = {
+      artPixels,
       responses, indirect, reflected, taaRevealError, stability, optics,
       graphics,
       palette,

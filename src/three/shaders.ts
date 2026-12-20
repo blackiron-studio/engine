@@ -217,6 +217,32 @@ vec3 emission;
 const float PI=3.14159265359;
 vec3 linearColor(vec3 c){return pow(c,vec3(2.2));}
 vec3 strand;
+// Keep the diffuse response independent of specular, texture detail and emission.
+uniform vec4 uArt[16];
+vec3 diffuseResponse(float nl){
+ if(uArt[3].x==0.)return vec3(nl);
+ float levels=uArt[0].x-1.;
+ float x=nl;
+ if(levels>0.){
+   float t=x*levels,w=max(.00001,.5*uArt[0].y);
+   x=(floor(t)+smoothstep(.5-w,.5+w,fract(t)))/levels;
+ }
+ vec3 k=vec3(1.);
+ if(uArt[3].y>1.){
+   float t=x*(uArt[3].y-1.);
+   int i=min(int(t),int(uArt[3].y)-2);
+   k=mix(uArt[4+i].rgb,uArt[5+i].rgb,t-float(i));
+ }
+ return x*k;
+}
+float shadow(vec3 N);
+vec3 accents(vec3 c,vec3 n,vec3 v){
+ if(uArt[3].x==0.)return c;
+ float key=max(0.,dot(n,uSunDirection))*shadow(n);
+ vec3 tint=mix(uArt[2].rgb,vec3(1.),key);
+ float rim=pow(clamp(1.-dot(n,v),0.,1.),uArt[2].w);
+ return max(vec3(0.),(c-.18)*uArt[0].w+.18)*tint+rim*uArt[1].rgb*uArt[1].w;
+}
 vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   float nl=max(dot(N,L),0.0),nv=max(dot(N,V),0.001);
   if(nl<=0.0 && uLobe.x!=1.)return vec3(0.0);
@@ -232,6 +258,7 @@ vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   vec3 spec=D*G*F/max(4.0*nv*nl,0.001);
   vec3 diffuse=(1.0-F)*(1.0-metallic)*base/PI;
   vec3 lit=(diffuse+spec)*nl;
+  if(uArt[3].x>0.)lit=diffuse*diffuseResponse(nl)+spec*nl*uArt[0].z;
   if(uLobe.x==1.){
     // Wrapped diffuse and wavelength-dependent Beer attenuation through thin tissue.
     float mu=dot(N,L);
@@ -299,6 +326,20 @@ vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0)
 // Analytic integral of an exponential layer. Start from the denser endpoint
 // to keep the exponential bounded for steep rays and near-horizontal views.
 vec3 atmosphere(vec3 color){
+  // Chord length inside each sphere, clipped to the camera-to-surface segment.
+  for(int i=0;i<4;i++){
+    if(float(i)>=uArt[3].z)break;
+    vec4 sphere=uArt[8+2*i],fog=uArt[9+2*i];
+    vec3 r=vPosition-uEye;
+    bool ortho=dot(uAirLight.yzw,uAirLight.yzw)>.5;
+    float len=ortho?max(0.,dot(r,uAirLight.yzw)):length(r);
+    vec3 dir=ortho?uAirLight.yzw:r/max(.0001,len);
+    vec3 delta=sphere.xyz-vPosition;
+    float t=-dot(delta,dir);
+    float h=sqrt(max(0.,sphere.w*sphere.w-dot(delta,delta)+t*t));
+    float chord=max(0.,min(len,t+h)-max(0.,t-h));
+    color=mix(color,linearColor(fog.rgb),1.-exp(-chord*fog.w));
+  }
   if(uAir.x<=0. && uAir.y<=0.)return color;
   vec3 ray=vPosition-uEye;
   bool parallel=dot(uAirLight.yzw,uAirLight.yzw)>.5;
@@ -436,16 +477,16 @@ void main(){
   #endif
   if(uShading==1){
     vec3 lighting=vec3(uLambertAmbient);
-    lighting+=uLambertDiffuse*uSunColor*max(dot(N,uSunDirection),0.0)*shadow(N);
+    lighting+=uLambertDiffuse*uSunColor*diffuseResponse(max(dot(N,uSunDirection),0.0))*shadow(N);
     for(int i=0;i<24;i++){
     vec3 delta,radiance;float range;
     if(!pointData(i,delta,range,radiance))break;
     float dist=length(delta);
     if(dist>=range)continue;
       float falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);
-      lighting+=uLambertDiffuse*radiance*falloff*max(dot(N,delta/max(dist,0.0001)),0.0);
+      lighting+=uLambertDiffuse*radiance*falloff*diffuseResponse(max(dot(N,delta/max(dist,0.0001)),0.0));
     }
-    finishColor(linearColor(palette*lighting)+emission);
+    finishColor(accents(linearColor(palette*lighting),N,normalize(uEye-vPosition))+emission);
     return;
   }
   vec3 V=normalize(uEye-vPosition);
@@ -468,7 +509,7 @@ void main(){
   vec3 F0=mix(vec3(0.04),base,metallic);
   float nvEnv=max(dot(N,V),0.0);
   vec3 envFresnel=F0+(max(vec3(1.0-roughness),F0)-F0)*pow(1.0-nvEnv,5.0);
-  color+=envColor*envFresnel*(1.0-roughness*0.75);
+  color+=envColor*envFresnel*(1.0-roughness*0.75)*(uArt[3].x>0.?uArt[0].z:1.);
   if(uSurface.x>0.)color*=mix(1.,texture(uOcclusion,uSurface.z>.5?vUV1:vUV).r,uSurface.x);
   color+=brdf(N,V,uSunDirection,uSunColor,base)*shadow(N);
   for(int i=0;i<24;i++){
@@ -493,6 +534,6 @@ void main(){
     }
   }
   #endif
-  finishColor(color+emission);
+  finishColor(accents(color,N,V)+emission);
 }
 `;

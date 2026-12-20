@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.32.4** adds [art direction controls](docs/ART-DIRECTION.md) for WebGL2 and native wgpu. Tune lighting, colour, outlines, contact shadows and fog independently. Build the offline Tidekeep comparison with `bun scripts/export-art-lab.ts Art-Lab.html`.
+
 **0.31.1** reduces temporal shimmer on fine details and adds [FXAA and anti-aliasing controls](docs/CINEMATIC.md#anti-aliasing) for WebGL2 HDR scenes.
 
 **0.31.0** adds [cinematic rendering](docs/CINEMATIC.md) with depth-based camera focus, height fog, directional sun scattering, tone curves and four reusable presets. Try Tidekeep or open Lumen Salvage with `?studio=1`.

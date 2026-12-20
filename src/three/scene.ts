@@ -1,3 +1,4 @@
+import type { ArtDirection3D, Outline3D } from "./art.ts";
 import type { Articulation3D } from "./articulation.ts";
 import { NativePhysicsWorld3D } from "./physics-native.ts";
 import { createPhysics3D, type PhysicsBackend3D, type ScenePhysics3D, PhysicsWorld3D } from "./physics.ts";
@@ -10,6 +11,8 @@ import { Material3D } from "./material.ts";
 import { Node3D } from "./node.ts";
 import { Vec3, type Mat4 } from "./math.ts";
 export class Mesh3D extends Node3D {
+  outlineGroup?: string;
+  outline?: Outline3D | false;
   /** WebGL2 first-person geometry drawn after the world in a reserved near depth band. */
   renderLayer: "world" | "viewmodel" = "world";
   /** Per-instance 0xRRGGBB base-color multiplier. Sharing a material still batches different tints. */
@@ -52,7 +55,7 @@ export class PointLight3D extends Node3D {
     super();
   }
 }
-export interface Environment3D {
+export interface Environment3D extends ArtDirection3D {
   /** Opt-in lens, tone curve and atmosphere. Explicit portable quality still wins. */
   cinematic?: import("./cinematic.ts").Cinematic3D;
   /** Desktop WebGL enhancements. Missing float support falls back to the portable path. */
