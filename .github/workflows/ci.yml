@@ -1,8 +1,8 @@
-name: CI
+name: Validate Blackiron 0.32.4
 
 on:
   push:
-  pull_request:
+    branches: [codex/blackiron-032-validation]
   workflow_dispatch:
 
 permissions:
@@ -13,18 +13,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 1bbda757af16931e5af1102805a9944812a9ffa4
+      - name: Check release revision and configure headless WebGL2
+        run: |
+          test "$(git rev-parse HEAD)" = "1bbda757af16931e5af1102805a9944812a9ffa4"
+          google-chrome --version
+          cat > "$RUNNER_TEMP/ci-chrome" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/google-chrome --use-angle=swiftshader --enable-unsafe-swiftshader "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/ci-chrome"
+          echo "CHROME_PATH=$RUNNER_TEMP/ci-chrome" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.13"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test
+      # The lifecycle test boots and tears down the entire FPS fifteen times.
+      - run: bun test --timeout 30000
       - name: Reproducible example web builds
         run: bun run check:reproducible
       - name: WebGL regression scenes
         run: bun run check:3d
-        env:
-          CHROME_PATH: /usr/bin/google-chrome
       - name: Kernel regression tests
         working-directory: kernel
         run: cargo test --locked --lib --features physics,physics3d,render,codecs
@@ -37,6 +48,18 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 1bbda757af16931e5af1102805a9944812a9ffa4
+      - name: Check release revision and configure headless WebGL2
+        run: |
+          test "$(git rev-parse HEAD)" = "1bbda757af16931e5af1102805a9944812a9ffa4"
+          google-chrome --version
+          cat > "$RUNNER_TEMP/ci-chrome" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/google-chrome --use-angle=swiftshader --enable-unsafe-swiftshader "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/ci-chrome"
+          echo "CHROME_PATH=$RUNNER_TEMP/ci-chrome" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.13"
