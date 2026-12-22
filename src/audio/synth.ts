@@ -109,6 +109,20 @@ export interface Listener {
   range: number;
 }
 
+// `play` is an ordinary property at run time, so games can wrap it and tests can spy on it. It is
+// declared as an accessor only so that a replacement which returns nothing still typechecks.
+export interface AudioEngine {
+  /**
+   * Play an effect or a sample. The handle stops, moves and changes it while it plays; a
+   * caller with no use for that ignores it.
+   *
+   * A game may replace it with its own function, to layer sounds or pick a take. Return the
+   * handle from it if the game uses handles: callers get whatever the replacement returns.
+   */
+  get play(): (name: string, opts?: PlayOptions) => SoundHandle;
+  set play(fn: (name: string, opts?: PlayOptions) => SoundHandle | void);
+}
+
 export class AudioEngine {
   private readonly sfx = new Map<string, SfxSpec>();
   private readonly moods = new Map<string, MoodSpec>();
@@ -138,7 +152,9 @@ export class AudioEngine {
   /** Clock time the running music crossfade ends. */
   private crossfadeEnds = 0;
 
-  constructor(readonly backend: AudioBackend | null = null) {}
+  constructor(readonly backend: AudioBackend | null = null) {
+    this.play = this.playSound;
+  }
 
   // --- Mixing -------------------------------------------------------------------
 
@@ -396,21 +412,7 @@ export class AudioEngine {
     return { pan: Math.max(-1, Math.min(1, side)), gain: Math.max(0, gain) ** 2 };
   }
 
-  /**
-   * Play an effect or a sample. The handle stops, moves and changes it while it plays; a
-   * caller with no use for that ignores it.
-   *
-   * A game may replace it with its own function, to layer sounds or pick a take. One that
-   * returns nothing is fine: callers then get a handle that does nothing.
-   */
-  get play(): (name: string, opts?: PlayOptions) => SoundHandle {
-    return this.playWith ?? this.playSound;
-  }
-  set play(fn: (name: string, opts?: PlayOptions) => SoundHandle | void) {
-    this.playWith = (name, opts) => fn.call(this, name, opts) ?? SILENT;
-  }
-  private playWith: ((name: string, opts?: PlayOptions) => SoundHandle) | null = null;
-
+  /** `play`, unless the game replaced it. */
   private playSound(name: string, opts: PlayOptions = {}): SoundHandle {
     const b = this.backend;
     if (!b || !b.unlocked) return SILENT;

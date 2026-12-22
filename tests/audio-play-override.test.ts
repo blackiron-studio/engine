@@ -1,7 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createTestApp } from "../src/testkit/index.ts";
 
-test("a game's own play function may return nothing, and callers still get a safe handle", async () => {
+test("tests and tools can spy on play", async () => {
+  const { audio } = await createTestApp();
+  const spy = spyOn(audio, "play");
+  audio.play("door").stop();
+  expect(spy).toHaveBeenCalledWith("door");
+});
+
+test("a game may wrap play, with or without returning the handle", async () => {
   const { audio } = await createTestApp();
   const heard: string[] = [];
   const original = audio.play.bind(audio);
@@ -9,10 +16,7 @@ test("a game's own play function may return nothing, and callers still get a saf
     heard.push(name);
     original(name, opts);
   };
-  const handle = audio.play("door", { volume: 0.5 });
-  handle.setPosition(3, 4);
-  handle.stop(0.2);
-  expect(handle.playing).toBe(false);
+  audio.play("door", { volume: 0.5 });
   expect(heard).toEqual(["door"]);
   // Wrapping twice, as recorded takes over layered sounds do, runs both.
   const second = audio.play.bind(audio);
