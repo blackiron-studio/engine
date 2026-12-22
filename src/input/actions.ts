@@ -156,6 +156,11 @@ export class ActionMap {
     this.released.clear();
   }
 
+  /** @internal Let go of every keyboard key; buttons on pads and the mouse stay held. */
+  releaseKeys(): void {
+    for (const code of [...this.codesDown]) if (!/^(Gamepad|Mouse)/.test(code)) this.keyUp(code);
+  }
+
   /** Release everything, for focus loss. */
   reset(): void {
     for (const [a, n] of this.down) if (n > 0) this.events.push({ name: a, pressed: false });

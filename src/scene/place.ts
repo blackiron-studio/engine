@@ -4,7 +4,8 @@
 // offsets from the node's position; the node's own rotation and scale are not applied.
 
 import type { Region } from "../art/atlas.ts";
-import type { Mat } from "../render/types.ts";
+import type { Rect } from "../core/math.ts";
+import { type Mat, matApply, matInvert } from "../render/types.ts";
 import type { DrawContext } from "./draw.ts";
 import type { Node2D } from "./node.ts";
 
@@ -86,6 +87,22 @@ export function stripRegions(ctx: DrawContext): { soft: Region; solid: Region } 
   };
   strips.set(atlas, s);
   return s;
+}
+
+/**
+ * The part of `node`'s own space that is on screen, for grids that draw only what shows. Taken
+ * from the transform it is drawn with, so scale, rotation, parallax and camera shake all count.
+ */
+export function viewIn(ctx: DrawContext, node: Node2D, root: Node2D): Rect {
+  if (ctx.projection) {
+    const [ox, oy] = node.positionIn(root);
+    return { x: ctx.view.x - ox, y: ctx.view.y - oy, w: ctx.view.w, h: ctx.view.h };
+  }
+  const inv = matInvert(ctx.transform);
+  const corners = [matApply(inv, 0, 0), matApply(inv, ctx.width, 0), matApply(inv, 0, ctx.height), matApply(inv, ctx.width, ctx.height)];
+  const x = Math.min(...corners.map((c) => c[0]));
+  const y = Math.min(...corners.map((c) => c[1]));
+  return { x, y, w: Math.max(...corners.map((c) => c[0])) - x, h: Math.max(...corners.map((c) => c[1])) - y };
 }
 
 /** Linear mix of two 0xRRGGBB colours. */

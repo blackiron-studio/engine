@@ -3,6 +3,8 @@
 import type { SaveSlots, Settings } from "@blackiron-studio/engine/shell";
 import type { YardSave } from "./yard.ts";
 
+export const UI_FONT = { family: "Chakra Petch", size: 16, weight: 600 } as const;
+
 export interface Progress {
   yard: YardSave | null;
   cleared: number;

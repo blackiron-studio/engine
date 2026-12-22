@@ -229,8 +229,14 @@ export class CloudSaves {
         await push(key, doc.rev);
       };
       const remove = async (key: string): Promise<void> => {
+        const removed = this.meta.keys[key];
         await identity.authorized((s) => identity.provider.deleteSave(s, key));
-        delete this.meta.keys[key];
+        const m = this.meta.keys[key];
+        if (m && m !== removed && !m.deleted) {
+          // Written again during the removal: a new save, for the next pass to upload.
+          this.meta.keys[key] = { rev: 0, dirty: true, at: m.at };
+          this.again = true;
+        } else delete this.meta.keys[key];
         report.pushed.push(key);
       };
 

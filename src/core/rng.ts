@@ -5,6 +5,8 @@ export class Rng {
   private s: number;
 
   constructor(seed: number | string = 1) {
+    // Truncating a fraction would make 0.2 and 0.7 the same seed.
+    if (typeof seed === "number" && seed % 1 !== 0 && Number.isFinite(seed)) seed = String(seed);
     this.s = (typeof seed === "string" ? hashString(seed) : seed >>> 0) || 0x9e3779b9;
   }
 

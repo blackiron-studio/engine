@@ -112,6 +112,15 @@ export interface CharacterMove {
 
 const ALL = 0xffffffff;
 
+/**
+ * Layer bits as the kernel will read them. They travel as 32-bit floats, which hold 24 bits:
+ * a mask such as `~PLAYER` would round to "everything". Such masks keep layers 0 to 23.
+ */
+function bits(mask: number): number {
+  const m = mask >>> 0;
+  return m === ALL || Math.fround(m) === m ? m : m & 0xffffff;
+}
+
 export class PhysicsWorld {
   /** Scene nodes by body id, kept in step by the App around each physics step. */
   readonly nodes = new Map<number, { beforeStep(): void; afterStep(): void }>();
@@ -231,7 +240,7 @@ export class PhysicsWorld {
 
   createCollider(body: number, o: ColliderOptions): number {
     const { shape, a, b, extra } = this.encodeShape(o.shape);
-    const head = [body, shape, a, b, o.x ?? 0, o.y ?? 0, o.rotation ?? 0, o.density ?? 1, o.friction ?? 0.5, o.restitution ?? 0, o.sensor ? 1 : 0, o.layers ?? ALL, o.mask ?? ALL, 0];
+    const head = [body, shape, a, b, o.x ?? 0, o.y ?? 0, o.rotation ?? 0, o.density ?? 1, o.friction ?? 0.5, o.restitution ?? 0, o.sensor ? 1 : 0, bits(o.layers ?? ALL), bits(o.mask ?? ALL), 0];
     const id = this.backend.call(OP.COLLIDER_CREATE, this.args(...head, ...extra));
     if (o.oneWay) this.setOneWay(id, true);
     return id;
@@ -251,7 +260,7 @@ export class PhysicsWorld {
   }
 
   setLayers(id: number, layers: number, mask: number): void {
-    this.backend.call(OP.COLLIDER_SET, this.args(id, 1, layers, mask));
+    this.backend.call(OP.COLLIDER_SET, this.args(id, 1, bits(layers), bits(mask)));
   }
 
   setFriction(id: number, friction: number): void {
@@ -330,7 +339,7 @@ export class PhysicsWorld {
   }
 
   raycast(x: number, y: number, dx: number, dy: number, maxDistance = 10000, mask = ALL, solid = true): RayHit | null {
-    if (!this.backend.call(OP.RAYCAST, this.args(x, y, dx, dy, maxDistance, mask, solid ? 1 : 0))) return null;
+    if (!this.backend.call(OP.RAYCAST, this.args(x, y, dx, dy, maxDistance, bits(mask), solid ? 1 : 0))) return null;
     const s = this.backend.scratch;
     return { collider: s[0], x: s[1], y: s[2], nx: s[3], ny: s[4], distance: s[5], body: s[6] };
   }
@@ -341,20 +350,20 @@ export class PhysicsWorld {
    */
   shapeCast(shape: Shape, x: number, y: number, dx: number, dy: number, maxDistance = 10000, mask = ALL): ShapeHit | null {
     const e = this.encodeShape(shape);
-    if (!this.backend.call(OP.SHAPE_CAST, this.args(e.shape, e.a, e.b, x, y, dx, dy, maxDistance, mask))) return null;
+    if (!this.backend.call(OP.SHAPE_CAST, this.args(e.shape, e.a, e.b, x, y, dx, dy, maxDistance, bits(mask)))) return null;
     const s = this.backend.scratch;
     return { collider: s[0], x: s[1], y: s[2], nx: s[3], ny: s[4], distance: s[5], body: s[6] };
   }
 
   /** Colliders under a point. */
   pointQuery(x: number, y: number, mask = ALL, max = 32): number[] {
-    const n = this.backend.call(OP.POINT_QUERY, this.args(x, y, mask, max));
+    const n = this.backend.call(OP.POINT_QUERY, this.args(x, y, bits(mask), max));
     return Array.from(this.backend.scratch.subarray(0, Math.max(0, n)));
   }
 
   /** Colliders whose bounds touch a rect. */
   aabbQuery(x: number, y: number, w: number, h: number, mask = ALL, max = 32): number[] {
-    const n = this.backend.call(OP.AABB_QUERY, this.args(x, y, w, h, mask, max));
+    const n = this.backend.call(OP.AABB_QUERY, this.args(x, y, w, h, bits(mask), max));
     return Array.from(this.backend.scratch.subarray(0, Math.max(0, n)));
   }
 

@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.33.0** fixes about 95 defects and adds shadowed local lights, cascaded sun shadows, a [sound mixer](docs/AUDIO.md), [render interpolation](docs/INTERPOLATION.md) and eight rebuilt examples. See the [changelog](CHANGELOG.md).
+
 **0.32.4** adds [art direction controls](docs/ART-DIRECTION.md) for WebGL2 and native wgpu. Tune lighting, colour, outlines, contact shadows and fog independently. Build the offline Tidekeep comparison with `bun scripts/export-art-lab.ts Art-Lab.html`.
 
 **0.31.1** reduces temporal shimmer on fine details and adds [FXAA and anti-aliasing controls](docs/CINEMATIC.md#anti-aliasing) for WebGL2 HDR scenes.
@@ -502,7 +504,7 @@ it; `new Rig2D("knight-rig")` stands it up; `play("walk")`, `layer("upper", "swi
 `aim("head", x, y)`, `face(dx)` and `onEvent` drive it with the engine's procedural clips
 (idle, walk, run, swing, thrust, hurt, fall, cast, carry) or keyframed clips from JSON.
 `Skin2D` cuts a single sprite into a weighted mesh that bones bend, on its own or following a
-rig. `examples/knight` shows the sheet and the rig side by side; Wisp Hollow's hero is the rig.
+rig. `examples/knight` (Vigil) shows the sheet and the rig side by side in its Animation lab; Wisp Hollow's hero is the rig.
 
 ## Lights, shadows and materials
 
@@ -524,6 +526,10 @@ loads. `TileMap.pathfind(from, to)` is A*; `attachPhysics(world)` turns solid ru
 colliders and one-way rows into platforms.
 
 ## Audio, physics, locale
+
+`audio.play` returns a handle (`stop`, `volume`, `pitch`, `pan`, `setPosition`), and
+`audio.bus`, `audio.setSound` and `audio.duck` give buses, voice limits and ducking:
+[docs/AUDIO.md](docs/AUDIO.md). Changing a sound while it plays works on the web only so far.
 
 `audio.setEffects("music", { lowpass: 600, reverb: { mix: 0.3 } })` puts a filter, a reverb or
 an echo on a bus in the kernel. `await audio.loadMusic("theme", await platform.loadBytes("music/theme.ogg"))`

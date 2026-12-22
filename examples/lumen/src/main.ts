@@ -1,1009 +1,640 @@
 import { CourierStudio } from "./studio.ts";
 import { Courier } from "./courier.ts";
+import { SUN, garden, gem, stoneMaterial, type Garden } from "./garden.ts";
+import { WATER, landscape, type Landscape } from "./landscape.ts";
 import { wilds } from "./wilds.ts";
-import { orchard } from "./orchard.ts";
-import { sundial } from "./garden.ts";
+import { Warden } from "./patrol.ts";
+import { Beam, Magic } from "./fx.ts";
+import { Hud } from "./hud.ts";
+import { TAU, clamp01, lerp, mixHex, once, smooth } from "./kit.ts";
+import { eveningSky } from "./sky.ts";
 import { createSceneRegistry, parseSceneDocument } from "@blackiron-studio/engine/content";
 import gateDocument from "../assets/scenes/main.blackiron.json";
 import type { App } from "@blackiron-studio/engine/app";
 import {
-  Anchor,
-  Button,
-  type DrawContext,
-  Graphics2D,
-  Label,
-  Node2D,
-  TouchControls,
-} from "@blackiron-studio/engine/scene";
-import {
-  Scene3D,
-  Weather3D, weatherPreset, surfaceField, AutoLod3D, desktopQuality, cinematicPreset3D, SpriteEmitter3D,
-  WorldStream3D, loadGltf, computeNormals, shadowResolution,
-  Node3D,
-  Mesh3D,
-  Geometry3D,
-  Material3D,
-  PointLight3D,
-  Particles3D,
-  CameraShake3D,
-  Vec3,
-  SkyDome3D,
-  blobGeometry,
-  surfaceMaterial,
-  terrainGeometry,
-  texturedBoxGeometry,
+  CameraShake3D, Geometry3D, Material3D, Mesh3D, Node3D, PointLight3D, Scene3D, SkyDome3D, Vec3, Weather3D, WorldStream3D,
+  cinematicPreset3D, desktopQuality, loadGltf, texturedBoxGeometry, warmUp3D, weatherPreset, type Mesh3D as MeshType,
 } from "@blackiron-studio/engine/three";
-import { noise } from "@blackiron-studio/engine/art";
-import {
-  CORES,
-  OBSTACLES,
-  createSalvage,
-  dronePosition,
-  stepSalvage,
-  SALVAGE_DASH,
-} from "./game.ts";
-const UI = { family: "Instrument Sans", size: 20, weight: 600 },
-  SMALL = { ...UI, size: 16, weight: 500 },
-  TITLE = { ...UI, size: 54, weight: 700 };
-const palette = {
-  stone: 0xe0d5bb,
-  edge: 0x889e9b,
-  dark: 0x3a565f,
-  teal: 0x2eaca2,
-  gold: 0xf4b961,
-  leaf: 0x639679,
-};
-const PAD_SIZE = 60;
-/** Letters the touch buttons and reports them as tap targets; laid out as `TouchControls` lays its buttons. */
-class PadLabels extends Node2D {
-  constructor(private readonly labels: string[], private readonly size: number) {
-    super();
-  }
-  override render(ctx: DrawContext): void {
-    const scene = this.scene;
-    if (!scene) return;
-    const r = PAD_SIZE * 0.55;
-    this.labels.forEach((label, i) => {
-      const x = scene.uiWidth - PAD_SIZE * 1.2 - i * PAD_SIZE * 1.4, y = scene.uiHeight - PAD_SIZE * 1.2;
-      ctx.text(label, x, y - this.size * 0.62, { align: "center", color: 0xffffff, alpha: 0.85, font: { ...UI, size: this.size, weight: 700 }, shadow: 0x0b1d24 });
-      scene.reportTarget(label, x - r, y - r, r * 2, r * 2);
-    });
-  }
-}
+import { CORES, createSalvage, droneMood, dronePosition, stepSalvage } from "./game.ts";
+
+const query = () => new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+const YAW = 0.62;
+/** Seconds the garden takes to wake after a core comes home. */
+const WAKE = 2.6;
+/** The play camera: how far back and how high it stands. */
+const BACK = 16.4,
+  HIGH = 11.6;
+
 export class SalvageScene extends Scene3D {
   state = createSalvage();
   private weather!: Weather3D;
-  private terrain!: (x: number, z: number) => number;
   private meadow!: WorldStream3D;
+  private paper!: Material3D;
   private readonly scoutGround = new Vec3();
   private readonly scout = new Vec3(18, 2.1, -3);
   private exploring = false;
   private scoutAngle = 0.465;
-  private help?: Label;
   private scoutHeight = 3.17;
-  private readonly launchTour = typeof location !== "undefined" && new URLSearchParams(location.search).get("explore") === "1";
+  private readonly launchTour = query().get("explore") === "1";
   private hero = new Courier();
-  private motes!: SpriteEmitter3D;
-  private cheers = 0;
-  private cores: Node3D[] = [];
-  private drones: Node3D[] = [];
-  private beacon!: Material3D;
-  private status!: Label;
-  private energy!: Label;
-  private intro!: Anchor;
-  private pauseMenu!: Anchor;
-  private winMenu!: Anchor;
+  private heroLight!: PointLight3D;
+  private garden!: Garden;
+  private land!: Landscape;
+  private magic!: Magic;
+  private sky!: SkyDome3D;
+  private wardens: Warden[] = [];
+  private trails: MeshType[][] = [];
+  private cores: { root: Node3D; stone: Mesh3D; hoops: Mesh3D[]; beam: Beam; light: PointLight3D; mark: Mesh3D }[] = [];
+  private contact!: Mesh3D;
+  private hud = new Hud(this, () => ({
+    started: this.started, paused: this.pausedFlag, won: this.state.won, exploring: this.exploring, orthographic: this.orthographic,
+    collected: this.state.collected, energy: this.state.energy, cooldown: this.state.dashCooldown, cells: this.meadow?.active ?? 0, weather: this.weather?.kind ?? "",
+  }));
   private started = false;
   private pausedFlag = false;
   private jump = false;
-  private angle = 0.62;
-  private orthographic = false;
-  private readonly direction = new Vec3();
-  private readonly shake = new CameraShake3D("lumen");
-  private readonly debris = new Particles3D(160, "lumen-debris");
-  private readonly coreMarkers: Mesh3D[] = [];
-  private readonly hullBars: Graphics2D[] = [];
-  private contact!: Mesh3D;
-  private objective!: Label;
-  private viewLabel!: Label;
-  private notification!: Label;
-  private noticeTime = 0;
-  private garden!: ReturnType<typeof sundial>;
-  private readonly canopies: { x: number; z: number; crowns: Mesh3D[] }[] = [];
-  private moving = 0;
-  private lastLanding = -1;
   private dash = false;
-  private dashFill!: Graphics2D;
-  private dashLabel!: Label;
-  private readonly boxGeometry = Geometry3D.box();
-  private primitiveCache = new Map<string, Geometry3D>();
-  private sphere(radius: number): Geometry3D {
-    const key = `sphere:${radius}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = Geometry3D.sphere(radius, 26, 16);
-      this.primitiveCache.set(key, g);
-    }
-    return g;
-  }
-  private cylinder(radius: number, height: number): Geometry3D {
-    const key = `cylinder:${radius}:${height}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = Geometry3D.cylinder(radius, height);
-      this.primitiveCache.set(key, g);
-    }
-    return g;
-  }
-  private torus(radius: number, tube: number): Geometry3D {
-    const key = `torus:${radius}:${tube}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = Geometry3D.torus(radius, tube, 44, 12);
-      this.primitiveCache.set(key, g);
-    }
-    return g;
-  }
-  private ring(outer: number, inner: number): Geometry3D {
-    const key = `ring:${outer}:${inner}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = Geometry3D.ring(outer, inner);
-      this.primitiveCache.set(key, g);
-    }
-    return g;
-  }
-  private materialCache = new Map<number, Material3D>();
-  private mat(color: number): Material3D {
-    let m = this.materialCache.get(color);
-    if (!m) {
-      m = new Material3D({ color, roughness: 0.75 });
-      this.materialCache.set(color, m);
-    }
-    return m;
-  }
-  private mesh(parent: Node3D, geometry: Geometry3D, color: number, x: number, y: number, z: number): Mesh3D {
-    const m = parent.add(new Mesh3D(geometry, this.mat(0xffffff)));
-    m.tint = color;
-    m.position.set(x, y, z);
-    return m;
-  }
-  private box(parent: Node3D, x: number, y: number, z: number, w: number, h: number, d: number, color: number): Mesh3D {
-    const m = this.mesh(parent, this.boxGeometry, color, x, y, z);
-    m.scale.set(w, h, d);
-    return m;
+  private angle = YAW;
+  private orthographic = false;
+  private readonly shake = new CameraShake3D("lumen");
+  /** Visual clock: runs on the title and after victory, when the rules stand still. */
+  private clock = 0;
+  /** One value per core: 0 asleep, 1 awake. The title remembers the garden as it was. */
+  private readonly life = CORES.map(() => 1);
+  /** Seconds since each core was taken, for its flight to the beacon. */
+  private readonly flight = CORES.map(() => -1);
+  private beaconGlow = 1;
+  private wonAt = -1;
+  private cheers = 0;
+  private hurtFor = 0;
+  private blink = 0;
+  private moving = 0;
+  private lastLanding = -10;
+  private readonly speed = new Vec3();
+  private readonly pull = new Vec3();
+  private turn = 0;
+  private lean = 0;
+  /** Where the camera looks, easing after the courier. */
+  private readonly focus = new Vec3(0, 0.9, 4.6);
+  /** 0 on the title, 1 in play. */
+  private arrive = 0;
+  private push = 0;
+  private readonly point = new Vec3();
+  private readonly glide = new Vec3();
+
+  private get calm() {
+    return this.app.accessibility.reducedMotion;
   }
   override ready(): void {
-    const env = this.environment;
-    // Late afternoon: a warm low sun, a cool sky fill, and haze that matches the horizon.
-    this.background = 0xdfe8e6;
-    env.ambient = 0xb7cde0;
-    env.ambientIntensity = 0.5;
-    env.groundColor = 0x6e6a4f;
-    env.sunColor = 0xffdcae;
-    env.sunIntensity = 3.4;
-    env.sunDirection.set(-0.62, 0.72, 0.42);
-    env.fogColor = 0xdbe5e3;
-    env.fogDensity = 0.0028;
-    env.exposure = 0.98;
+    const env = this.environment, w = this.world3D;
+    this.name = "salvage";
+    // Late golden hour: a low warm sun from the left, blue shade, and air that only marks distance.
+    this.background = 0xf0cda4;
+    const asked = query().get("quality"), tier = desktopQuality();
+    env.quality = tier === "cinematic" && asked !== "cinematic" ? "high" : tier;
+    if (tier === "cinematic") env.resolutionScale = 1;
+    const rich = env.quality !== "portable";
+    env.ambient = 0x9db2dc;
+    env.groundColor = 0x7d6247;
+    env.sunColor = 0xffc07a;
+    env.sunIntensity = 6.4;
+    env.sunDirection.set(...SUN);
+    env.fogColor = 0xf0c79c;
+    env.fogDensity = 0.0004;
     env.shadows = true;
-    env.quality = desktopQuality();
-    env.cinematic = cinematicPreset3D("action");
-    env.shadowMapSize = shadowResolution();
-    env.shadowFilter = "linear";
+    env.cinematic = { ...cinematicPreset3D("action"), atmosphere: { haze: 0.045, density: 0.004, baseHeight: -0.6, heightFalloff: 0.45, scattering: 0.16 } };
+    // One map over the whole courtyard: it never moves, so neither do the edges of the shadows.
+    env.shadowMapSize = rich ? 2048 : 1024;
+    env.shadowFilter = rich ? "smooth" : "linear";
     env.shadowExtent = 21;
-    env.shadowBias = 0.0012;
-    this.camera3D.fov = 46;
-    this.camera3D.near = 0.1;
-    this.camera3D.far = 160;
-    this.camera3D.orthoHeight = 28;
-    this.camera3D.orthoWidth = 38;
-    this.post.bloom = 0.32;
-    this.post.bloomThreshold = 0.78;
-    this.post.vignette = 0.24;
-    this.post.saturation = 1.1;
-    this.post.contrast = 1.1;
-    const w = this.world3D;
-    const sky = w.add(
-      new SkyDome3D(this.camera3D, {
-        zenith: "#4f86c4",
-        horizon: "#e4ecea",
-        ground: "#8a9384",
-        sunDirection: env.sunDirection,
-        sunColor: "#ffe7c2",
-        sunSize: 2.4,
-        sunGlow: 0.5,
-        clouds: 0.42,
-        seed: 7,
-      }),
-    );
-    env.reflectionMap = sky.material.map!;
-    env.indirectIntensity = 0.64;
-    env.lightShafts = 0.092;
-    env.cascadeTarget = this.hero.position;
-    w.add(this.debris);
-    const m = this.materials();
-    // The land the courtyard sits on: a meadow that rolls up into hills, rocks and pines.
-    const hill = (x: number, z: number) => {
-      const r = Math.hypot(x, z);
-      const lift = noise.smoothstep(17, 70, r);
-      return (
-        -1.25 +
-        0.96 * noise.smoothstep(18, 25, r + 1.6 * Math.sin(x * 0.49) * Math.sin(z * 0.53)) +
-        lift * (4 + noise.fbm(x * 0.03, z * 0.03, { seed: 5, octaves: 4 }) * 7) +
-        noise.fbm(x * 0.15, z * 0.15, { seed: 9, octaves: 3 }) * 0.25 * noise.smoothstep(14, 22, r)
-      );
-    };
-    m.grass.terrainLayer = m.rock.map;
-    m.grass.fieldSize = 170;
-    m.grass.surfaceField = this.resources.own(
-      surfaceField(256, 170, (x, z) => {
-        const r = Math.hypot(x, z);
-        const path = Math.abs(r - 27 - 1.6 * Math.sin(x * 0.23) - 1.4 * Math.cos(z * 0.27));
-        return 1 - noise.smoothstep(0.72, 1.43, path + 0.24 * Math.sin(x * 3 + z));
-      }),
-    );
-    m.pine.wind = 0.048;
-    m.tiles.wettable = m.grass.wettable = m.stone.wettable = 1;
-    m.grass.shoreline = -0.48;
-    const land = w.add(new Mesh3D(terrainGeometry({ width: 220, depth: 220, segments: 132, height: hill, uvScale: 0.22 }), m.grass));
-    land.castShadow = false;
-    this.scatter(w, hill, m);
-    // The courtyard: a stone plinth, a tiled terrace, a low parapet, planters and a gate.
-    this.slab(w, 0, -1.15, 0, 25, 2.1, 25, m.plinth, 0.4);
-    const paving = this.slab(w, 0, -0.06, 0, 24.6, 0.12, 24.6, m.tiles, 1 / 8);
-    for (const x of [-12, 12]) this.slab(w, x, 0.32, 0, 0.42, 0.64, 24.6, m.stone, 0.5);
-    for (const z of [-12, 12]) this.slab(w, 0, 0.32, z, 24.6, 0.64, 0.42, m.stone, 0.5);
-    for (const x of [-12, 12]) for (const z of [-12, 12]) this.slab(w, x, 0.45, z, 0.75, 0.9, 0.75, m.stone, 0.5);
-    for (const o of OBSTACLES) {
-      this.slab(w, o.x, 0.5, o.z, o.w, 1, o.d, m.brick, 0.5);
-      this.slab(w, o.x, 1.04, o.z, o.w + 0.2, 0.14, o.d + 0.2, m.stone, 0.5);
-      this.tree(o.x, o.z, m);
-    }
+    env.shadowTarget.set(-1, 0, -1.5);
+    env.stableShadows = true;
+    env.shadowBias = 0.0011;
+    env.screenReflections = rich ? 0.9 : 0;
+    env.contactOcclusion = 0.62;
+    env.lightShafts = 0.05;
+    env.temporalWeight = 0.74;
+    const cam = this.camera3D;
+    cam.near = 0.25;
+    cam.far = 330;
+    this.post.bloom = 0.42;
+    this.post.bloomThreshold = 0.8;
+    this.post.vignette = 0.2;
+
+    this.sky = w.add(new SkyDome3D(cam, once("sky", eveningSky)));
+    env.reflectionMap = this.sky.material.map!;
+    env.indirectIntensity = 0.62;
+
+    this.garden = garden(this, rich);
+    this.land = landscape(this, this.garden.awake, rich);
+    const far = wilds(this, this.land.ground);
+    this.meadow = far.stream;
+    this.paper = far.paper;
     const gate = createSceneRegistry().instantiate(parseSceneDocument(gateDocument));
     this.resources.own(gate);
     w.add(gate.root);
-    this.dressGate(gate.root as Node3D, m);
-    this.slab(w, 0, 0.07, 0, 3.6, 0.14, 3.6, m.stone, 0.5).rotation.y = Math.PI / 4;
-    this.mesh(w, this.cylinder(1.4, 0.24), palette.stone, 0, 0.23, 0).material = m.stone;
-    this.beacon = new Material3D({
-      color: palette.teal,
-      emissive: 0x3fe0cf,
-      emissiveIntensity: 1.4,
-      metallic: 0.1,
-      roughness: 0.18,
-    });
-    const crystal = w.add(new Mesh3D(Geometry3D.cone(0.55, 1.8, 6), this.beacon));
-    crystal.position.set(0, 1.35, 0);
-    const ring = w.add(new Mesh3D(this.torus(1.1, 0.07), m.brass));
-    ring.position.set(0, 1.15, 0);
-    ring.rotation.x = Math.PI / 2;
-    const glow = w.add(new PointLight3D(0x5fe8d8, 3, 8));
-    glow.position.set(0, 2, 0);
-    // Brass inlays in the paving and planted beds along the parapet.
-    for (const sign of [-1, 1]) {
-      this.slab(w, sign * 10.9, 0.005, 0, 0.1, 0.03, 21, m.brass, 1);
-      this.slab(w, 0, 0.005, sign * 10.9, 21, 0.03, 0.1, m.brass, 1);
-      for (let i = 0; i < 9; i++) {
-        const z = -8 + i * 2;
-        this.slab(w, sign * 11.45, 0.12, z, 0.6, 0.22, 1.5, m.soil, 1);
-        const bush = w.add(new Mesh3D(this.bushGeometry(i + (sign > 0 ? 20 : 0)), i % 3 === 0 ? m.bloom : m.leaf));
-        bush.position.set(sign * 11.45, 0.36, z);
-      }
-    }
-    for (const mesh of w.findAll(Mesh3D)) mesh.staticShadow = mesh.castShadow;
-    orchard(this, this.canopies, hill);
-    this.terrain = hill;
-    this.meadow = wilds(this, hill, paving);
-    const count = this.app.renderer.kind === "webgl2" ? (env.quality === "portable" ? 1800 : 4200) : 0;
-    this.weather = this.resources.own(new Weather3D(env, weatherPreset("blossom"), count));
-    this.weather.setSky(sky);
+    this.dressGate(gate.root as Node3D);
+
+    this.weather = this.resources.own(new Weather3D(env, weatherPreset("blossom"), this.app.renderer.kind === "webgl2" ? (rich ? 3600 : 1800) : 0));
+    this.weather.setSky(this.sky);
     this.weather.wind.obstacle = this.hero.position;
+    this.weather.wind.radius = 1.3;
     for (const layer of this.weather.meshes) w.add(layer);
-    if (this.app.platform.kind !== "headless") {
-      const platform = this.app.platform;
-      // The sky cell streams independently so a slow request cannot block input.
-      const birds = this.resources.own(
-        new WorldStream3D(
-          w,
-          64,
-          async () => {
-            const model = await loadGltf(platform, "assets/sunbird.glb");
-            const bird = model.instantiate();
-            bird.name = "Sunbird";
-            bird.setScale(1.34);
-            for (const m of bird.findAll(Mesh3D)) m.castShadow = false;
-            bird.update = () => {
-              const t = this.state.time;
-              const a = t * 0.22 + 0.46;
-              bird.setPosition(15 * Math.sin(a), 3.7 + 0.61 * Math.sin(1.4 * t), 15 * Math.cos(a));
-              bird.rotation.y = a - Math.PI / 2;
-              bird.rotation.z = 0.29 * Math.sin(a * 2);
-              for (const clip of bird.clips) clip.sample(t % clip.duration);
-            };
-            bird.update(0);
-            return {
-              root: bird,
-              dispose() {
-                bird.dispose();
-                model.dispose();
-              },
-            };
-          },
-          (e) => console.warn("Could not stream the sunbird", e),
-        ),
-      );
-      birds.focus(0, 0, 0);
-    }
-    this.garden = sundial(w, m.brass, m.stone);
+    this.streamBird();
+
     w.add(this.resources.own(this.hero));
-    this.motes = this.resources.own(w.add(new SpriteEmitter3D(this.camera3D, 112, 0xffcb65, "lumen sparks")));
-    this.motes.stretch = 0.13;
+    this.heroLight = w.add(new PointLight3D(0xffb45a, 3, 5.5));
+    this.magic = new Magic(this, rich);
     this.hero.machine.onEvent = (marker) => {
-      if (marker === "step") this.motes.emit(new Vec3(this.state.x, 0.085, this.state.z), new Vec3(0, 0.45, 0), 3, 0.5, 0.36, 0.115);
+      if (marker !== "step") return;
+      const s = this.state, wet = this.inWater(s.x, s.z);
+      this.magic.step(this.hero.position, wet, this.lit * 0.55);
+      if (wet) this.app.audio.play("splash", { pitch: 0.9 + 0.2 * Math.abs(Math.sin(s.time * 9)) });
+      else this.app.audio.play("step", { pitch: 0.92 + 0.16 * Math.abs(Math.sin(s.time * 7)) });
     };
-    this.contact = this.mesh(w, Geometry3D.ring(0.65, 0.56), palette.teal, 0, 0.045, 0);
+    this.contact = w.add(new Mesh3D(this.resources.own(Geometry3D.ring(0.62, 0.55, 40)), new Material3D({ color: 0x9ff7e4, unlit: true, toneMapped: false, opacity: 0.85 })));
     this.contact.castShadow = false;
-    this.contact.material = new Material3D({ unlit: true, toneMapped: false });
-    for (const [i, p] of CORES.entries()) {
-      const root = w.add(new Node3D());
-      root.position.set(p[0], 1, p[1]);
-      const material = new Material3D({
-        color: palette.gold,
-        emissive: palette.gold,
-        emissiveIntensity: 0.35,
-        metallic: 0.55,
-        roughness: 0.28,
-      });
-      root.add(new Mesh3D(this.sphere(0.28), material));
-      const halo = root.add(new Mesh3D(this.torus(0.48, 0.055), this.mat(palette.teal)));
-      halo.rotation.x = 0.6;
-      this.cores.push(root);
-      this.mesh(w, this.cylinder(0.75, 0.08), palette.edge, p[0], 0.04, p[1]);
-      const marker = this.mesh(w, this.ring(0.92, 0.87), palette.gold, p[0], 0.1, p[1]);
-      marker.castShadow = false;
-      this.coreMarkers.push(marker);
-    }
-    for (let i = 0; i < 2; i++) {
-      const d = w.add(new Node3D());
-      this.mesh(d, this.sphere(0.4), 0xc46a58, 0, 0.7, 0);
-      this.box(d, 0, 0.75, 0.34, 0.42, 0.1, 0.1, palette.dark);
-      this.mesh(d, this.torus(0.65, 0.05), palette.dark, 0, 0.7, 0).rotation.x = Math.PI / 2;
-      this.drones.push(d);
-      const warning = this.mesh(d, this.ring(0.92, 0.86), 0xc46a58, 0, 0.055, 0);
-      warning.castShadow = false;
-    }
-    this.buildUI();
-    this.sync(0);
+    this.buildCores();
+    this.buildWardens();
+    this.placeHero(0);
+    this.hud.build();
+    this.animate(0);
+    this.placeCamera(0);
+    // Compile and upload everything while the title is up, the free camera's cascades included.
+    if (this.app.renderer.kind === "webgl2")
+      void warmUp3D(this, { looks: rich ? [{ shadowCascades: { count: 3, distance: 110 } }] : [], localLights: false });
   }
-  private surfaces: ReturnType<SalvageScene["buildMaterials"]> | null = null;
-  private materials() {
-    return (this.surfaces ??= this.buildMaterials());
+  private get lit() {
+    let sum = 0;
+    for (const v of this.life) sum += v;
+    return sum / this.life.length;
   }
-  private buildMaterials() {
-    return {
-      grass: surfaceMaterial("grass", { seed: 3, color: "#5a7a3f", accent: "#a19a5a", size: 256, wear: 0.55, variation: 0.6 }),
-      tiles: surfaceMaterial("tiles", { seed: 4, color: "#e4d9c1", accent: "#b2a68f", repeat: 4, size: 512, wear: 0.45, variation: 0.35 }),
-      stone: surfaceMaterial("plaster", { seed: 5, color: "#d6ccb6", accent: "#a5987f", size: 256 }),
-      plinth: surfaceMaterial("rock", { seed: 6, color: "#7f8580", accent: "#4c524f", size: 256 }),
-      brick: surfaceMaterial("bricks", { seed: 7, color: "#b06b4f", accent: "#d8cfbd", repeat: 4, size: 256, wear: 0.3 }),
-      rock: surfaceMaterial("rock", { seed: 8, color: "#8b8a83", accent: "#5a5953", size: 256 }),
-      soil: surfaceMaterial("dirt", { seed: 9, color: "#6a4f39", size: 128 }),
-      bark: surfaceMaterial("planks", { seed: 10, color: "#6b5039", accent: "#3a2a1d", repeat: 6, size: 128 }),
-      leaf: surfaceMaterial("grass", { seed: 11, color: "#4e8a55", accent: "#7fae5a", size: 128, bump: 1.6 }),
-      leafLight: surfaceMaterial("grass", { seed: 12, color: "#79a85a", accent: "#b5c46a", size: 128, bump: 1.6 }),
-      bloom: surfaceMaterial("grass", { seed: 13, color: "#dd5772", accent: "#ffc4af", size: 128, bump: 1.4 }),
-      pine: surfaceMaterial("grass", { seed: 14, color: "#2f5a45", accent: "#4e7552", size: 128, bump: 1.8 }),
-      brass: new Material3D({ color: 0xd9ad5f, metallic: 0.85, roughness: 0.3 }),
-    };
-  }
-  /** A textured box, its texture repeating `uvScale` times per unit. */
-  private slab(parent: Node3D, x: number, y: number, z: number, w: number, h: number, d: number, material: Material3D, uvScale: number): Mesh3D {
-    const key = `slab:${w}:${h}:${d}:${uvScale}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = texturedBoxGeometry(w, h, d, { uvScale, bevel: Math.min(0.05, h * 0.3, w * 0.3, d * 0.3) });
-      this.primitiveCache.set(key, g);
-    }
-    const mesh = parent.add(new Mesh3D(g, material));
-    mesh.position.set(x, y, z);
-    return mesh;
-  }
-  private bushGeometry(seed: number): Geometry3D {
-    const key = `bush:${seed % 6}`;
-    let g = this.primitiveCache.get(key);
-    if (!g) {
-      g = blobGeometry({ radius: 0.32, scaleY: 0.8, roughness: 0.32, frequency: 2.4, detail: 3, seed: seed % 6, uvScale: 2 });
-      this.primitiveCache.set(key, g);
-    }
-    return g;
-  }
-  /** Gate stones from the scene document get stone surfaces at a true world scale. */
-  private dressGate(root: Node3D, m: ReturnType<SalvageScene["buildMaterials"]>): void {
-    const visit = (node: Node3D) => {
-      if (node instanceof Mesh3D) {
-        const s = node.scale;
-        node.geometry = texturedBoxGeometry(s.x, s.y, s.z, { uvScale: 0.6, bevel: Math.min(0.06, s.x * 0.2, s.y * 0.2, s.z * 0.2) });
-        node.scale.set(1, 1, 1);
-        node.material = node.material.color === 0xffffff || (node.material.color & 0xff) > 0x90 ? m.stone : m.plinth;
-        node.tint = 0xffffff;
-      }
-      for (const c of node.children) if (c instanceof Node3D) visit(c);
-    };
-    visit(root);
-  }
-  private tree(x: number, z: number, m: ReturnType<SalvageScene["buildMaterials"]>): void {
-    const w = this.world3D;
-    const trunk = w.add(new Mesh3D(this.cylinder(0.16, 2.2), m.bark));
-    trunk.position.set(x, 2.1, z);
-    const seed = Math.round(x * 7 + z * 13);
-    const crowns: Mesh3D[] = [];
-    this.canopies.push({ x, z, crowns });
-    for (let i = 0; i < 16; i++) {
-      const a = i * 2.39996 + seed;
-      const radius = i < 5 ? 0.84 : 0.42;
-      const reach = i === 0 ? 0 : i < 5 ? 0.84 : 1.24;
-      const y = i === 0 ? 4.12 : 3.28 + 0.38 * Math.sin(i * 12 + seed);
-      const key = "canopy:" + (i % 3) + (i < 5 ? "large" : "small");
-      let g = this.primitiveCache.get(key);
-      if (!g) {
-        g = blobGeometry({ radius: 1, roughness: 0.34, frequency: 2.6, detail: i < 5 ? 3 : 2, seed: 9 + (i % 3), scaleY: 0.78, uvScale: 1.6 });
-        this.primitiveCache.set(key, g);
-      }
-      const crown = w.add(new Mesh3D(g, i % 5 === 4 ? m.leaf : m.bloom));
-      crown.position.set(x + reach * Math.sin(a), y, z + reach * Math.cos(a));
-      crown.setScale(radius * 1.14, radius, radius);
-      crown.rotation.y = a;
-      crowns.push(crown);
-      if (i > 0 && i < 5) {
-        const branch = w.add(new Mesh3D(this.cylinder(0.095, 1.52), m.bark));
-        branch.position.set(x + 0.4 * Math.sin(a), 2.56, z + 0.4 * Math.cos(a));
-        branch.rotation.set(0.7, a, 0);
-      }
-    }
-  }
-  /** Rocks, pines and shrubs on the land around the courtyard, kept clear of the plinth. */
-  private scatter(w: Node3D, hill: (x: number, z: number) => number, m: ReturnType<SalvageScene["buildMaterials"]>): void {
-    const rocks = [0, 1, 2, 3].map((i) =>
-      blobGeometry({ radius: 1, roughness: 0.32, frequency: 1.4, detail: 2, seed: 30 + i, scaleY: 0.6, flattenBelow: 0.3, uvScale: 0.6 }),
-    );
-    // Split needle skirts into irregular overlapping boughs, reusing three silhouettes.
-    const pineCrown = [1.6, 1.25, 0.85].map((r, layer) => {
-      const p: number[] = [],
-        idx: number[] = [],
-        uv: number[] = [];
-      for (let j = 0; j < 7; j++) {
-        const y = j / 6;
-        for (let i = 0; i <= 42; i++) {
-          const a = (i / 42) * Math.PI * 2 + 0.16 * j,
-            hash = noise.hash01(i % 42, j, layer);
-          const k = r * (1 - y) * (0.83 + hash * 0.36) * (j % 2 ? 0.83 : 1);
-          p.push(Math.cos(a) * k, (2 * y - 1) * r - (1 - y) * hash * 0.46, Math.sin(a) * k);
-          uv.push(i / 14, y * 2);
-          const v = j * 43 + i;
-          if (i && j) idx.push(v - 44, v - 1, v, v - 44, v, v - 43);
-        }
-      }
-      return new Geometry3D(p, computeNormals(p, idx), idx, uv);
+  private inWater(x: number, z: number): boolean {
+    const r = Math.hypot(x, z);
+    if (r > 2.36 && r < 3.6) return this.lit > 0.08;
+    return CORES.some(([a, b], i) => {
+      const d = Math.hypot(x - a, z - b);
+      return d > 0.6 && d < 1.2 && this.life[i] > 0.2;
     });
-    const pineTrunk = Geometry3D.cylinder(0.22, 1.6, 8);
-    const bush = [0, 1, 2].map((i) =>
-      blobGeometry({ radius: 0.9, roughness: 0.3, frequency: 1.9, detail: 2, seed: 50 + i, scaleY: 0.75, uvScale: 1 }),
-    );
-    const levels = (source: Geometry3D) => this.resources.own(new AutoLod3D(source, [148, 77, 36]));
-    const firs = pineCrown.map(levels),
-      stones = rocks.map(levels),
-      shrubs = bush.map(levels);
-    for (let i = 0; i < 380; i++) {
-      const a = noise.hash01(i, 1, 77) * Math.PI * 2;
-      const r = 21 + Math.pow(noise.hash01(i, 2, 77), 1.42) * 65;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      const y = hill(x, z);
-      if (Math.hypot(Math.abs(x) - 15, z + 14) < 4 || Math.hypot(x + 15, z - 9) < 3.5 || Math.hypot(x - 19, z + 4) < 3.7) continue;
-      const kind = noise.hash01(i, 3, 77);
-      const k = 0.6 + noise.hash01(i, 4, 77) * 1.1;
-      if (kind < 0.3) {
-        const rock = w.add(stones[i % 4].mesh(m.rock));
-        rock.position.set(x, y - 0.15, z);
-        rock.scale.set(k * 1.2, k, k * 1.1);
-        rock.rotation.y = a * 3;
-      } else if (kind < 0.75) {
-        const trunk = w.add(new Mesh3D(pineTrunk, m.bark));
-        trunk.position.set(x, y + 0.8 * k, z);
-        trunk.scale.set(k, k, k);
-        firs.forEach((g, j) => {
-          const c = w.add(g.mesh(m.pine));
-          c.position.set(x, y + (2.4 + j * 1.25) * k, z);
-          c.scale.set(k, k, k);
-          c.tint = [0x92b2ad, 0xb4d5a5, 0xe9f9b9][j];
-        });
-      } else {
-        const b = w.add(shrubs[i % 3].mesh(i % 2 ? m.leaf : m.leafLight));
-        b.position.set(x, y + 0.35 * k, z);
-        b.scale.set(k, k, k);
-      }
+  }
+  /** The gate comes from the scene document; here its stones get their true size and their moss. */
+  private dressGate(root: Node3D): void {
+    const stone = stoneMaterial(), brass = new Material3D({ color: 0xd79a45, metallic: 0.82, roughness: 0.3 });
+    for (const node of root.findAll(Mesh3D)) {
+      const s = node.scale;
+      node.geometry = this.resources.own(texturedBoxGeometry(s.x, s.y, s.z, { uvScale: 0.6, bevel: Math.min(0.06, s.x * 0.2, s.y * 0.2, s.z * 0.2) }));
+      node.material = s.x < 0.3 ? brass : stone;
+      node.scale.set(1, 1, 1);
+      node.tint = 0xffffff;
+      node.staticShadow = true;
     }
   }
-  /**
-   * How the interface is laid out on this screen. On a laptop everything keeps its designed
-   * size and place. On a touch screen `ui.minPoints` / `ui.tabletPoints` (blackiron.json) grow
-   * the UI layer, so it is only about 830-980 units wide and 470-550 tall: text is raised to
-   * 11 points, buttons to 44, the on-screen controls take the bottom corners and the courier's
-   * panel moves up under the title.
-   */
-  private look() {
-    const s = this.screenInfo;
-    const touch = s.touch;
-    // Points one UI unit shows at, after the engine grew the layer.
-    const per = s.pointsPerUnit * (this.width / Math.max(1, this.uiWidth));
-    const text = (size: number) => (touch ? Math.max(size, Math.ceil(11 / per - 1e-6)) : size);
-    const tap = (size: number) => (touch ? Math.max(size, Math.ceil(44 / per - 1e-6)) : size);
-    return { touch, text, tap, short: this.uiHeight < 640, compact: touch && s.compact };
+  private streamBird(): void {
+    if (this.app.platform.kind === "headless") return;
+    const platform = this.app.platform;
+    // The sky cell streams independently so a slow request cannot block input.
+    const birds = this.resources.own(
+      new WorldStream3D(this.world3D, 64, async () => {
+        const model = await loadGltf(platform, "assets/sunbird.glb"), bird = model.instantiate();
+        bird.name = "Sunbird";
+        bird.setScale(1.34);
+        for (const m of bird.findAll(Mesh3D)) m.castShadow = false;
+        bird.update = () => {
+          const t = this.clock, a = t * 0.22 + 0.46;
+          bird.setPosition(15 * Math.sin(a), 4.6 + 0.61 * Math.sin(1.4 * t), 15 * Math.cos(a));
+          bird.rotation.y = a - Math.PI / 2;
+          bird.rotation.z = 0.29 * Math.sin(a * 2);
+          for (const clip of bird.clips) clip.sample(t % clip.duration);
+        };
+        bird.update(0);
+        return { root: bird, dispose() { bird.dispose(); model.dispose(); } };
+      }, (e) => console.warn("Could not stream the sunbird", e)),
+    );
+    birds.focus(0, 0, 0);
   }
-  private uiKey = "";
-  private uiNodes: Node2D[] = [];
-  private brand!: Anchor;
-  private progress!: Anchor;
-  private hull!: Anchor;
-  private touchPad!: TouchControls;
-  private touchUI = false;
-  private shortUI = false;
-  private keyOfUI(): string {
-    const s = this.screenInfo;
-    return `${Math.round(this.uiWidth)}x${Math.round(this.uiHeight)}:${s.touch}:${s.pointsPerUnit.toFixed(4)}`;
+  private buildCores(): void {
+    const w = this.world3D;
+    const amber = new Material3D({ color: 0xe0660c, emissive: 0xff6a00, emissiveIntensity: 0.42, roughness: 0.2 }),
+      brass = new Material3D({ color: 0xf0a04a, metallic: 0.8, roughness: 0.26, emissive: 0xff7a18, emissiveIntensity: 0.16 }),
+      ring = new Material3D({ color: 0xffb640, unlit: true, toneMapped: false, opacity: 0.95 });
+    CORES.forEach(([x, z]) => {
+      const root = w.add(new Node3D()).setPosition(x, 1.15, z);
+      const stone = root.add(new Mesh3D(once("coreGem", () => gem(6, 0.27, 0.5, 0.5, 0.1)), amber));
+      const hoops = [0.47, 0.58].map((r) => root.add(new Mesh3D(once("hoop" + r, () => Geometry3D.torus(r, 0.028, 44, 8)), brass)));
+      const beam = w.add(new Beam(this.camera3D, 2.1, 8.5, 0xffb562)).setPosition(x, 0.1, z) as Beam;
+      const light = w.add(new PointLight3D(0xff9430, 7, 5.5)).setPosition(x, 1.5, z);
+      const mark = w.add(new Mesh3D(once("coreMark", () => Geometry3D.ring(1.5, 1.44, 56)), ring)).setPosition(x, 0.075, z);
+      mark.castShadow = false;
+      this.cores.push({ root, stone, hoops, beam, light, mark });
+    });
+  }
+  private buildWardens(): void {
+    const dash = once("trailMark", () => new Geometry3D([-0.16, 0, -0.07, 0, 0, 0.12, 0.16, 0, -0.07, 0, 0, 0.0], [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], [0, 1, 3, 3, 1, 2])),
+      warn = new Material3D({ color: 0xff6a45, unlit: true, emissive: 0xff4a28, emissiveIntensity: 0.4, doubleSided: true });
+    for (let i = 0; i < 2; i++) {
+      this.wardens.push(this.world3D.add(new Warden()).setScale(1.12));
+      // Where it goes next, drawn on the ground ahead of it.
+      this.trails.push(Array.from({ length: 9 }, () => {
+        const m = this.world3D.add(new Mesh3D(dash, warn));
+        m.castShadow = false;
+        return m;
+      }));
+    }
   }
   override onResize(): void {
-    if (this.uiKey && this.uiKey !== this.keyOfUI()) this.buildUI();
-  }
-  /** Builds the HUD and the panels for the screen at hand; again when the screen changes. */
-  private buildUI(): void {
-    for (const n of this.uiNodes) n.destroy();
-    this.uiNodes = [];
-    this.hullBars.length = 0;
-    this.uiKey = this.keyOfUI();
-    const L = this.look();
-    this.touchUI = L.touch;
-    this.shortUI = L.short;
-    const top = <T extends Node2D>(n: T): T => this.addTop(n);
-    const brand = (this.brand = top(new Anchor({ x: "left", y: "top", safe: 34, safeArea: true })));
-    const brandSub = new Label("COURTYARD 07  /  RECOVERY EXPEDITION", 61, 32, { font: { ...SMALL, size: L.text(11) }, color: 0x9fc8bd });
-    const brandBox = brand.add(new Graphics2D());
-    brand.add(
-      new Graphics2D().roundedRect(0, 0, 44, 44, 8, 0x0f2c36).polygon(
-        [
-          [22, 6],
-          [34, 22],
-          [22, 38],
-          [10, 22],
-        ],
-        0xe5c47c,
-      ),
-    );
-    brand.add(new Label("LUMEN SALVAGE", 60, 0, { font: { ...UI, size: 26, weight: 700 }, color: 0xf3ead2 }));
-    brand.add(brandSub);
-    // Sizes follow the type size, not a measurement: the web font may still be loading here.
-    const brandW = 360 + (L.text(11) - 11) * 12;
-    const brandH = 68 + (L.text(11) - 11);
-    brandBox.roundedRect(-12, -12, brandW, brandH, 12, { color: 0x173e49, alpha: 0.9 });
-    const brandBottom = 34 - 12 + brandH;
-
-    const a = L.text(11),
-      b = L.text(10),
-      d = a - 11;
-    const progress = (this.progress = top(new Anchor({ x: "right", y: "top", w: 236, h: 98, safe: 30, safeArea: true })));
-    const progressBox = progress.add(new Graphics2D());
-    progress.add(new Label("ENERGY CORES RECOVERED", 18, 13, { font: { ...SMALL, size: a }, color: 0xb6d2c2 }));
-    this.status = progress.add(new Label("00 / 06", 18, 31 + d, { font: { ...TITLE, size: 32 }, color: 0xf6d895 }));
-    this.objective = progress.add(new Label("FIND THE SIX GOLDEN SIGNALS", 18, 74 + d, { font: { ...SMALL, size: b }, color: 0xc5ded1 }));
-    progress.w = Math.max(236, 36 + Math.ceil(28 * b * 0.6));
-    progress.h = 98 + d + (b - 10);
-    progressBox.roundedRect(0, 0, progress.w, progress.h, 8, { color: 0x173e49, alpha: 0.94 });
-
-    // The courier's panel: bottom left on a laptop. On a touch screen the stick lives there, so
-    // the panel sits under the title.
-    const e = L.text(12),
-      v = L.text(9);
-    const barsY = 22 + e + 4,
-      viewY = barsY + 15,
-      dashY = viewY + v + 9,
-      hullH = dashY + v + 12;
-    const hull = (this.hull = top(
-      L.touch
-        ? new Anchor({ x: "left", y: "top", w: 250, h: hullH, safe: 22, dy: brandBottom + 8 - 22, safeArea: true })
-        : new Anchor({ x: "left", y: "bottom", w: 250, h: hullH, safe: 30 }),
-    ));
-    hull.add(new Graphics2D().roundedRect(0, 0, 250, hullH, 8, { color: 0x173e49, alpha: 0.94 }));
-    this.energy = hull.add(new Label("COURIER INTEGRITY  /  3", 14, 10, { font: { ...SMALL, size: e }, color: 0xdbe6d6 }));
-    for (let i = 0; i < 3; i++) {
-      hull.add(new Graphics2D(14 + i * 75, barsY).rect(0, 0, 68, 6, 0x41626a));
-      this.hullBars.push(hull.add(new Graphics2D(14 + i * 75, barsY).rect(0, 0, 68, 6, 0xb4e3c9)));
-    }
-    this.viewLabel = hull.add(new Label(this.viewText(), 14, viewY, { font: { ...SMALL, size: v }, color: 0xaecdc6 }));
-    this.dashLabel = hull.add(
-      new Label(this.exploring ? "CELLS   /   " + this.meadow.active : this.dashText(0), 14, dashY, {
-        font: { ...SMALL, size: v },
-        color: 0xe5d6a1,
-      }),
-    );
-    const dashBarY = Math.round(dashY + v / 2 + 1.5);
-    hull.add(new Graphics2D(160, dashBarY).rect(0, 0, 72, 3, 0x41626a));
-    this.dashFill = hull.add(new Graphics2D(160, dashBarY).rect(0, 0, 72, 3, 0xe5d6a1));
-
-    // Keys are listed for a keyboard; the on-screen controls label themselves.
-    if (!L.touch) {
-      const foot = top(new Anchor({ x: "right", y: "bottom", safe: 36, dy: -8 }));
-      this.help = foot.add(
-        new Label(this.helpText(), 0, 0, { font: { ...SMALL, size: 12 }, color: 0xf3ead2, align: "right", shadow: 0x0b1d24 }),
-      );
-    }
-    // Notices: under the top panels on a laptop; on a touch screen in the clear strip above
-    // the stick and the buttons.
-    const notice = top(
-      L.touch ? new Anchor({ x: "center", y: "bottom", dy: -168, safeArea: true }) : new Anchor({ x: "center", y: "top", dy: 110 }),
-    );
-    const previous = this.notification?.text ?? "";
-    this.notification = notice.add(
-      new Label(previous, 0, 0, { font: UI, align: "center", color: 0x173e49, maxWidth: L.touch ? Math.max(200, this.uiWidth - 340) : 0 }),
-    );
-    this.notification.alpha = Math.min(1, this.noticeTime * 3);
-    this.intro = this.introPanel(L, brandBottom);
-    this.pauseMenu = top(this.panel(L, "Taking a breather", "Your courier is safe here.", "RESUME", "pause"));
-    this.winMenu = top(this.panel(L, "The light returns", "All six energy cores recovered. The courtyard is alive.", "PLAY AGAIN", "restart"));
-    // The engine's touch buttons letter themselves in the 10-unit bitmap font, 8 points on a
-    // phone. On a touch screen they are left blank and lettered here, in the game's face.
-    const pad = [
-      { action: "jump", label: "UP" },
-      { action: "dash", label: "DASH" },
-      ...(L.touch ? [{ action: "view", label: "VIEW" }] : []),
-      { action: "pause", label: L.touch ? "PAUSE" : "II" },
-    ];
-    this.touchPad = top(
-      new TouchControls({
-        stick: { left: "left", right: "right", up: "up", down: "down" },
-        buttons: L.touch ? pad.map((b) => ({ action: b.action, label: "" })) : pad,
-        // A touch screen shows its controls from the first frame, not after the first tap.
-        always: L.touch,
-        size: PAD_SIZE,
-      }),
-    );
-    if (L.touch)
-      this.touchPad.add(
-        new PadLabels(
-          pad.map((b) => b.label),
-          L.text(13),
-        ),
-      );
-    this.showPanels();
-  }
-  /** Adds a top-level piece of the interface, remembered so a new screen can rebuild it. */
-  private addTop<T extends Node2D>(n: T): T {
-    this.uiNodes.push(n);
-    return this.ui.add(n);
-  }
-  private helpText(): string {
-    return this.exploring
-      ? "WASD  Fly    SPACE / SHIFT  Height    Q / E  Turn    G  Weather    F  Return    ESC  Pause"
-      : "WASD  Move    SPACE  Jump    SHIFT  Dash    Q / E  Orbit    V  View    F  Explore    G  Weather    ESC  Pause";
-  }
-  private viewText(): string {
-    if (this.exploring) return "FREE CAMERA   /   F TO RETURN";
-    const view = `${this.orthographic ? "ORTHOGRAPHIC" : "PERSPECTIVE"} VIEW`;
-    return this.touchUI ? view : `${view}  /  V TO SWITCH`;
-  }
-  private dashText(cooldown: number): string {
-    const state = cooldown > 0 ? `${cooldown.toFixed(1)}s` : "READY";
-    return this.touchUI ? `DASH  ${state}` : `SHIFT / DASH  ${state}`;
-  }
-  /**
-   * Which panels show now. A short screen (a phone, a tablet) has no room for the HUD next to
-   * a panel, so the intro hides the courier's panel and pause and victory hide the HUD.
-   */
-  private showPanels(): void {
-    const intro = !this.started,
-      modal = this.pausedFlag || this.state.won;
-    this.intro.visible = intro;
-    this.pauseMenu.visible = this.pausedFlag;
-    this.winMenu.visible = this.state.won;
-    this.brand.visible = this.progress.visible = !(this.shortUI && modal);
-    this.hull.visible = !(this.shortUI && (intro || modal));
-    if (this.touchUI) this.touchPad.visible = !intro && !modal;
-    this.uiChanged();
-  }
-  private introPanel(L: ReturnType<SalvageScene["look"]>, brandBottom: number): Anchor {
-    const button = { font: { ...UI, size: 17 }, fill: 0xe4d59e, text: 0x173c47, textShadow: null, hover: 0xffeabb, border: null, bevel: null };
-    const hint = L.touch ? "DRAG ON THE LEFT TO MOVE   /   UP TO JUMP" : "ENTER TO BEGIN     /     SPACE TO JUMP";
-    if (L.compact) {
-      // A phone: wider and shorter, with the text set wide, in the room under the title.
-      const w = Math.min(470, this.uiWidth - 80),
-        inner = w - 48,
-        small = L.text(12),
-        bh = L.tap(48);
-      const p = this.addTop(new Anchor({ x: "left", y: "top", safe: 22, w, h: 0, safeArea: true }));
-      const box = p.add(new Graphics2D());
-      p.add(new Label("RECOVERY EXPEDITION / 01", 24, 18, { font: { ...SMALL, size: small }, color: 0xaed4c3 }));
-      p.add(new Label("Bring back", 24, 40, { font: { ...TITLE, size: 38 }, color: 0xe5ebe0 }));
-      p.add(new Label("the light.", 24, 80, { font: { ...TITLE, size: 38 }, color: 0xf2d391 }));
-      p.add(
-        new Label("Six lost cores. One quiet courtyard. Leap over patrols\nand return the energy to the central beacon.", 24, 134, {
-          font: { ...SMALL, size: 16 },
-          color: 0xb6cdc6,
-          maxWidth: inner,
-        }),
-      );
-      p.add(new Button("BEGIN SALVAGE", 24, 186, inner, bh, { action: "start", style: button }));
-      p.add(new Label(hint, 24, 186 + bh + 12, { font: { ...SMALL, size: small }, color: 0x94bcb2, maxWidth: inner, minScale: 1 }));
-      p.h = 186 + bh + 12 + small + 16;
-      box.roundedRect(0, 0, w, p.h, 12, { color: 0x173b47, alpha: 0.97 }).rect(0, 0, w, 3, 0xe7c886);
-      p.dy = Math.max(brandBottom + 8, Math.round(brandBottom + (this.uiHeight - brandBottom - p.h) / 2)) - 22;
-      return p;
-    }
-    // On a short screen the panel sits in the middle of the room under the title.
-    const p = this.addTop(
-      L.short
-        ? new Anchor({
-            x: "left",
-            y: "top",
-            safe: 64,
-            w: 350,
-            h: 368,
-            safeArea: true,
-            dy: Math.max(brandBottom + 8, Math.round(brandBottom + (this.uiHeight - brandBottom - 368) / 2)) - 64,
-          })
-        : new Anchor({ x: "left", y: "center", safe: 64, w: 350, h: 368 }),
-    );
-    p.add(new Graphics2D().roundedRect(0, 0, 350, 368, 12, { color: 0x173b47, alpha: 0.97 }).rect(0, 0, 350, 3, 0xe7c886));
-    p.add(new Label("RECOVERY EXPEDITION / 01", 28, 26, { font: { ...SMALL, size: 12 }, color: 0xaed4c3 }));
-    p.add(new Label("Bring back", 28, 68, { font: { ...TITLE, size: 46 }, color: 0xe5ebe0 }));
-    p.add(new Label("the light.", 28, 118, { font: { ...TITLE, size: 46 }, color: 0xf2d391 }));
-    p.add(
-      new Label("Six lost cores. One quiet courtyard.\nLeap over patrols and return the\nenergy to the central beacon.", 28, 187, {
-        font: { ...SMALL, size: 16 },
-        color: 0xb6cdc6,
-      }),
-    );
-    p.add(new Button("BEGIN SALVAGE", 28, 278, 294, 48, { action: "start", style: button }));
-    p.add(new Label(hint, 28, 342, { font: { ...SMALL, size: L.text(10) }, color: 0x94bcb2 }));
-    return p;
-  }
-  private panel(L: ReturnType<SalvageScene["look"]>, title: string, sub: string, button: string, action: string): Anchor {
-    const w = Math.min(680, Math.round(this.uiWidth - 80)),
-      mid = w / 2,
-      bh = L.tap(48);
-    const h = 272 + (bh - 48);
-    const p = new Anchor({ x: "center", y: "center", w, h });
-    p.add(
-      new Graphics2D().roundedRect(0, 0, w, h, 20, {
-        color: 0x163b49,
-        alpha: 0.96,
-      }),
-    );
-    p.add(
-      new Label("BLACKIRON  /  THE 3D COLLECTION", mid, 26, {
-        font: SMALL,
-        align: "center",
-        color: 0x9acabc,
-      }),
-    );
-    p.add(
-      new Label(title, mid, 61, {
-        font: TITLE,
-        align: "center",
-        color: 0xf8e4b6,
-      }),
-    );
-    p.add(
-      new Label(sub, mid, 135, {
-        font: SMALL,
-        align: "center",
-        color: 0xe0e6d8,
-      }),
-    );
-    p.add(
-      new Button(button, mid - 150, 195, 300, bh, {
-        action,
-        style: {
-          font: UI,
-          fill: 0xd7ddb5,
-          text: 0x173c47,
-          textShadow: null,
-          hover: 0xf2eac9,
-          border: null,
-          bevel: null,
-        },
-      }),
-    );
-    return p;
+    this.hud.resized();
   }
   override onAction(name: string, pressed: boolean): void {
     if (!pressed) return;
-    if (name === "explore" && this.started && !this.pausedFlag && !this.state.won) {
-      this.toggleExplore();
-      return;
-    }
+    const s = this.state;
+    if (name === "explore" && this.started && !this.pausedFlag && !s.won) return this.toggleExplore();
     if (this.exploring && (name === "view" || name === "jump" || name === "dash")) return;
-    if (name === "weather" && this.started && !this.pausedFlag) {
-      this.notification.text = this.weather.cycle().toUpperCase();
-      this.uiChanged();
-      this.noticeTime = 1.6;
-    } else if (name === "view" && !this.pausedFlag) {
+    if (name === "weather" && this.started && !this.pausedFlag) this.hud.notice(this.weather.cycle().toUpperCase(), 1.6);
+    else if (name === "view" && !this.pausedFlag) {
       this.orthographic = !this.orthographic;
       this.camera3D.projection = this.orthographic ? "orthographic" : "perspective";
-      this.viewLabel.text = this.viewText();
+      if (this.started) this.arrive = 1;
+      this.placeCamera(0);
+      this.hud.refresh(0);
       this.uiChanged();
-    } else if (name === "start" || (!this.started && name === "confirm")) {
-      this.started = true;
-      if (this.launchTour && !this.exploring) this.toggleExplore();
-      this.showPanels();
-    } else if (name === "restart" || (this.state.won && name === "confirm")) this.app.scenes.change(new SalvageScene());
-    else if (name === "pause" && this.started && !this.state.won) {
+    } else if (name === "start" || (!this.started && name === "confirm")) this.begin();
+    else if (name === "restart" || (s.won && name === "confirm")) this.app.scenes.change(new SalvageScene());
+    else if (name === "pause" && this.started && !s.won) {
       this.pausedFlag = !this.pausedFlag;
       this.timeScale = this.pausedFlag ? 0 : 1;
-      this.showPanels();
+      this.hud.panels();
     } else if (name === "jump" && this.started && !this.pausedFlag) this.jump = true;
     else if (name === "dash" && this.started && !this.pausedFlag) this.dash = true;
+  }
+  private begin(): void {
+    if (this.started) return;
+    this.started = true;
+    this.app.audio.play("fade");
+    if (this.calm || this.orthographic) this.arrive = 1;
+    if (this.launchTour && !this.exploring) this.toggleExplore();
+    this.hud.refresh(0);
+    this.hud.panels();
   }
   private toggleExplore(): void {
     this.exploring = !this.exploring;
     this.jump = this.dash = false;
+    this.arrive = 1;
     this.camera3D.projection = this.exploring || !this.orthographic ? "perspective" : "orthographic";
-    this.environment.cascadeTarget = this.exploring ? this.scout : this.hero.position;
+    // The free camera roams the valley: fit the shadows to its view. In play one still map is enough.
+    this.environment.shadowCascades = this.exploring && this.environment.quality !== "portable" ? { count: 3, distance: 110 } : undefined;
     this.weather.wind.obstacle = this.exploring ? this.scoutGround : this.hero.position;
-    this.viewLabel.text = this.viewText();
-    if (this.help) this.help.text = this.helpText();
-    this.noticeTime = 0;
-    this.notification.alpha = 0;
+    this.hud.quiet();
     if (this.exploring) this.explore(0);
-    else this.sync(0);
+    else {
+      this.animate(0);
+      this.placeCamera(0);
+    }
+    this.hud.refresh(0);
     this.uiChanged();
   }
   private explore(dt: number): void {
-    const input = this.app.input,
-      cam = this.camera3D,
-      p = this.scout;
-
+    const input = this.app.input, cam = this.camera3D, p = this.scout;
     this.scoutAngle += input.axis("orbitLeft", "orbitRight") * dt * 1.25;
-    const a = this.scoutAngle,
-      s = Math.sin(a),
-      c = Math.cos(a);
-    const v = input.vector("left", "right", "up", "down");
-    const dx = c * v.x + s * v.y,
-      dz = -s * v.x + c * v.y;
-    p.x += dx * dt * 8;
-    p.z += dz * dt * 8;
+    const s = Math.sin(this.scoutAngle), c = Math.cos(this.scoutAngle), v = input.vector("left", "right", "up", "down");
+    p.x += (c * v.x + s * v.y) * dt * 8;
+    p.z += (-s * v.x + c * v.y) * dt * 8;
     const radius = Math.max(1, Math.hypot(p.x, p.z) / 72);
     p.x /= radius;
     p.z /= radius;
     this.scoutHeight = Math.max(1.05, Math.min(18, this.scoutHeight + dt * input.axis("dash", "jump") * 6));
-    p.y = Math.max(-0.56, this.terrain(p.x, p.z), Math.max(Math.abs(p.x), Math.abs(p.z)) < 12.5 ? 0 : -1) + this.scoutHeight;
+    p.y = Math.max(WATER + 0.08, this.land.ground(p.x, p.z), Math.max(Math.abs(p.x), Math.abs(p.z)) < 12.5 ? 0 : -1) + this.scoutHeight;
     this.scoutGround.set(p.x, p.y - Math.min(this.scoutHeight, 1.5), p.z);
+    cam.fov = 48;
     cam.position.copy(p);
     cam.target.set(p.x - s * 10, p.y - 0.84 - 0.33 * (this.scoutHeight - 2.45), p.z - c * 10);
-    this.weather.advance(dt);
+    this.clock += dt;
+    this.light(dt);
+    this.garden.update(this.clock, dt, this.life);
+    this.land.update(this.clock, dt, this.life);
+    this.magic.update(this.clock, this.life, this.weather.wind.x);
     this.meadow.focus(p.x, p.z, 2, 1);
-    this.objective.text = "FLY  /  SPACE UP   SHIFT DOWN";
-    this.energy.text = "WILDS   /   " + this.weather.kind.toUpperCase();
-    this.dashLabel.text = "CELLS   /   " + this.meadow.active;
-    this.noticeTime = Math.max(0, this.noticeTime - dt);
-    this.notification.alpha = Math.min(1, this.noticeTime * 3);
+    this.hud.refresh(dt);
   }
   override update(dt: number): void {
-    if (dt <= 0 || !this.started || this.pausedFlag || this.state.won) return;
-    if (this.exploring) {
-      this.explore(dt);
-      return;
-    }
-    const input = this.app.input;
-    const v = input.vector("left", "right", "up", "down");
-    const orbit = input.axis("orbitLeft", "orbitRight");
-    this.angle += orbit * dt * 1.5;
-    this.placeCamera();
-    const { x: dx, z: dz } = this.camera3D.groundDirection(v.x, v.y, this.direction);
-    const beforeY = this.state.y;
-    const beforeX = this.state.x,
-      beforeZ = this.state.z;
-    const event = stepSalvage(this.state, dx, dz, this.jump, dt, { dash: this.dash });
+    if (dt <= 0 || this.pausedFlag) return;
+    if (this.exploring) return this.explore(dt);
+    const s = this.state;
+    if (this.started && !s.won) this.play(dt);
+    this.animate(dt);
+    this.placeCamera(dt);
+    this.shake.update(this.app.accessibility.shakeScale > 0 && !this.calm ? dt : 1);
+    this.hud.refresh(dt);
+  }
+  private play(dt: number): void {
+    const input = this.app.input, s = this.state, v = input.vector("left", "right", "up", "down");
+    this.angle += input.axis("orbitLeft", "orbitRight") * dt * 1.5;
+    // Movement is relative to the play camera, also while it still glides in from the title.
+    const c = Math.cos(this.angle), k = Math.sin(this.angle), over = Math.max(1, Math.hypot(v.x, v.y));
+    const dx = (c * v.x + k * v.y) / over, dz = (-k * v.x + c * v.y) / over;
+    const from = { x: s.x, y: s.y, z: s.z }, energy = s.energy, jumps = s.jumps;
+    const event = stepSalvage(s, dx, dz, this.jump, dt, { dash: this.dash });
     this.jump = this.dash = false;
-    this.moving = Math.min(1, Math.hypot(this.state.x - beforeX, this.state.z - beforeZ) / Math.max(0.001, dt * 5.4));
-    if (v.x || v.y) this.hero.rotation.y = Math.atan2(dx, dz);
-    if (event.dashed) {
-      this.app.audio.play("dash");
-      this.motes.emit(new Vec3(beforeX, 0.69, beforeZ), new Vec3(0, 1, 0), 22, 1.35, 0.49, 0.21);
+    const vx = (s.x - from.x) / dt, vz = (s.z - from.z) / dt;
+    this.moving = Math.min(1, Math.hypot(vx, vz) / 5.4);
+    if (event.hurt && s.energy === 3 && energy === 1) this.speed.set(0, 0, 0);
+    else {
+      this.pull.set((vx - this.speed.x) / dt, 0, (vz - this.speed.z) / dt);
+      this.speed.set(vx, 0, vz);
     }
-    if (this.state.dashRemaining > 0) {
-      this.debris.burst({ x: this.state.x, y: 0.3, z: this.state.z, color: palette.teal, count: 1, speed: 0.6, lifetime: 0.25, size: 0.12 });
+    const audio = this.app.audio;
+    if (s.jumps !== jumps) {
+      this.magic.jump(this.hero.position);
+      audio.play("jump");
     }
+    if (event.dashed) audio.play("dash");
+    if (s.dashRemaining > 0 || event.dashed) this.magic.dash({ x: s.x, y: s.y, z: s.z }, s.dashX, s.dashZ, event.dashed);
     for (const i of event.collected) {
-      this.cheers = 0.95;
-      this.motes.emit(new Vec3(CORES[i][0], 1, CORES[i][1]), new Vec3(0, 1.1, 0), 44, 1.75, 0.95, 0.19);
-      this.cores[i].visible = false;
-      this.coreMarkers[i].visible = false;
-      this.debris.burst({ x: CORES[i][0], y: 1.1, z: CORES[i][1], color: palette.gold, count: 22, speed: 3.3 });
-      this.notification.text = `ENERGY CORE ${this.state.collected.filter(Boolean).length} / 6 RECOVERED`;
-      this.noticeTime = 1.8;
-      this.app.audio.play("collect", { pitch: 1 + i * 0.1 });
+      const [x, z] = CORES[i], l = Math.hypot(x, z), count = s.collected.filter(Boolean).length;
+      this.cheers = 1.15;
+      this.flight[i] = 0;
+      this.push = 1;
+      this.magic.pickup({ x, y: 0, z }, -x / l, -z / l);
+      this.hud.notice(count === 6 ? "THE LAST SPRING WAKES / RETURN TO THE BEACON" : `${SPRINGS[i]} / ${count} OF 6`, 2.4);
+      audio.play("collect", { pitch: 2 ** (SCALE[count - 1] / 12) });
+      audio.play("bloom", { pitch: 2 ** (SCALE[count - 1] / 12) });
+      this.app.haptic("medium");
     }
+    this.wardens.forEach((w, i) => {
+      const d = dronePosition(s.time, i), gap = Math.hypot(s.x - d.x, s.z - d.z), mood = droneMood(s.time, i), before = droneMood(s.time - dt, i);
+      if (mood.windup > 0.5 && before.windup <= 0.5 && gap < 9) audio.play("warn", { volume: clamp01(1.2 - gap / 9) });
+      // Dashing clean through one leaves it reeling.
+      if (gap < 0.95 && s.dashRemaining > 0 && !w.dizzy) {
+        w.hit(d.x - s.x, d.z - s.z, 0.8);
+        this.magic.arrive({ x: d.x, y: 0.7, z: d.z });
+        audio.play("clang");
+      }
+      if (event.hurt && Math.hypot(from.x - d.x, from.z - d.z) < 1.4) {
+        w.hit(d.x - from.x, d.z - from.z, 1);
+        this.magic.hurt(from, { x: d.x, y: 0, z: d.z });
+      }
+    });
     if (event.hurt) {
-      this.debris.burst({ x: beforeX, y: 0.8, z: beforeZ, color: 0xd37961, count: 28, speed: 4 });
-      this.shake.kick(0.32, 0.3);
-      this.notification.text = this.state.energy === 3 ? "COURIER RECALLED / RECOVERED CORES RETAINED" : "PATROL CONTACT / JUMP TO EVADE";
-      this.noticeTime = 2;
-      this.app.audio.play("hurt");
+      this.hurtFor = 0.5;
+      this.blink = 2;
+      this.shake.kick(0.34, 0.32);
+      if (s.energy === 3) {
+        this.magic.recall({ x: s.x, y: 0, z: s.z });
+        this.hud.notice("CALLED BACK / THE GARDEN KEEPS ITS LIGHT", 2.2);
+      } else this.hud.notice("JUMP WHEN ITS EYE TURNS RED", 2);
+      audio.play("hurt");
       this.app.haptic("heavy");
     }
+    if (from.y > 0.02 && s.y === 0 && !event.hurt) {
+      this.magic.land(this.hero.position);
+      if (this.inWater(s.x, s.z)) this.magic.ripple(s.x, 0.075, s.z, 2.6, 0.9);
+      this.lastLanding = this.clock;
+      audio.play("land");
+    }
     if (event.won) {
-      this.debris.burst({ x: 0, y: 1.8, z: 0, color: palette.gold, count: 64, speed: 5.5, lifetime: 1.4 });
-      this.beacon.emissiveIntensity = 2;
-      this.showPanels();
-      this.app.audio.play("win");
+      this.wonAt = this.clock;
+      this.magic.win();
+      this.hud.panels();
+      audio.play("win");
+      this.app.haptic("heavy");
     }
-    if (beforeY > 0.02 && this.state.y === 0 && !event.hurt) {
-      this.debris.burst({ x: this.state.x, y: 0.12, z: this.state.z, color: palette.stone, count: 7, speed: 1.4, lifetime: 0.3, size: 0.08 });
-      this.lastLanding = this.state.time;
-      this.app.audio.play("land");
-    }
-    this.shake.update(dt);
-    this.noticeTime = Math.max(0, this.noticeTime - dt);
-    this.notification.alpha = Math.min(1, this.noticeTime * 3);
-    this.sync(dt);
   }
-  private sync(dt: number): void {
-    const s = this.state,
-      t = s.time;
-    this.weather.advance(dt);
+  private placeHero(dt: number): void {
+    const s = this.state, step = this.garden?.ground(s.x, s.z) ?? 0, hero = this.hero;
+    hero.position.set(s.x, s.y > 0.02 ? Math.max(s.y, step) : lerp(hero.position.y > step + 0.3 ? step : hero.position.y, step, dt ? 1 - Math.exp(-dt * 22) : 1), s.z);
+    // Turn with the run and bank into it.
+    if (this.moving > 0.05 || s.dashRemaining > 0) {
+      const want = Math.atan2(s.dashRemaining > 0 ? s.dashX : s.facingX, s.dashRemaining > 0 ? s.dashZ : s.facingZ);
+      let d = want - this.turn;
+      d -= Math.round(d / TAU) * TAU;
+      const go = d * (1 - Math.exp(-dt * 17));
+      this.turn += go;
+      if (dt) this.lean = lerp(this.lean, Math.max(-0.3, Math.min(0.3, (-go / dt) * 0.028)), 1 - Math.exp(-dt * 10));
+    } else {
+      this.lean *= Math.exp(-dt * 9);
+      // Until his first step he looks out of the title and into the game.
+      if (this.started && !s.won && s.facingX === 0 && s.facingZ === 1) this.turn = lerp(this.turn, 0.4, 1 - Math.exp(-dt * 5));
+    }
+    const land = Math.max(0, 1 - (this.clock - this.lastLanding) / 0.24), air = s.y > 0.02 ? Math.min(1, Math.abs(s.vy) / 7) : 0;
+    const stretch = 1 + 0.1 * air - 0.2 * land * land;
+    hero.setScale(1.22 / Math.sqrt(stretch), 1.22 * stretch, 1.22 / Math.sqrt(stretch));
+    const tilt = s.dashRemaining > 0 ? 0.5 : s.y > 0.02 ? -0.02 * s.vy : this.hurtFor > 0 ? -0.35 * this.hurtFor * 2 : 0.13 * this.moving;
+    hero.rotation.set(lerp(hero.rotation.x, tilt, dt ? 1 - Math.exp(-dt * 14) : 1), this.turn, this.lean);
+    const cs = Math.cos(this.turn), sn = Math.sin(this.turn);
+    hero.drag.set(this.pull.x * cs - this.pull.z * sn, 0, this.pull.x * sn + this.pull.z * cs);
+    this.pull.multiplyScalar(Math.exp(-dt * 12));
+  }
+  /** Everything that moves for show. The rules never read any of it. */
+  private animate(dt: number): void {
+    const s = this.state;
+    this.clock += dt;
+    const t = this.clock;
+    // The title shows the garden whole. Then the light goes out of it, and each core gives a part back.
+    for (let i = 0; i < CORES.length; i++) {
+      if (this.flight[i] >= 0) this.flight[i] += dt;
+      const awake = !this.started || s.collected[i];
+      this.life[i] = clamp01(this.life[i] + (awake ? dt / WAKE : this.calm ? -1 : -dt / 1.5));
+    }
+    this.beaconGlow = lerp(this.beaconGlow, s.won || !this.started ? 1 : 0, 1 - Math.exp(-dt * (s.won ? 1.6 : 3)));
+    this.garden.beacon.glow = this.beaconGlow;
+    this.light(dt);
+    this.garden.update(t, dt, this.life);
+    this.land.update(t, dt, this.life);
     this.meadow.focus(s.x, s.z, 2, 1);
-    this.garden(t, s.collected);
-    this.hero.position.set(s.x, s.y, s.z);
-    const landing = Math.max(0, 1 - (t - this.lastLanding) / 0.23);
-    this.hero.setScale(1 + 0.08 * landing, 1 - 0.16 * landing, 1 + 0.08 * landing);
-    this.contact.position.set(s.x, 0.05, s.z);
-    this.contact.setScale(1 + s.y * 0.1);
+
+    if (!this.started) this.turn = -0.62 + 0.05 * Math.sin(t * 0.5);
+    else if (s.won) this.turn += (Math.PI * 0.2 - this.turn) * (1 - Math.exp(-dt * 4));
     this.cheers = Math.max(0, this.cheers - dt);
-    const motion =
-      s.dashRemaining > 0 ? "dash" :
-      s.y > 0.015 ? "jump" :
-      landing > 0.15 ? "land" :
-      this.moving > 0.1 ? "run" :
-      this.cheers > 0 ? "wave" : "idle";
-    const face = s.invulnerable > 0 ? "surprise" : this.cheers > 0 ? "grin" : "bright";
+    this.hurtFor = Math.max(0, this.hurtFor - dt);
+    if (s.won) this.moving = 0;
+    this.placeHero(dt);
+    const landing = t - this.lastLanding < 0.2;
+    const motion = !this.started && t % 9 > 1.2 && t % 9 < 3.6 ? "wave" : this.hurtFor > 0 ? "hurt" : s.dashRemaining > 0 ? "dash" : s.y > 0.015 ? "jump" : this.moving > 0.1 ? "run" : landing ? "land" : this.cheers > 0 || s.won ? "wave" : "idle";
+    const face = this.hurtFor > 0 ? "surprise" : this.cheers > 0 || s.won ? "grin" : "bright";
     this.hero.pose(dt, motion, face, this.weather.wind.x);
-    this.hero.visible = s.invulnerable <= 0 || Math.floor(t * 12) % 2 === 0;
-    for (let i = 0; i < this.cores.length; i++) {
-      this.cores[i].position.y = 1 + Math.sin(t * 2 + i) * 0.16;
-      this.cores[i].rotation.y = t * 0.8 + i;
-    }
-    for (let i = 0; i < this.drones.length; i++) {
-      const p = dronePosition(t, i);
-      this.drones[i].position.set(p.x, 0, p.z);
-      this.drones[i].rotation.y = -t * 0.4 - i * Math.PI;
-    }
-    this.placeCamera();
-    // Thin a crown only where it crosses the sightline to the courier.
-    const cam = this.camera3D;
-    const ortho = cam.projection === "orthographic";
-    const dx = cam.position.x - (ortho ? cam.target.x : s.x);
-    const dz = cam.position.z - (ortho ? cam.target.z : s.z);
-    const h = (3.4 - s.y - 1) / (cam.position.y - (ortho ? cam.target.y : s.y + 1));
-    for (const tree of this.canopies) {
-      const hides = h > 0 && Math.hypot(tree.x - s.x - h * dx, tree.z - s.z - h * dz) < 2.05;
-      for (const crown of tree.crowns) crown.opacity = hides ? 0.18 : 1;
-    }
-    const count = s.collected.filter(Boolean).length;
-    this.status.text = `${String(count).padStart(2, "0")} / 06`;
-    this.objective.text = count === 6 ? "RETURN TO THE CENTRAL BEACON" : "FIND THE SIX GOLDEN SIGNALS";
-    this.energy.text = `COURIER INTEGRITY  /  ${s.energy}`;
-    this.dashFill.scaleX = 1 - s.dashCooldown / SALVAGE_DASH.cooldown;
-    this.dashLabel.text = this.dashText(s.dashCooldown);
-    for (let i = 0; i < this.hullBars.length; i++) this.hullBars[i].visible = i < s.energy;
+    // Flicker after a hit, not through a dash.
+    this.blink = Math.max(0, this.blink - dt);
+    this.hero.visible = s.won || this.blink <= 0 || this.hurtFor > 0.2 || Math.floor(t * 11) % 3 !== 0;
+    this.hero.lanternAt(this.heroLight.position);
+    this.heroLight.intensity = lerp(4.6, 2.2, this.lit);
+    const floor = this.garden.ground(s.x, s.z);
+    this.contact.position.set(s.x, floor + 0.1, s.z);
+    this.contact.setScale(1 + s.y * 0.28 + 0.03 * Math.sin(t * 4));
+    this.contact.visible = this.started && !s.won;
+    this.contact.tint = s.dashCooldown > 0 ? 0x8fa9a4 : 0xffffff;
+
+    this.animateCores(t);
+    this.animateWardens(dt);
+    this.magic.update(t, this.life, this.weather.wind.x);
+    this.fadeCrowns(dt);
+    this.pointOut(t);
   }
-  private placeCamera(): void {
-    const offset = this.shake.offset;
-    const cx = this.state.x * 0.35 + offset.x,
-      cz = this.state.z * 0.35 + offset.z;
-    this.camera3D.target.set(cx, 0.4 + offset.y, cz);
-    this.camera3D.position.set(cx + Math.sin(this.angle) * 24, 20 + offset.y, cz + Math.cos(this.angle) * 24);
+  /** The hour: each core lifts the sun, warms the air and deepens the colour. */
+  private light(dt: number): void {
+    const env = this.environment, k = this.lit, home = this.beaconGlow, wx = this.weather;
+    wx.advance(dt);
+    // Petals here fall from real trees, so the engine's camera-bound blossom layer stays off.
+    const blossom = wx.meshes[2];
+    if (blossom) blossom.visible = false;
+    env.sunIntensity *= lerp(0.5, 1, k) * (1 + 0.08 * home);
+    env.sunColor = mixHex(0xf0b28c, 0xffb375, k);
+    env.ambient = mixHex(0x8298c8, 0xa9bbe2, k);
+    env.groundColor = mixHex(0x5c5a60, 0xa57f58, k);
+    env.ambientIntensity = lerp(0.8, 0.74, k);
+    env.exposure = lerp(1.02, 1.1, k);
+    env.fogColor = mixHex(0xa3a4b8, 0xf5cb9c, k);
+    env.indirectIntensity = lerp(0.42, 0.66, k);
+    this.post.saturation = lerp(0.86, 1.1, k);
+    this.post.contrast = lerp(1.05, 1.1, k);
+    const dim = wx.wind ? this.sky.tint : 0xffffff;
+    this.sky.tint = mixHex(mixHex(0x000000, dim, 0.72), dim, k);
+    this.land.hour(k);
+    this.paper.emissiveIntensity = lerp(0.12, 1.3, k);
+  }
+  private animateCores(t: number): void {
+    const s = this.state;
+    this.cores.forEach((core, i) => {
+      const [x, z] = CORES[i], f = this.flight[i], gone = s.collected[i];
+      core.beam.show(gone ? clamp01(1 - f * 1.4) * 1 : this.started ? 0.62 + 0.14 * Math.sin(t * 2 + i) : 0, gone ? 1 + f * 2 : 1);
+      core.mark.visible = !gone && this.started;
+      core.mark.setScale(1 + 0.045 * Math.sin(t * 3 + i));
+      core.light.intensity = gone || !this.started ? 0 : 7 + 1.4 * Math.sin(t * 3 + i);
+      core.light.visible = core.light.intensity > 0;
+      core.stone.rotation.y = t * 1.1 + i;
+      core.hoops[0].rotation.set(t * 0.9 + i, 0.4, t * 0.5);
+      core.hoops[1].rotation.set(0.7, t * 0.7 + i * 2, -t * 0.6);
+      const size = this.glide;
+      if (!gone && this.started) {
+        core.root.setPosition(x, 1.18 + Math.sin(t * 2 + i) * 0.13, z).setScale(1.12);
+        core.root.visible = true;
+        return;
+      }
+      // Rise, follow the channel home, then take a place in the ring round the crystal.
+      this.garden.orbit(i, t, size);
+      if (gone && f < 1.9) {
+        const rise = smooth(0, 0.55, f), go = smooth(0.5, 1.9, f), arc = Math.sin(go * Math.PI) * 1.3;
+        core.root.setPosition(lerp(x, size.x, go), lerp(1.18 + rise * 2.1, size.y, go) + arc, lerp(z, size.z, go)).setScale(lerp(1.12 + 0.5 * Math.sin(rise * Math.PI), 0.55, go));
+        if (Math.floor(f * 40) !== Math.floor((f - 1 / 60) * 40)) this.magic.trail(core.root.position);
+      } else {
+        if (gone && f < 1.95) this.magic.arrive(size);
+        core.root.setPosition(size.x, size.y, size.z).setScale(0.55);
+      }
+      core.root.visible = true;
+    });
+  }
+  private animateWardens(dt: number): void {
+    const s = this.state, t = s.time, still = !this.started, friendly = s.won || still ? 1 : 0;
+    this.wardens.forEach((w, i) => {
+      const p = dronePosition(t, i), ahead = dronePosition(t + 0.05, i), later = dronePosition(t + 0.3, i), mood = droneMood(t, i);
+      const yaw = Math.atan2(ahead.x - p.x, ahead.z - p.z), next = Math.atan2(later.x - ahead.x, later.z - ahead.z);
+      let bend = next - yaw;
+      bend -= Math.round(bend / TAU) * TAU;
+      w.setPosition(p.x, this.garden.ground(p.x, p.z) + (this.inWater(p.x, p.z) ? 0.03 : 0), p.z);
+      w.rotation.y = yaw;
+      const gx = s.x - p.x, gz = s.z - p.z, gap = Math.hypot(gx, gz), cs = Math.cos(yaw), sn = Math.sin(yaw);
+      this.point.set((gx * cs - gz * sn) / Math.max(1, gap), 0, 0);
+      w.pose(this.clock, dt, {
+        windup: mood.windup, charge: mood.charge, alert: clamp01(1.25 - gap / 7), friendly, heading: bend / 0.3,
+        look: { x: this.point.x, y: s.y > 0.4 && gap < 4 ? 0.9 : 0.1 },
+      });
+      if (dt > 0 && mood.charge > 0.55 && !friendly && Math.floor(this.clock * 24) !== Math.floor((this.clock - dt) * 24)) {
+        const l = Math.hypot(ahead.x - p.x, ahead.z - p.z) || 1;
+        this.magic.rush({ x: p.x, y: 0, z: p.z }, (ahead.x - p.x) / l, (ahead.z - p.z) / l);
+      }
+      const heat = Math.max(mood.windup, mood.charge);
+      this.trails[i].forEach((m, j) => {
+        const a = dronePosition(t + 0.32 + j * 0.17, i), b = dronePosition(t + 0.37 + j * 0.17, i), far = Math.hypot(a.x - p.x, a.z - p.z);
+        m.visible = !friendly && far > 0.95;
+        if (!m.visible) return;
+        m.setPosition(a.x, this.garden.ground(a.x, a.z) + 0.095, a.z);
+        m.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+        const beat = 0.5 + 0.5 * Math.sin(this.clock * 9 - j * 0.9);
+        m.setScale((0.62 + 0.5 * heat + 0.16 * beat * heat) * (1 - j * 0.055));
+        m.tint = mixHex(0x8a5a48, 0xffffff, 0.35 + 0.65 * heat * (0.6 + 0.4 * beat));
+      });
+    });
+  }
+  /** Thin a crown only where it crosses the sightline to the courier. */
+  private fadeCrowns(dt: number): void {
+    const s = this.state, cam = this.camera3D, ortho = cam.projection === "orthographic";
+    const dx = cam.position.x - (ortho ? cam.target.x : s.x), dz = cam.position.z - (ortho ? cam.target.z : s.z);
+    const rise = Math.max(0.1, cam.position.y - (ortho ? cam.target.y : s.y + 1.1));
+    // The sightline passes the crown's skirt, middle and top at different spots.
+    const crosses = (x: number, z: number) => CROWN.some(([y, r]) => {
+      const h = (y - s.y - 1.1) / rise;
+      return h > 0 && Math.hypot(x - s.x - h * dx, z - s.z - h * dz) < r;
+    });
+    for (const tree of this.garden.canopies) {
+      const hides = this.started && !s.won && crosses(tree.x, tree.z);
+      const goal = hides ? 0 : 1, next = lerp(tree.fade, goal, 1 - Math.exp(-dt * 9));
+      tree.fade = Math.abs(next - goal) < 0.01 ? goal : next;
+      for (const crown of tree.crowns) crown.opacity = tree.fade;
+    }
+  }
+  /** Chevrons at the edge of the screen for cores out of view; for the beacon once all are home. */
+  private pointOut(t: number): void {
+    const s = this.state, on = this.started && !s.won && !this.exploring, all = s.collected.every(Boolean), pulse = 0.5 + 0.5 * Math.sin(t * 4);
+    const cam = this.camera3D;
+    CORES.forEach(([x, z], i) => {
+      const show = on && (all ? i === 0 : !s.collected[i]);
+      if (!show) return this.hud.point(i, null, 0);
+      this.point.set(all ? 0 : x, 1, all ? 0 : z);
+      const p = cam.project(this.point, this.width, this.height);
+      this.hud.point(i, p, pulse);
+    });
+  }
+  private placeCamera(dt: number): void {
+    const s = this.state, cam = this.camera3D, o = this.shake.offset, calm = this.calm, t = this.clock;
+    // Follow: most of the way with the courier, a little ahead of where he runs.
+    const ease = dt ? 1 - Math.exp(-dt * 4.2) : 1, look = calm ? 0 : 0.2;
+    this.focus.x = lerp(this.focus.x, s.x * 0.8 + this.speed.x * look, ease);
+    this.focus.z = lerp(this.focus.z, s.z * 0.8 + this.speed.z * look - 0.5, ease);
+    this.push = Math.max(0, this.push - dt / 1.6);
+    if (this.started) this.arrive = Math.min(1, this.arrive + dt / 1.9);
+    const near = calm ? 0 : Math.sin(Math.PI * this.push) * 1.7;
+    let back = BACK - near, high = HIGH - near * 0.75, yaw = this.angle, tx = this.focus.x, ty = 0.9, tz = this.focus.z, fov = 42;
+    if (s.won) {
+      // A low, slow look at the beacon and the garden it has woken.
+      const k = smooth(0, 3.2, t - this.wonAt), home = Math.round(yaw / TAU) * TAU + (calm ? 0 : 0.2 * Math.sin((t - this.wonAt) * 0.16));
+      // Down the axis of the gate, between the trees.
+      yaw = lerp(yaw, home, k);
+      back = lerp(back, 14.6, k);
+      high = lerp(high, 5.2, k);
+      tx = lerp(tx, 0, k);
+      tz = lerp(tz, 0, k);
+      ty = lerp(ty, 1.75, k);
+      fov = lerp(fov, 50, k);
+    }
+    let px = tx + Math.sin(yaw) * back, py = high, pz = tz + Math.cos(yaw) * back;
+    if (cam.projection === "orthographic") {
+      cam.orthoHeight = 17.5 - near;
+      cam.orthoWidth = 27;
+      py = 18;
+      px = tx + Math.sin(yaw) * 22;
+      pz = tz + Math.cos(yaw) * 22;
+    } else if (this.arrive < 1) {
+      // The title stands at the water's edge, at the courier's height, and looks across to the sun.
+      const k = smooth(0, 1, this.arrive), d = calm ? 0 : t * 0.16;
+      px = lerp(TITLE.eye[0] + 0.35 * Math.sin(d), px, k);
+      py = lerp(TITLE.eye[1] + 0.12 * Math.sin(d * 1.3), py, k);
+      pz = lerp(TITLE.eye[2] + 0.2 * Math.cos(d), pz, k);
+      tx = lerp(TITLE.at[0], tx, k);
+      ty = lerp(TITLE.at[1], ty, k);
+      tz = lerp(TITLE.at[2], tz, k);
+      fov = lerp(TITLE.fov, fov, k);
+    }
+    cam.fov = fov;
+    cam.target.set(tx + o.x, ty + o.y, tz + o.z);
+    cam.position.set(px + o.x, py + o.y, pz + o.z);
   }
 }
+const TITLE = { eye: [-2.7, 2.5, 13.6], at: [-3.3, 2.75, 3.6], fov: 46 } as const;
+/** Heights and radii of a garden tree's crown, for the sightline test. */
+const CROWN = [[2.9, 2.2], [4, 2.6], [5.1, 2.1]] as const;
+/** What each core wakes. */
+const SPRINGS = ["THE WEST TREE FLOWERS", "THE EAST TREE FLOWERS", "THE SUNSET TREE FLOWERS", "THE GARDEN TREE FLOWERS", "THE FALLS RUN AGAIN", "THE HEART SPRING WAKES"];
+/** A pentatonic climb: six cores make a phrase. */
+const SCALE = [0, 2, 4, 7, 9, 12];
+
 export default async function main(app: App): Promise<void> {
   app.input.map({
     left: ["KeyA", "ArrowLeft", "GamepadLeftStickLeft"],
@@ -1020,33 +651,23 @@ export default async function main(app: App): Promise<void> {
     weather: ["KeyG"],
     view: ["KeyV"],
   });
-  app.audio.defineSfx("collect", {
-    wave: "sine",
-    freq: 680,
-    freqEnd: 1200,
-    duration: 0.18,
-    volume: 0.25,
-  });
-  app.audio.defineSfx("hurt", {
-    wave: "triangle",
-    freq: 180,
-    freqEnd: 70,
-    duration: 0.2,
-    volume: 0.2,
-  });
-  app.audio.defineSfx("land", { wave: "triangle", freq: 95, freqEnd: 50, duration: 0.06, volume: 0.09 });
-  app.audio.defineSfx("dash", { wave: "sine", freq: 100, freqEnd: 540, duration: 0.15, volume: 0.18 });
-  app.audio.defineSfx("win", {
-    wave: "sine",
-    freq: 520,
-    freqEnd: 1100,
-    duration: 0.6,
-    volume: 0.3,
-  });
+  const { audio } = app;
+  audio.defineSfx("collect", { wave: "sine", freq: 523, freqEnd: 1046, duration: 0.32, volume: 0.24 });
+  audio.defineSfx("bloom", { wave: "triangle", freq: 262, freqEnd: 392, duration: 1.1, volume: 0.13 });
+  audio.defineSfx("hurt", { wave: "triangle", freq: 180, freqEnd: 70, duration: 0.2, volume: 0.2 });
+  audio.defineSfx("land", { wave: "triangle", freq: 95, freqEnd: 50, duration: 0.06, volume: 0.09 });
+  audio.defineSfx("jump", { wave: "sine", freq: 240, freqEnd: 420, duration: 0.12, volume: 0.08 });
+  audio.defineSfx("dash", { wave: "sine", freq: 100, freqEnd: 540, duration: 0.15, volume: 0.18 });
+  audio.defineSfx("win", { wave: "sine", freq: 520, freqEnd: 1100, duration: 0.6, volume: 0.3 });
+  audio.defineSfx("step", { wave: "triangle", freq: 130, freqEnd: 80, duration: 0.03, volume: 0.03 });
+  audio.defineSfx("splash", { wave: "sine", freq: 760, freqEnd: 320, duration: 0.09, volume: 0.05 });
+  audio.defineSfx("warn", { wave: "triangle", freq: 330, freqEnd: 520, duration: 0.28, volume: 0.11 });
+  audio.defineSfx("clang", { wave: "triangle", freq: 880, freqEnd: 410, duration: 0.18, volume: 0.13 });
+  audio.defineSfx("fade", { wave: "sine", freq: 392, freqEnd: 130, duration: 1.2, volume: 0.12 });
   const play = () => app.scenes.change(new SalvageScene());
   if (
     typeof document !== "undefined" &&
-    (new URLSearchParams(location.search).get("studio") === "1" || document.documentElement.hasAttribute("data-courier-studio"))
+    (query().get("studio") === "1" || document.documentElement.hasAttribute("data-courier-studio"))
   ) {
     app.scenes.change(new CourierStudio(play));
   } else play();

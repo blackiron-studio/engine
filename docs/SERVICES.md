@@ -76,9 +76,11 @@ const result = await channel.call("build", { kind: "refinery" }); // request/rep
 - **`Channel`** (client) reconnects with exponential backoff, asks for the URL again on each
   attempt so a token can be renewed, queues sends while down (64 by default), and runs a
   heartbeat that measures `latency`, keeps `clock` (the server's clock) and notices a
-  connection that died silently.
+  connection that died silently. An attempt that has not connected after `connectTimeoutMs`
+  (15 seconds) is given up and retried.
 - **`Peer`** (server) wraps one accepted socket with the same `send` / `on` / `call` /
-  `handle`, so either side can call the other.
+  `handle`, so either side can call the other. A client message longer than `maxMessageLength`
+  (1 MiB of characters) closes the connection with code 1009; raise it if yours are larger.
 - **`ClockSync`**, **`SnapshotBuffer`** (draw a moment in the past, blended between server
   states) and **`InputBuffer`** (replay unconfirmed inputs over an authoritative state) are
   plain data structures with no connection attached.

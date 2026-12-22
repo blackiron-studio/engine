@@ -1,61 +1,38 @@
-import { Rng } from "@blackiron-studio/engine/core";
 // Sentry Yard's play scene: draws the yard simulation and feeds it input. Mouse and right
 // stick aim (twin-stick, with aim assist on the stick), the cursor picks the ground on the
-// height map so shots rise onto raised pads, grenades show their arc before they leave the
-// hand, fog of war and each turret's sight cone tint the cells, and every hit has a spark,
-// a sound and, for the big ones, a hit-stop and a shake. Shots are travelling tracer beams,
-// bolts leave trails and carry a light, sparks streak along their flight, flashes light the
-// yard, and hits leave marks on the walls and floor.
+// height map so shots rise onto raised pads, and grenades show their arc before they leave the
+// hand. `YardSet` is the stage and its light, `HeroView` and `SentryView` the figures,
+// `YardEffects` what shots and blasts look like; this file turns the simulation's events into
+// calls on them, with sound, a hit-stop and a shake for the big ones.
 //
 // On a touch screen (a phone, a tablet) the left thumb moves and the right thumb aims and
 // fires on two virtual sticks, with aim assist as on a controller; the HUD moves to the top
 // edge, clear of the thumbs, and carries buttons for the grenade, reload, weapon and pause.
 
 import { AimAssist, TwinStickAim, pickGround, screenDirToWorld } from "@blackiron-studio/engine/combat";
-import { Heading } from "@blackiron-studio/engine/core";
+import { Rng } from "@blackiron-studio/engine/core";
 import type { DrawContext } from "@blackiron-studio/engine/scene";
-import { AnimatedSprite, Anchor, Beams, Button, Decals, IsoTileMap, Label, LightLayer, LightPool, Node2D, Scene, Sprite, SpritePool, Trails, VirtualSticks } from "@blackiron-studio/engine/scene";
+import { type AnimatedSprite, Anchor, type Beams, Button, type Decals, type IsoTileMap, Label, type LightPool, Node2D, Scene, Sprite, SpritePool, type Trails, VirtualSticks } from "@blackiron-studio/engine/scene";
 import { PauseScene } from "@blackiron-studio/engine/shell";
-import { CELL, TILE } from "../art.ts";
-import { UI_FONT, title } from "../main.ts";
-import { shell } from "../shell.ts";
-import { BARREL, CHEST, CRATE, CRATE_SPLIT, type Controls, type Fx, GRENADE_BLAST, PAD, type Sentry, WALL, Yard, type YardSave, levelsOf } from "../yard.ts";
-import { ISO_TILES } from "./look.ts";
+import "../art.ts";
+import { tileAt } from "../art/layout.ts";
+import { title } from "../main.ts";
+import { UI_FONT, shell } from "../shell.ts";
+import { CELL, TILE } from "../units.ts";
+import { BARREL, CHEST, CRATE, CRATE_SPLIT, type Controls, type Fx, GRENADE_BLAST, OIL, type Sentry, Yard, type YardSave, levelsOf } from "../yard.ts";
+import { HeroView, SentryView } from "./actors.ts";
+import { YardEffects } from "./effects.ts";
+import { type Box, Hud, panel } from "./hud.ts";
+import { ZOOM, grade } from "./mood.ts";
+import { Cone, ConeStain, YardSet } from "./set.ts";
 
-const FOG_HIDDEN = 0x262d35;
-const FOG_SEEN = 0x77818d;
-const CONE = 0xff9a7a;
-const CONE_ALERT = 0xff5a46;
-const INK = 0x0c1116;
-/** Ambient light: a little cool and dim, so flashes can brighten; post brightness gives the level back. */
-const AMBIENT = 0xb0b6c4;
-const BRIGHTNESS = 1.34;
-
-const mulTint = (a: number, b: number): number => {
-  const r = (((a >> 16) & 255) * ((b >> 16) & 255)) / 255;
-  const g = (((a >> 8) & 255) * ((b >> 8) & 255)) / 255;
-  const bl = ((a & 255) * (b & 255)) / 255;
-  return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(bl);
-};
-const mixTint = (a: number, b: number, t: number): number => {
-  const ch = (s: number) => Math.round(((a >> s) & 255) + ((((b >> s) & 255) - ((a >> s) & 255)) * t));
-  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
-};
-
-/** Seconds for a half turn: the operative's body follows the aim quickly; sentries swing slower. */
-const HERO_TURN = 0.12;
-const SENTRY_TURN = 0.3;
+const INK = 0x070b10;
 /** World units the muzzle flash sits in front of the figure, so it sorts over the body. */
 const MUZZLE_FORWARD = 4;
 /** How far out the aiming thumb is pushed, 0..1, before it fires. */
 const TOUCH_FIRE = 0.6;
-
-interface Box {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+/** A sentry's sight, as the simulation tests it. */
+const SENTRY_RANGE = 300, SENTRY_FOV = 1.7, SENTRY_EYE = 18;
 
 interface Pop {
   label: Label;
@@ -65,21 +42,19 @@ interface Pop {
 export class PlayScene extends Scene {
   private readonly effectRng = new Rng("yard-effects");
   readonly yard: Yard;
-  private map!: IsoTileMap;
-  private hero!: AnimatedSprite;
-  private heroShadow!: Sprite;
-  private readonly sentrySprites = new Map<number, { body: AnimatedSprite; shadow: Sprite }>();
-  private readonly barrels = new Map<number, Sprite[]>();
-  private fx!: SpritePool;
-  private smoke!: SpritePool;
-  private debris!: SpritePool;
+  private set!: YardSet;
+  private effects!: YardEffects;
+  private figure!: HeroView;
+  private readonly sentryViews = new Map<number, SentryView>();
+  /** Each sentry's sight on the ground, and the operative's own lamp. */
+  private readonly cones = new Map<number, Cone>();
+  private torch!: Cone;
   private bolts!: SpritePool;
   private nades!: SpritePool;
   private arc!: SpritePool;
-  private beams!: Beams;
-  private trails!: Trails;
-  private decals!: Decals;
-  private lights!: LightPool;
+  private readonly known = new Set<number>();
+  /** Seconds until a damaged sentry next spits sparks. */
+  private readonly fizz = new Map<number, number>();
   private reticle!: Sprite;
   private lock!: Sprite;
   private blastRing!: Sprite;
@@ -87,16 +62,19 @@ export class PlayScene extends Scene {
   private readonly aim = new TwinStickAim({ deadzone: 0.3 });
   private readonly assist = new AimAssist<Sentry>({ cone: 0.24, strength: 0.55, range: 380 });
   private readonly cameraGround = { x: 0, y: 0, z: 0 };
-  private tints = new Uint32Array(0);
-  private cone = new Uint8Array(0);
-  private coneScratch = new Uint8Array(0);
-  private moving = false;
+  private readonly walked = { x: 0, y: 0 };
+  /** The last hit on a sentry, for the HUD's mark. */
+  hitMark = 0;
+  hitKill = false;
+  readonly hitAt = { x: 0, y: 0, z: 0 };
   private aimingGrenade = false;
   private grenadeTarget = { x: 0, y: 0 };
   private wantWeapon: number | undefined;
   private wantReload = false;
   private hurtFlash = 0;
   private ended = false;
+  /** Seconds until the end card, once it is over. */
+  private endIn = 0;
   private hud!: Hud;
   /** Touch screens: the two sticks, the fingers already seen, and the one holding the grenade button. */
   private sticks: VirtualSticks | null = null;
@@ -110,80 +88,76 @@ export class PlayScene extends Scene {
 
   override ready(): void {
     this.name = "play";
-    this.background = 0x1b2128;
-    this.post.bloom = 0.24;
-    this.post.bloomThreshold = 0.78;
-    this.post.vignette = 0.24;
-    this.post.brightness = BRIGHTNESS;
-    const y = this.yard;
-    this.map = this.world.add(new IsoTileMap({ data: y.map, elevation: (c, r) => levelsOf(y.map.get(c, r)), tile: TILE, tiles: ISO_TILES, faces: { left: "wall.left", right: "wall.right" } }));
-    this.decals = this.world.add(new Decals({ capacity: 180, cell: CELL, seed: 17 }));
-    this.tints = new Uint32Array(y.cols * y.rows).fill(0xffffffff);
-    this.cone = new Uint8Array(y.cols * y.rows);
-    this.coneScratch = new Uint8Array(y.cols * y.rows);
-    for (let r = 0; r < y.rows; r++) for (let c = 0; c < y.cols; c++) if (y.map.get(c, r) === BARREL) this.addBarrel(c, r);
+    grade(this);
+    const y = this.yard, calm = this.app.accessibility.reducedMotion;
+    this.set = new YardSet(this, y.map, calm);
+    this.effects = new YardEffects(this.set, this, (x, yy) => y.heightAt(x, yy), calm);
+    this.effects.aged(y, (c, r) => tileAt(c, r) === BARREL && y.map.get(c, r) === OIL);
 
     for (const s of y.sentries) {
-      const shadow = this.ground("contact", s.x, s.y, s.z, 0.75);
-      const body = this.world.add(new AnimatedSprite(s.state === "dead" ? "sentry.dead" : "sentry.idle", s.x, s.y));
-      body.z = s.z;
-      body.turn = new Heading({ angle: s.facing, halfTurn: SENTRY_TURN });
-      body.heading = s.facing;
-      this.sentrySprites.set(s.id, { body, shadow });
+      this.sentryViews.set(s.id, new SentryView(this.set, this.world, s.x, s.y, s.z, s.facing, s.state === "dead"));
+      const cone = this.set.layer.add(new Cone(y.grid, 26, 15));
+      cone.rim = 0.55;
+      cone.visible = false;
+      this.world.add(new ConeStain(cone));
+      this.cones.set(s.id, cone);
     }
-    this.heroShadow = this.ground("contact", y.player.x, y.player.y, 0, 0.62);
-    this.hero = this.world.add(new AnimatedSprite("op.idle", y.player.x, y.player.y));
-    // The body lags the aim a little but catches up fast past 70°, so it never fires backwards.
-    this.hero.turn = new Heading({ angle: y.player.aim, halfTurn: HERO_TURN, catchUp: 1.2, catchUpHalfTurn: 0.07 });
-    this.hero.heading = y.player.aim;
+    this.figure = new HeroView(this.set, this.world, y.player.x, y.player.y, y.player.aim);
+    this.torch = this.set.layer.add(new Cone(y.grid, 18, 12));
+    this.torch.tint = 0xcfe4ff;
+    this.torch.strength = 0.42;
 
-    this.debris = this.world.add(new SpritePool({ capacity: 160, sprite: "chip", gravityZ: -520, floor: "bounce", smooth: true }));
-    this.smoke = this.world.add(new SpritePool({ capacity: 96, sprite: "smoke", gravityZ: 26, smooth: true }));
-    this.fx = this.world.add(new SpritePool({ capacity: 640, sprite: "spark", additive: true, smooth: true, gravityZ: -160 }));
-    this.bolts = this.world.add(new SpritePool({ capacity: 96, sprite: "bolt.streak", additive: true, smooth: true, align: "velocity", stretch: 0.0022 }));
-    this.trails = this.world.add(new Trails({ capacity: 96, time: 0.16, width: 5, endWidth: 0.6, color: 0xffb4a4, endColor: 0xff3a2a, alpha: 0.9, endAlpha: 0, minStep: 3 }));
-    this.beams = this.world.add(new Beams({ capacity: 96, segment: 20 }));
+    this.bolts = this.world.add(new SpritePool({ capacity: 96, sprite: "bolt.streak", additive: true, smooth: true, align: "velocity", stretch: 0.0016 }));
     this.nades = this.world.add(new SpritePool({ capacity: 8, sprite: "grenade", smooth: true, shadow: true }));
     this.arc = this.world.add(new SpritePool({ capacity: 80, sprite: "dot", additive: true, smooth: true }));
 
     this.reticle = this.world.add(new Sprite("reticle", 0, 0));
     this.reticle.depthBias = 40;
+    this.reticle.smooth = this.reticle.emissive = true;
     this.lock = this.world.add(new Sprite("lock", 0, 0));
     this.lock.visible = false;
     this.lock.depthBias = -2;
+    this.lock.smooth = this.lock.emissive = true;
     this.blastRing = this.world.add(new Sprite("blast.ring", 0, 0));
     this.blastRing.visible = false;
     this.blastRing.depthBias = -2;
+    this.blastRing.smooth = this.blastRing.emissive = true;
     this.blastRing.scaleX = this.blastRing.scaleY = GRENADE_BLAST.radius / 48;
 
-    this.camera.projection = { kind: "isometric", tile: { w: TILE.w, h: TILE.h } };
-    this.camera.zoom = 1.3;
+    this.camera.zoom = ZOOM;
     Object.assign(this.cameraGround, { x: y.player.x, y: y.player.y, z: 0 });
     this.camera.follow(this.cameraGround, 6);
 
-    // Last in the world, as light layers go: flashes and the bolts' glow.
-    this.lights = this.world.add(new LightLayer(AMBIENT)).add(new LightPool({ capacity: 24 }));
-
     this.hud = this.ui.add(new Hud(this));
     this.syncTouch();
-    this.retint(true);
+    this.refog(true);
     this.app.audio.setMood("yard", { crossfade: 1 });
   }
 
-  /** A projected decal on the ground at height z. */
-  private ground(sprite: string, x: number, y: number, z: number, scale = 1): Sprite {
-    const s = this.world.add(new Sprite(sprite, x, y));
-    s.z = z;
-    s.depthBias = -1;
-    s.scaleX = s.scaleY = scale;
-    return s;
+  // What the stage holds, by the names the rest of the scene uses.
+  get map(): IsoTileMap {
+    return this.set.map;
   }
-
-  private addBarrel(c: number, r: number): void {
-    const [x, y] = [(c + 0.5) * CELL, (r + 0.5) * CELL];
-    const shadow = this.ground("contact", x, y, 0, 0.7);
-    const body = this.world.add(new Sprite("barrel", x, y));
-    this.barrels.set(r * this.yard.cols + c, [body, shadow]);
+  get hero(): AnimatedSprite {
+    return this.figure.body;
+  }
+  get barrels(): Map<number, Node2D[]> {
+    return this.set.barrels;
+  }
+  get lights(): LightPool {
+    return this.set.pool;
+  }
+  get fx(): SpritePool {
+    return this.effects.fx;
+  }
+  get beams(): Beams {
+    return this.effects.beams;
+  }
+  get trails(): Trails {
+    return this.effects.trails;
+  }
+  get decals(): Decals {
+    return this.effects.decals;
   }
 
   // ----------------------------------------------------------------------------- input
@@ -337,24 +311,39 @@ export class PlayScene extends Scene {
 
   override update(dt: number): void {
     const y = this.yard;
-    if (!this.ended) {
-      const before = { x: y.player.x, y: y.player.y };
-      y.step(dt, this.readControls());
-      const moved = Math.hypot(y.player.x - before.x, y.player.y - before.y);
-      this.moving = moved > 0.01;
-      // Stride with the ground covered.
-      this.hero.speed = this.moving && dt > 0 ? Math.min(1.6, Math.max(0.5, moved / dt / 130)) : 1;
-    } else {
-      y.step(dt, { moveX: 0, moveY: 0, aim: y.player.aim, fire: false });
+    const before = { x: y.player.x, y: y.player.y };
+    y.step(dt, this.ended ? { moveX: 0, moveY: 0, aim: y.player.aim, fire: false } : this.readControls());
+    if (dt > 0) {
+      this.walked.x = (y.player.x - before.x) / dt;
+      this.walked.y = (y.player.y - before.y) / dt;
     }
     this.drain();
-    this.syncActors();
+    this.effects.update(dt);
+    this.set.weather(dt);
+    this.syncActors(dt);
     this.syncAim();
-    this.retint(false);
+    this.refog(false);
     this.updatePops(dt);
-    this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
-    Object.assign(this.cameraGround, { x: y.player.x, y: y.player.y, z: y.player.z });
-    if (!this.ended && (y.cleared || !y.alive)) this.finish(y.cleared);
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.2);
+    this.hitMark = Math.max(0, this.hitMark - dt * 6);
+    this.look(dt);
+    // The last blow gets a moment to land before the card.
+    if (!this.ended && (y.cleared || !y.alive)) {
+      this.ended = true;
+      this.endIn = 0.9;
+    }
+    if (this.endIn > 0 && (this.endIn -= dt) <= 0) this.finish(y.cleared && y.alive);
+  }
+
+  /** The camera leans a little toward the aim, so there is more to see where the gun points. */
+  private look(dt: number): void {
+    const p = this.yard.player, lean = this.ended || this.app.accessibility.reducedMotion ? 0 : 30, k = Math.min(1, dt * 3);
+    const x = p.x + Math.cos(p.aim) * lean, yy = p.y + Math.sin(p.aim) * lean, g = this.cameraGround;
+    // Follow the body at once and ease only the lean.
+    const dx = this.walked.x * dt, dy = this.walked.y * dt;
+    g.x += dx + (x - g.x - dx) * k;
+    g.y += dy + (yy - g.y - dy) * k;
+    g.z = p.z;
   }
 
   /** Turn the simulation's events into sparks, sounds, decals and shakes. */
@@ -368,26 +357,18 @@ export class PlayScene extends Scene {
           this.tracer(f);
           break;
         case "blast": {
-          this.explosion(f.x, f.y, f.z, f.radius);
+          this.effects.explosion(f.x, f.y, f.z, f.radius);
           audio.play("boom");
-          this.camera.shake(f.radius > 80 ? 7 : 4, 0.35);
+          this.camera.shake(f.radius > 80 ? 8 : 4, 0.4);
           this.hitStop(f.radius > 80 ? 0.045 : 0.02);
           this.app.haptic("heavy");
           break;
         }
         case "tile": {
-          this.map.set(f.col, f.row, f.to);
-          this.map.setElevation(f.col, f.row, levelsOf(f.to));
-          const [x, yy] = [(f.col + 0.5) * CELL, (f.row + 0.5) * CELL];
-          const top = levelsOf(f.from) * TILE.rise;
-          if (f.from === BARREL) {
-            for (const s of this.barrels.get(f.row * y.cols + f.col) ?? []) s.destroy();
-            this.barrels.delete(f.row * y.cols + f.col);
-          }
+          this.set.setTile(f.col, f.row, f.from, f.to);
           if (f.destroyed) this.decals.freeCell(f.col, f.row);
           const wood = f.from === CRATE || f.from === CRATE_SPLIT;
-          this.burst(x, yy, Math.max(4, top * 0.6), f.destroyed ? 18 : 6, wood ? "splinter" : "chip", 130);
-          if (f.destroyed && f.from !== BARREL) this.puff(x, yy, top * 0.5, 4);
+          if (f.from !== BARREL) this.effects.crumble((f.col + 0.5) * CELL, (f.row + 0.5) * CELL, levelsOf(f.from) * TILE.rise, wood, f.destroyed);
           audio.play(f.destroyed ? "smash" : "crack");
           break;
         }
@@ -396,13 +377,22 @@ export class PlayScene extends Scene {
           if (f.target === "operative") {
             this.hurtFlash = Math.min(1, this.hurtFlash + 0.45);
             this.camera.shake(2.5, 0.15);
+            this.figure.hurt();
             audio.play("hurt");
-          } else if (f.killed) {
+          } else {
+            this.hitMark = 1;
+            this.hitKill = f.killed;
+            Object.assign(this.hitAt, { x: f.x, y: f.y, z: f.z + 6 });
+          }
+          if (f.target === "sentry" && f.killed) {
+            const s = this.nearest(f.x, f.y);
+            this.sentryViews.get(s.id)?.wreck();
+            this.effects.burn(s.x, s.y, s.z + 12, 7, 0.65);
             this.hitStop(0.07);
             audio.play("kill");
             this.pop("DOWN", f.x, f.y, f.z + 16, 0xffb547);
             shell.saves?.autosave({ yard: y.save(), cleared: 0 });
-          } else audio.play("ping");
+          } else if (f.target === "sentry") audio.play("ping");
           break;
         }
         case "spotted": {
@@ -423,9 +413,13 @@ export class PlayScene extends Scene {
           audio.play("clink");
           break;
         case "bolt":
+          if (!this.known.has(f.id)) {
+            this.known.add(f.id);
+            this.boltFired(f);
+          }
           if (y.fog.sees(f.x, f.y)) {
             this.trails.push(f.id, f.x, f.y, f.z);
-            this.lights.track(f.id, f.x, f.y, f.z, { color: 0xff5a3a, radius: 58, intensity: 0.9, fade: 0.08 });
+            this.lights.track(f.id, f.x, f.y, f.z, { color: 0xff5a3a, radius: 92, intensity: 0.95, fade: 0.1 });
           }
           break;
         case "empty":
@@ -437,12 +431,12 @@ export class PlayScene extends Scene {
         if (!muzzles.has(key)) {
           muzzles.add(key);
           const [mx, my, mz] = this.heroMuzzle() ?? [f.x0, f.y0, f.z + 2];
-          this.fx.spawn({ sprite: "muzzle", x: mx, y: my, z: mz, life: 0.05, scale: f.weapon === "shotgun" ? 1.4 : 1 });
-          this.lights.flash(f.x0, f.y0, f.z + 4, { color: 0xffc27a, radius: f.weapon === "shotgun" ? 150 : 105, intensity: 1, life: f.weapon === "shotgun" ? 0.09 : 0.05 });
+          this.effects.muzzle([mx, my, mz], y.player.aim, this.camera.screenAngle(Math.cos(y.player.aim), Math.sin(y.player.aim), 0), f.weapon === "shotgun");
+          this.figure.fire();
           audio.play(f.weapon);
           this.camera.shake(f.weapon === "shotgun" ? 2.2 : 0.6, 0.08);
         }
-      } else if (f.kind === "shot") audio.play("zap");
+      }
     }
   }
 
@@ -452,66 +446,25 @@ export class PlayScene extends Scene {
   }
 
   private tracer(f: Extract<Fx, { kind: "shot" }>): void {
-    const bolt = f.weapon === "bolt";
-    if (!bolt) {
-      // A travelling tracer: a short bright section that leaves the barrel and reaches the hit.
-      const shotgun = f.weapon === "shotgun";
-      // The sim fires from the body; the tracer leaves the painted barrel.
-      const [x0, y0, z0] = this.heroMuzzle() ?? [f.x0, f.y0, f.z];
-      this.beams.spawn(x0, y0, z0, f.x1, f.y1, f.z1, shotgun
-        ? { speed: 2100, head: 34, width: 1.5, color: 0xffe9b8, glow: 0xff9a3a, glowWidth: 3, glowAlpha: 0.4 }
-        : { speed: 2600, head: 88, width: 2.2, color: 0xfff3d0, glow: 0xffa040, glowWidth: 3.2, glowAlpha: 0.5 });
-    }
-    if (f.hit === "none") return;
-    const back = Math.atan2(f.y0 - f.y1, f.x0 - f.x1);
-    const sparks = f.hit === "sentry" ? 8 : f.hit === "operative" ? 3 : 5;
-    for (let i = 0; i < sparks; i++) {
-      const a = back + (this.effectRng.next() - 0.5) * 1.8;
-      const v = 60 + this.effectRng.next() * 110;
-      this.fx.spawn({ sprite: bolt ? "bolt.streak" : "spark.streak", x: f.x1, y: f.y1, z: f.z1, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 30 + this.effectRng.next() * 70, life: 0.15 + this.effectRng.next() * 0.15, scale: bolt ? 0.45 : 0.6 + this.effectRng.next() * 0.4, align: "velocity", stretch: 0.012 });
-    }
-    if (f.hit === "brick" || f.hit === "wall") this.burst(f.x1, f.y1, f.z1, 3, "chip", 70);
-    if (f.hit === "crate") this.burst(f.x1, f.y1, f.z1, 3, "splinter", 70);
-    if (f.hit === "wall" || f.hit === "brick" || f.hit === "crate") this.markHit(f.x1, f.y1, f.z1, f.nx, f.ny, bolt);
+    // The sim fires from the body; the tracer leaves the painted barrel.
+    if (f.weapon !== "bolt") this.effects.tracer(this.heroMuzzle() ?? [f.x0, f.y0, f.z], f);
+    this.effects.impact(f);
   }
 
-  /** A bullet hole, or a bolt's scorch, on the face the shot went into. */
-  private markHit(x: number, y: number, z: number, nx: number, ny: number, bolt: boolean): void {
-    const at = this.map.surfaceAt(x, y, z, nx, ny);
-    if (!at.visible) return;
-    this.decals.mark(at.x, at.y, at.z, bolt
-      ? { sprite: "scorch.flat", normal: at.normal, scale: [0.14, 0.2], randomRot: true, alpha: 0.8, stay: 10, fade: 3 }
-      : { sprite: "hole", normal: at.normal, scale: [0.75, 1.1], randomRot: true, stay: 14, fade: 3 });
+  private nearest(x: number, yy: number): Sentry {
+    return this.yard.sentries.reduce((a, b) => (Math.hypot(b.x - x, b.y - yy) < Math.hypot(a.x - x, a.y - yy) ? b : a));
   }
 
-  private burst(x: number, y: number, z: number, count: number, sprite: string, speed: number): void {
-    for (let i = 0; i < count; i++) {
-      const a = this.effectRng.next() * Math.PI * 2;
-      const v = speed * (0.3 + this.effectRng.next() * 0.7);
-      this.debris.spawn({ sprite, x, y, z, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 60 + this.effectRng.next() * 120, vrot: (this.effectRng.next() - 0.5) * 20, life: 0.6 + this.effectRng.next() * 0.5 });
-    }
-  }
-
-  private puff(x: number, y: number, z: number, count: number): void {
-    for (let i = 0; i < count; i++) {
-      this.smoke.spawn({ x: x + (this.effectRng.next() - 0.5) * 20, y: y + (this.effectRng.next() - 0.5) * 20, z: z + this.effectRng.next() * 10, vx: (this.effectRng.next() - 0.5) * 20, vy: (this.effectRng.next() - 0.5) * 20, vz: 10, life: 1 + this.effectRng.next() * 0.6, scale: 0.8 + this.effectRng.next() * 0.8, alpha: 0.7 });
-    }
-  }
-
-  private explosion(x: number, y: number, z: number, radius: number): void {
-    const k = radius / 96;
-    for (let i = 0; i < Math.round(26 * k); i++) {
-      const a = this.effectRng.next() * Math.PI * 2;
-      const v = radius * (0.4 + this.effectRng.next() * 0.9);
-      this.fx.spawn({ sprite: "flame", x, y, z: z + 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: 40 + this.effectRng.next() * 140, life: 0.25 + this.effectRng.next() * 0.25, scale: (0.8 + this.effectRng.next() * 1.2) * k });
-    }
-    this.fx.spawn({ sprite: "flame", x, y, z: z + 14, life: 0.18, scale: 4 * k });
-    this.puff(x, y, z + 8, Math.round(10 * k));
-    this.burst(x, y, z + 4, Math.round(10 * k), "chip", radius * 1.6);
-    const sx = x + (this.effectRng.next() - 0.5) * 6;
-    const sy = y + (this.effectRng.next() - 0.5) * 6;
-    this.decals.mark(sx, sy, this.yard.heightAt(sx, sy), { sprite: "scorch.flat", scale: (radius / 52) * (0.8 + this.effectRng.next() * 0.3), randomRot: true, alpha: 0.85, stay: 40, fade: 8 });
-    this.lights.flash(x, y, z + 12, { color: 0xff9a4a, radius: radius * 3.2, intensity: 1, life: 0.45, curve: "quad" });
+  /** A bolt has just left a sentry: kick its barrels and flash the one that fired. */
+  private boltFired(f: Extract<Fx, { kind: "bolt" }>): void {
+    const s = this.nearest(f.x, f.y), view = this.sentryViews.get(s.id);
+    if (!view || view.dead) return;
+    view.fire();
+    if (!this.yard.fog.isVisible(s.col, s.row)) return;
+    const m = view.muzzle() ?? [f.x, f.y, f.z];
+    this.fx.spawn({ sprite: "muzzle.1", x: m[0], y: m[1], z: m[2], life: 0.06, scale: 0.8, tint: 0xff9a80, rot: this.camera.screenAngle(Math.cos(s.facing), Math.sin(s.facing), 0), depthBias: 14 });
+    this.lights.flash(m[0], m[1], m[2], { color: 0xff6a48, radius: 130, intensity: 1, life: 0.1 });
+    this.app.audio.play("zap");
   }
 
   private pop(text: string, x: number, y: number, z: number, color: number): void {
@@ -543,36 +496,39 @@ export class PlayScene extends Scene {
     }
   }
 
-  private syncActors(): void {
+  private syncActors(dt: number): void {
     const y = this.yard;
     const p = y.player;
-    this.hero.play(!y.alive ? "op.dead" : this.moving ? "op.walk" : "op.idle");
-    this.hero.turn!.target = p.aim;
-    this.hero.setPosition(p.x, p.y);
-    this.hero.z = p.z;
-    this.hero.material = p.flash > 0 ? { kind: "flash", p0: 0.8 } : null;
-    this.heroShadow.setPosition(p.x, p.y);
-    this.heroShadow.z = p.z;
+    this.figure.pose(dt, { x: p.x, y: p.y, z: p.z, aim: p.aim, vx: this.walked.x, vy: this.walked.y, shotgun: y.gun.def.id === "shotgun", reloading: y.gun.reloading ? y.gun.reloadProgress : null, alive: y.alive, flash: p.flash });
+    this.torch.visible = y.alive;
+    if (y.alive) this.torch.aim(p.x, p.y, this.hero.heading, 0.85, 250, p.z + CHEST + 8, CHEST);
+    this.lights.track("hero", p.x, p.y, p.z + 26, { color: 0xb8d0ec, radius: 105, intensity: 0.42, fade: 0.3 });
     for (const s of y.sentries) {
-      const sp = this.sentrySprites.get(s.id)!;
-      sp.body.play(s.state === "dead" ? "sentry.dead" : "sentry.idle");
-      sp.body.turn!.target = s.facing;
-      sp.body.material = s.flash > 0 ? { kind: "flash", p0: 0.9 } : null;
-      const explored = y.fog.isExplored(s.col, s.row);
-      sp.body.visible = sp.shadow.visible = explored;
-      sp.body.tint = y.fog.isVisible(s.col, s.row) ? 0xffffff : FOG_SEEN;
+      const view = this.sentryViews.get(s.id)!, cone = this.cones.get(s.id)!, seen = y.fog.isVisible(s.col, s.row), alert = s.state === "alert";
+      const health = s.health.hp / s.health.max;
+      view.pose(dt, { facing: s.facing, health, alert, seen, explored: y.fog.isExplored(s.col, s.row), flash: s.flash });
+      cone.visible = seen && s.state !== "dead";
+      if (s.state === "dead") continue;
+      if (cone.visible) {
+        cone.tint = alert ? 0xff5420 : 0xffa050;
+        cone.strength = alert ? 0.75 : 0.6;
+        // The same cone the simulation tests, drawn at the operative's height.
+        cone.aim(s.x, s.y, s.facing, alert ? SENTRY_FOV * 1.5 : SENTRY_FOV, SENTRY_RANGE, s.z + SENTRY_EYE, CHEST + 6);
+        this.lights.track(`eye${s.id}`, s.x, s.y, s.z + 26, { color: alert ? 0xff4a30 : 0xff9a60, radius: alert ? 96 : 74, intensity: alert ? 0.75 : 0.5, fade: 0.2 });
+      }
+      if (health < 0.5 && seen) {
+        const left = (this.fizz.get(s.id) ?? 0.2) - dt;
+        if (left <= 0) this.effects.fizz(s.x, s.y, s.z + 28);
+        this.fizz.set(s.id, left <= 0 ? 0.35 + this.effectRng.next() * 0.9 : left);
+      }
     }
     this.bolts.freeAll();
     for (const b of y.bolts) if (y.fog.sees(b.x, b.y)) this.bolts.spawn({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.slope * Math.hypot(b.vx, b.vy) });
     this.nades.freeAll();
     for (const g of y.grenadesInFlight) {
       const blink = g.fuse < 0.5 && Math.floor(g.fuse * 16) % 2 === 0;
-      this.nades.spawn({ x: g.t.x, y: g.t.y, z: g.t.z + 3, tint: blink ? 0xff8a6a : 0xffffff });
-    }
-    for (const [key, sprites] of this.barrels) {
-      const c = key % y.cols, r = Math.floor(key / y.cols);
-      const tint = y.fog.isVisible(c, r) ? 0xffffff : y.fog.isExplored(c, r) ? FOG_SEEN : FOG_HIDDEN;
-      sprites[0].tint = tint;
+      this.nades.spawn({ x: g.t.x, y: g.t.y, z: g.t.z, scale: 1.25, tint: blink ? 0xff8a6a : 0xffffff });
+      if (blink) this.lights.flash(g.t.x, g.t.y, g.t.z + 4, { color: 0xff4a2a, radius: 46, intensity: 0.8, life: 0.03 });
     }
   }
 
@@ -606,34 +562,18 @@ export class PlayScene extends Scene {
     }
   }
 
-  /**
-   * Cell tints: fog first (hidden, seen, visible), then every visible turret's sight cone,
-   * cut by walls the way its line of sight is. Only cells whose tint changed are written.
-   */
-  private retint(all: boolean): void {
+  /** Hand the stage a new fog when the simulation's changed. */
+  private refog(all: boolean): void {
     const y = this.yard;
-    this.cone.fill(0);
-    for (const s of y.sentries) {
-      if (s.state === "dead" || !y.fog.isVisible(s.col, s.row)) continue;
-      y.sentryView(s, this.coneScratch);
-      const mark = s.state === "alert" ? 2 : 1;
-      for (let i = 0; i < this.cone.length; i++) if (this.coneScratch[i] && this.cone[i] < mark) this.cone[i] = mark;
-    }
-    for (let r = 0; r < y.rows; r++) {
-      for (let c = 0; c < y.cols; c++) {
-        const i = r * y.cols + c;
-        let tint = y.fog.visible[i] ? 0xffffff : y.fog.explored[i] ? FOG_SEEN : FOG_HIDDEN;
-        if (y.fog.visible[i] && this.cone[i] && levelsOf(y.map.get(c, r)) === 0) tint = mixTint(tint, this.cone[i] === 2 ? CONE_ALERT : CONE, this.cone[i] === 2 ? 0.28 : 0.16);
-        // A little per-cell variation keeps the slabs from looking stamped.
-        const h = ((c * 73856093) ^ (r * 19349663)) >>> 0;
-        tint = mulTint(tint, 0xf2f2f2 + ((h % 13) << 16) + ((h % 13) << 8) + (h % 13));
-        if (all || this.tints[i] !== tint) {
-          this.tints[i] = tint;
-          this.map.setTint(c, r, tint);
-        }
-      }
-    }
+    if (!all && y.fogChanged.length === 0) return;
+    this.set.setFog((c, r) => (y.fog.isVisible(c, r) ? 2 : y.fog.isExplored(c, r) ? 1 : 0), all);
     y.fogChanged.length = 0;
+  }
+
+  /** Where a point of the yard draws, in the screen's logical units. */
+  screenOf(x: number, y: number, z: number): [number, number] {
+    const m = this.camera.matrix(), sx = x - y, sy = (x + y) / 2 - z;
+    return [m[0] * sx + m[4], m[3] * sy + m[5]];
   }
 
   // ----------------------------------------------------------------------------- flow
@@ -657,8 +597,8 @@ export class PlayScene extends Scene {
     shell.saves?.delete(0);
     const L = this.hud.layout();
     // A phone's HUD row reaches further down the screen: the card sits a little lower.
-    const card = this.ui.add(new Anchor({ x: "center", y: "center", dy: this.compact && L.touch ? 14 : 0 }));
-    card.add(new Plate(-250, -110, 500, 220));
+    const card = this.ui.add(new Anchor({ x: "center", y: "center", dy: L.touch ? (this.compact ? 14 : 0) : -212 }));
+    card.add(new Plate(-250, -110, 500, 220, won ? 0xffb547 : 0xff6a56));
     card.add(new Label(won ? "YARD CLEAR" : "OPERATIVE DOWN", 0, -76, { align: "center", color: won ? 0xffb547 : 0xff6a56, shadow: INK, font: { ...UI_FONT, size: 34, weight: 700 } }));
     const y = this.yard;
     const line = won ? `All six sentries down in ${Math.round(y.time)} s, ${y.grenades} grenades to spare.` : `${y.remaining} of 6 sentries still hold the yard.`;
@@ -690,173 +630,19 @@ export class PlayScene extends Scene {
 }
 
 class Plate extends Node2D {
-  constructor(x: number, y: number, private readonly w: number, private readonly h: number) {
+  private t = 0;
+  constructor(x: number, y: number, private readonly w: number, private readonly h: number, private readonly accent: number) {
     super(x, y);
   }
+  override update(dt: number): void {
+    this.t = Math.min(1, this.t + dt * 3);
+  }
   override render(ctx: DrawContext): void {
-    ctx.rect(0, 0, this.w, this.h, 0x10161c, 0.94);
-    ctx.frame(0, 0, this.w, this.h, 0x4a5866, 1, 1);
-    ctx.rect(0, 0, this.w, 3, 0xffb547, 0.9);
-  }
-}
-
-/**
- * The HUD: vitals and the sentry count top left, a tactical map of explored cells top right,
- * the weapon, ammo and grenades bottom right, the controls bottom left. Drawn straight from
- * the yard every frame.
- */
-class Hud extends Node2D {
-  constructor(private readonly play: PlayScene) {
-    super();
-  }
-
-  /**
-   * Where everything sits, in UI units. On a laptop the HUD keeps its four corners. On a touch
-   * screen `ui.minPoints` / `ui.tabletPoints` (blackiron.json) grow the UI layer, so it is about
-   * 830-980 units by 470-550: the bottom corners belong to the thumbs, so the weapon joins the
-   * vitals in a row along the top with a pause button, the grenade and reload buttons sit under
-   * the map, text is raised to 11 points and buttons to 44.
-   */
-  layout() {
-    const scene = this.scene;
-    const info = scene?.screenInfo;
-    const touch = !!info?.touch;
-    const W = scene?.uiWidth ?? 1280;
-    const H = scene?.uiHeight ?? 720;
-    const [it, ir, ib, il] = scene?.uiInsets ?? [0, 0, 0, 0];
-    // Points one UI unit shows at, after the engine grew the layer.
-    const per = (info?.pointsPerUnit ?? 1) * Math.abs(scene?.ui.scaleX || 1);
-    const text = (size: number) => (touch ? Math.max(size, Math.ceil(11 / per - 1e-6)) : size);
-    const tap = (size: number) => (touch ? Math.max(size, Math.ceil(44 / per - 1e-6)) : size);
-    const y = this.play.yard;
-    const head = text(12), small = text(10);
-    const bar1 = 30 + head + 12, bar2 = bar1 + 18 + small;
-    const vitals: Box = { x: 20 + il, y: 20 + it, w: 270, h: bar2 + 12 + small + 8 - 20 };
-    const cs = 6;
-    const map: Box = { x: W - 20 - ir - y.cols * cs, y: 20 + it, w: y.cols * cs, h: y.rows * cs };
-    const weapon: Box = touch ? { x: vitals.x + vitals.w + 12, y: vitals.y, w: 250, h: vitals.h } : { x: W - 270, y: H - 112, w: 250, h: 92 };
-    const side = tap(56);
-    const pause: Box = { x: weapon.x + weapon.w + 12, y: vitals.y, w: side, h: side };
-    const bw = Math.max(88, side), bh = side, by = map.y + map.h + 6 + 10;
-    const reload: Box = { x: W - 20 - ir - bw, y: by, w: bw, h: bh };
-    const grenade: Box = { x: reload.x - 12 - bw, y: by, w: bw, h: bh };
-    return { touch, W, H, text, tap, head, small, bar1, bar2, vitals, map, cs, weapon, pause, reload, grenade, bottom: ib };
-  }
-
-  /** Screen rectangles the HUD owns, so a click there does not fire. */
-  covers(x: number, y: number): boolean {
-    const w = this.scene?.app.width ?? 1280;
-    return (x < 300 && y < 120) || (x > w - 190 && y < 190);
-  }
-
-  override render(ctx: DrawContext): void {
-    const play = this.play;
-    const y = play.yard;
-    const scene = this.scene!;
-    const app = scene.app;
-    const L = this.layout();
-    const { W, H, touch } = L;
-    const f = (size: number, weight = 700) => ({ ...UI_FONT, size: L.text(size), weight });
-    if (play.hurt > 0) {
-      ctx.rect(0, 0, W, H, 0xb3261e, play.hurt * 0.22);
-    }
-    // Vitals.
-    const v = L.vitals, vx = v.x - 20, vy = v.y - 20;
-    ctx.rect(v.x, v.y, v.w, v.h, 0x10161c, 0.88);
-    ctx.rect(v.x, v.y, 3, v.h, 0xffb547);
-    ctx.text("SENTRY YARD", vx + 36, vy + 30, { color: 0xffb547, font: f(12) });
-    if (touch) ctx.text(`${y.remaining} / 6 SENTRIES`, vx + 274, vy + 30, { color: y.remaining ? 0xff8a76 : 0x9be38a, font: f(12), align: "right" });
-    else ctx.text(`${y.remaining} / 6 SENTRIES`, vx + 150, vy + 30, { color: y.remaining ? 0xff8a76 : 0x9be38a, font: f(12) });
-    const hp = y.player.health;
-    const bar = (yy: number, value: number, max: number, color: number, label: string) => {
-      ctx.rect(vx + 36, yy, 238, 10, 0x262f38);
-      ctx.rect(vx + 36, yy, Math.max(0, (238 * value) / max), 10, color);
-      ctx.text(label, vx + 36, yy + 12, { color: 0x8d9aa6, font: f(10, 600) });
-    };
-    bar(vy + L.bar1, hp.hp, hp.max, 0xe0503a, `HEALTH ${Math.ceil(hp.hp)}`);
-    bar(vy + L.bar2, hp.armour, Math.max(1, hp.maxArmour), 0x5aa7e0, `ARMOUR ${Math.ceil(hp.armour)}`);
-    // Tactical map: what has been explored, the sentries seen, the operative.
-    const cs = L.cs, mx = L.map.x, my = L.map.y;
-    ctx.rect(mx - 6, my - 6, y.cols * cs + 12, y.rows * cs + 12, 0x10161c, 0.88);
-    for (let r = 0; r < y.rows; r++) {
-      for (let c = 0; c < y.cols; c++) {
-        if (!y.fog.isExplored(c, r)) continue;
-        const t = y.map.get(c, r), lv = levelsOf(t);
-        const col = t === BARREL ? 0xd4483a : lv === 2 ? (t === WALL ? 0x8b949c : 0x9a5a44) : lv === 1 ? (t === PAD ? 0x6c757d : 0xb88552) : 0x39434d;
-        ctx.rect(mx + c * cs, my + r * cs, cs - 1, cs - 1, col, y.fog.isVisible(c, r) ? 1 : 0.6);
-      }
-    }
-    for (const s of y.sentries) {
-      if (!y.fog.isExplored(s.col, s.row)) continue;
-      ctx.rect(mx + s.col * cs - 1, my + s.row * cs - 1, cs + 1, cs + 1, s.state === "dead" ? 0x5a6168 : s.state === "alert" ? 0xff4a32 : 0xffa070);
-    }
-    const pc = y.player.x / CELL, pr = y.player.y / CELL;
-    ctx.rect(mx + pc * cs - 2.5, my + pr * cs - 2.5, 5, 5, 0xffffff);
-    // Weapon and ammo.
-    const gun = y.gun;
-    const bx = L.weapon.x, by = L.weapon.y, wh = L.weapon.h;
-    ctx.rect(bx, by, 250, wh, 0x10161c, 0.88);
-    ctx.rect(bx + 247, by, 3, wh, 0xffb547);
-    ctx.text(gun.def.id === "rifle" ? "RIFLE" : "SHOTGUN", bx + 16, by + 12, { color: 0xe9edf0, font: f(14) });
-    if (touch) ctx.text("TAP TO SWAP", bx + 234, by + 12, { color: 0x8d9aa6, font: f(11, 600), align: "right" });
-    else ctx.text(gun.def.id === "rifle" ? "1 · Q" : "2 · Q", bx + 200, by + 14, { color: 0x6c7a86, font: f(11, 600), align: "right" });
-    if (gun.reloading) {
-      ctx.text("RELOADING", bx + 16, by + 38, { color: 0xffb547, font: f(22) });
-      ctx.rect(bx + 16, by + 70, 200, 6, 0x262f38);
-      ctx.rect(bx + 16, by + 70, 200 * gun.reloadProgress, 6, 0xffb547);
-    } else {
-      ctx.text(String(gun.ammo), bx + 16, by + 32, { color: gun.ammo <= gun.def.magazine * 0.25 ? 0xff8a76 : 0xffffff, font: f(36) });
-      ctx.text(`/ ${gun.def.magazine}`, bx + 84, by + 48, { color: 0x8d9aa6, font: f(14, 600) });
-    }
-    // On a touch screen the taller type would run into the reload bar, which takes this room.
-    if (!(touch && gun.reloading)) {
-      ctx.text("GRENADES", bx + 150, by + 44, { color: 0x8d9aa6, font: f(10, 600) });
-      for (let i = 0; i < 5; i++) ctx.rect(bx + 150 + i * 16, by + 50 + L.small, 11, 11, i < y.grenades ? 0x9db07c : 0x262f38);
-    }
-    if (touch) {
-      this.renderTouch(ctx, L);
-    } else {
-      // Controls.
-      const pad = app.input.lastDevice === "gamepad";
-      const lines = pad
-        ? ["Left stick  move", "Right stick  aim · RT fire", "LT  hold to aim a grenade, release to throw", "X reload · Y swap · Start pause"]
-        : ["WASD  move · mouse aim · click fire", "Right-click or G  hold to aim a grenade", "R reload · 1 2 Q weapons · Esc pause"];
-      ctx.rect(20, H - 22 - lines.length * 18 - 12, 330, lines.length * 18 + 16, 0x10161c, 0.8);
-      lines.forEach((l, i) => ctx.text(l, 32, H - 22 - lines.length * 18 + i * 18 - 4, { color: 0xb9c3cc, font: f(12, 600) }));
-    }
-    if (play.grenadeAiming) ctx.text("RELEASE TO THROW", W / 2, H - 60 - L.bottom, { align: "center", color: 0xffb547, shadow: INK, font: f(16) });
-    if (y.grenades === 0 && play.grenadeAiming) ctx.text("NO GRENADES", W / 2, H - 84 - L.bottom, { align: "center", color: 0xff8a76, font: f(14) });
-  }
-
-  /** The touch buttons, and what each thumb does, said where it rests. */
-  private renderTouch(ctx: DrawContext, L: ReturnType<Hud["layout"]>): void {
-    const play = this.play;
-    const scene = this.scene!;
-    if (play.over) return;
-    const y = play.yard;
-    const f = (size: number, weight = 700) => ({ ...UI_FONT, size: L.text(size), weight });
-    const plate = (b: Box, lit: boolean) => {
-      ctx.rect(b.x, b.y, b.w, b.h, lit ? 0x2a3540 : 0x10161c, 0.88);
-      ctx.frame(b.x, b.y, b.w, b.h, lit ? 0xffb547 : 0x4a5866, 1, 1);
-    };
-    const label = (b: Box, s: string, color: number) => ctx.text(s, b.x + b.w / 2, b.y + b.h / 2 - L.text(12) * 0.62, { align: "center", color, font: f(12) });
-    plate(L.pause, false);
-    const p = L.pause;
-    ctx.rect(p.x + p.w / 2 - 9, p.y + p.h / 2 - 10, 6, 20, 0xe9edf0);
-    ctx.rect(p.x + p.w / 2 + 3, p.y + p.h / 2 - 10, 6, 20, 0xe9edf0);
-    plate(L.grenade, play.grenadeAiming);
-    label(L.grenade, "GRENADE", y.grenades > 0 ? 0xe9edf0 : 0x6c7a86);
-    plate(L.reload, y.gun.reloading);
-    label(L.reload, "RELOAD", y.gun.reloading ? 0xffb547 : 0xe9edf0);
-    scene.reportTarget("Pause", p.x, p.y, p.w, p.h);
-    scene.reportTarget("Swap weapon", L.weapon.x, L.weapon.y, L.weapon.w, L.weapon.h);
-    scene.reportTarget("Grenade", L.grenade.x, L.grenade.y, L.grenade.w, L.grenade.h);
-    scene.reportTarget("Reload", L.reload.x, L.reload.y, L.reload.w, L.reload.h);
-    // Under each resting stick, until a thumb takes it.
-    const rest = (i: number, fx: number, s: string) => {
-      if (!play.stickHeld(i)) ctx.text(s, L.W * fx, L.H * 0.8 + 62, { align: "center", color: 0xb9c3cc, shadow: INK, font: f(12, 600) });
-    };
-    rest(0, 0.14, "MOVE");
-    rest(1, 0.86, play.grenadeAiming ? "AIM THE THROW" : "AIM · PUSH TO FIRE");
+    // The yard sinks behind the card.
+    const s = this.scene;
+    if (s) ctx.rect(-this.x - s.uiWidth, -this.y - s.uiHeight, s.uiWidth * 3, s.uiHeight * 3, 0x04070b, 0.42 * this.t);
+    panel(ctx, { x: 0, y: 0, w: this.w, h: this.h }, this.accent);
+    ctx.rect(0, 0, this.w, this.h, 0x070b10, 0.5);
+    ctx.rect(0, 0, this.w * this.t, 3, this.accent, 0.95);
   }
 }

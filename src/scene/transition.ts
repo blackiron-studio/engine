@@ -24,8 +24,8 @@ class Cover extends Node2D {
   }
 
   override render(ctx: DrawContext): void {
-    const w = ctx.width;
-    const h = ctx.height;
+    // The layer's own size: `ui.minPoints` may have grown it on a small screen.
+    const { width: w, height: h } = this.scene?.areaOf(this) ?? ctx;
     // Coverage rises to 1 at the midpoint and falls back to 0.
     const c = this.t < 0.5 ? this.t * 2 : 2 - this.t * 2;
     switch (this.kind) {

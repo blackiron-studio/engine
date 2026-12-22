@@ -102,6 +102,8 @@ export class MenuScene extends Scene {
   /** Rows the menu made itself, which it resizes when the screen changes. */
   private readonly sized = new Set<Control>();
   private fitted = "";
+  /** What `ready` built, taken down when the same menu is shown again. */
+  private _built: Node2D[] = [];
   /** Hide the rows while another menu is stacked on top; the dim stays. */
   hideWhenCovered = true;
 
@@ -112,8 +114,15 @@ export class MenuScene extends Scene {
   override ready(): void {
     if (!this.name) this.name = "menu";
     if (this.menu.background !== undefined) this.background = this.menu.background;
-    if (this.menu.dim) this.ui.add(new Dim(this.menu.dim));
+    if (this._built.length) {
+      for (const n of this._built) n.destroy();
+      this.rows.length = 0;
+      this.sized.clear();
+    }
+    this._built = [];
+    if (this.menu.dim) this._built.push(this.ui.add(new Dim(this.menu.dim)));
     const anchor = this.ui.add(new Anchor({ x: "center", y: "center" }));
+    this._built.push(anchor);
     this.panel = anchor;
     if (this.menu.panel) anchor.add(new MenuBackdrop(() => this.column));
     this.column = anchor.add(new Column({ gap: this.menu.gap ?? 12, align: "center", origin: "center" }));
@@ -193,7 +202,7 @@ export class MenuScene extends Scene {
 
   private fitKey(): string {
     const s = this.screenInfo;
-    return `${this.uiWidth}x${this.uiHeight}@${s.pointsPerUnit}x${this.ui.scaleY}:${s.touch}:${this.rows.length}`;
+    return `${this.uiWidth}x${this.uiHeight}@${s.pointsPerUnit}x${this.ui.scaleY}:${s.touch}:${this.rows.length}:${this.app.accessibility.textScale}`;
   }
 
   /**
@@ -270,9 +279,7 @@ export class MenuScene extends Scene {
       if (c instanceof Slider) c.nudge(name === "left" ? -1 : 1);
       else if (c && this.list && this.list.lines > 1) {
         // Rows in side-by-side columns: left and right move between them.
-        const per = Math.ceil(this.rows.length / this.list.lines);
-        const i = this.rows.indexOf(c) + (name === "left" ? -per : per);
-        if (i >= 0 && i < this.rows.length) this.focus.set(i);
+        this.focus.moveToward(name, false);
       }
       return;
     }
@@ -356,6 +363,7 @@ export class ConfirmScene extends MenuScene {
 
   override ready(): void {
     this.name = "confirm";
+    this.answered = false;
     super.ready();
   }
 
@@ -520,7 +528,8 @@ export class ControlsScene extends MenuScene {
   override onKey(code: string, down: boolean): boolean {
     const c = this.capturing;
     if (!c) return super.onKey(code, down);
-    if (!down) return true;
+    // Releases still reach the action map: the Enter that began the capture would stay held.
+    if (!down) return false;
     if (code !== "Escape") {
       const isPad = code.startsWith("Gamepad");
       const keep = this.settings.bindingsOf(c.action).filter((k) => k.startsWith("Gamepad") !== isPad);

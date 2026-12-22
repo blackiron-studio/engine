@@ -16,6 +16,7 @@ uniform float paired;
 uniform vec2 jitter;
 uniform highp sampler2DShadow shadowMap;
 uniform mat4 invVP, vp, prevVP, lightVP;
+uniform vec4 sunRect; // the part of shadowMap that lightVP covers
 uniform vec3 sun, eye, haze;
 uniform vec2 pixel;
 uniform float curve;
@@ -144,7 +145,7 @@ void main(){
    for(int i=0;i<8;i++){
      vec3 p=mix(start,w,(float(i)+noise)*.125);
      vec3 q=(lightVP*vec4(p,1.)).xyz*.5+.5;
-     scatter+=inside(q.xy)*texture(shadowMap,q);
+     scatter+=inside(q.xy)*texture(shadowMap,vec3(q.xy*sunRect.zw+sunRect.xy,q.z));
    }
    c+=haze*scatter*rays*.125*(1.-exp(-dist*.045))*(.25+pow(max(dot(-V,sun),0.),4.));
  }

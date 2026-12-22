@@ -2,7 +2,11 @@ import { TAU, lerp } from "../core/math.ts";
 import { Rng } from "../core/rng.ts";
 import { CFG, type Kernel } from "../kernel/protocol.ts";
 import type { DrawContext } from "./draw.ts";
-import { Node2D } from "./node.ts";
+import { matApply } from "../render/types.ts";
+import { type Node, Node2D, layerMatrix } from "./node.ts";
+
+/** Longest stretch a kernel emitter catches up on at once, in seconds; one that was hidden picks up where it left off. */
+const MAX_CATCH_UP = 0.25;
 
 export interface ParticleConfig {
   /** Particles per second while emitting; 0 means bursts only. */
@@ -61,7 +65,8 @@ export class ParticleEmitter extends Node2D {
   private kernel: Kernel | null = null;
   private kernelId = -1;
   private pendingDt = 0;
-  private readonly pendingBursts: [number, number, number][] = [];
+  /** Bursts waiting for the next draw: count, position, seconds waited. */
+  private readonly pendingBursts: [number, number, number, number][] = [];
 
   constructor(config: ParticleConfig, x = 0, y = 0) {
     super(x, y);
@@ -93,41 +98,40 @@ export class ParticleEmitter extends Node2D {
     return this.scene?.attachedApp?.renderer.kernel ?? null;
   }
 
+  private _shown(): boolean {
+    for (let n: Node | null = this; n; n = n.parent) if (!n.visible) return false;
+    return true;
+  }
+
+  /** Bursts asked for before the emitter was in a running scene, in local space. */
+  private readonly _early: [number, number, number][] = [];
+
+  override ready(): void {
+    if (this._early.length === 0) return;
+    // They were spawned without knowing where the emitter would be; play them again from there.
+    this.pool.push(...this.live.splice(0));
+    for (const [n, dx, dy] of this._early.splice(0)) this.burst(n, dx, dy);
+  }
+
   /** Spawn `n` particles now at the emitter, optionally offset in local space. */
   burst(n: number, dx = 0, dy = 0): void {
     const [wx, wy] = this.worldPoint(dx, dy);
     const k = this.kernelCandidate();
     if (k) {
-      if (this.kernel === k && this.kernelId >= 0) k.burst(this.kernelId, n, wx, wy);
-      else this.pendingBursts.push([n, wx, wy]);
+      if (this.kernel === k && this.kernelId >= 0 && this._shown()) k.burst(this.kernelId, n, wx, wy);
+      else this.pendingBursts.push([n, wx, wy, 0]);
       return;
     }
+    if (!this.scene?.attachedApp && this._early.length < 64) this._early.push([n, dx, dy]);
     for (let i = 0; i < n; i++) this.spawn(wx, wy);
   }
 
+  /**
+   * A local point in the space particles live in (see the class comment), from the nodes' own
+   * positions: the transforms of the last draw are not there yet for an emitter just added.
+   */
   private worldPoint(dx: number, dy: number): [number, number] {
-    // Position in the layer root's space: undo the root transform from our world matrix.
-    const root = this.scene ? this.rootMatrix() : null;
-    const m = this.world;
-    const sx = m[0] * dx + m[2] * dy + m[4];
-    const sy = m[1] * dx + m[3] * dy + m[5];
-    if (!root) return [sx, sy];
-    const det = root[0] * root[3] - root[1] * root[2] || 1;
-    const px = sx - root[4];
-    const py = sy - root[5];
-    return [(root[3] * px - root[2] * py) / det, (-root[1] * px + root[0] * py) / det];
-  }
-
-  private rootMatrix(): readonly number[] | null {
-    const s = this.scene;
-    if (!s) return null;
-    let n: Node2D | null = this;
-    let underUi = false;
-    while (n) {
-      if (n === s.ui) underUi = true;
-      n = n.parent instanceof Node2D ? n.parent : null;
-    }
-    return underUi ? [1, 0, 0, 1, 0, 0] : s.cameraMatrix;
+    return matApply(layerMatrix(this).m, dx, dy);
   }
 
   private spawn(x: number, y: number): void {
@@ -155,7 +159,11 @@ export class ParticleEmitter extends Node2D {
   override update(dt: number): void {
     if (this.kernelCandidate()) {
       // The kernel steps at draw time with the accumulated time.
-      this.pendingDt += dt;
+      this.pendingDt = Math.min(MAX_CATCH_UP, this.pendingDt + dt);
+      // Bursts made while hidden have burnt out once they are older than any particle.
+      let keep = 0;
+      for (const b of this.pendingBursts) if ((b[3] += dt) <= this.config.life[1]) this.pendingBursts[keep++] = b;
+      this.pendingBursts.length = keep;
       return;
     }
     const c = this.config;

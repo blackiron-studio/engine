@@ -160,7 +160,26 @@ export function stepSalvage(
   }
   return events;
 }
+/** How hard a warden's pace swings round its lap: 0 would be a steady walk. */
+const SURGE = 0.2;
+/**
+ * Two wardens walk one ellipse, half a lap apart. Each gathers itself, rushes and slows three times a
+ * lap; a lap takes as long as a steady walk would, and the rush stays slower than the courier.
+ */
 export function dronePosition(t: number, i: number): { x: number; z: number } {
-  const a = t * 0.4 + i * Math.PI;
+  const lap = t * 0.4 + i * Math.PI,
+    a = lap - SURGE * Math.sin(3 * lap);
   return { x: Math.cos(a) * 7, z: Math.sin(a) * 4 };
+}
+/** What a warden is about to do, for its tells: both run from 0 to 1. */
+export function droneMood(t: number, i: number): { windup: number; charge: number } {
+  const turn = Math.PI * 2,
+    phase = (((3 * (t * 0.4 + i * Math.PI)) % turn) + turn) % turn;
+  // Slowest at 0 and fastest at half a turn; the tell leads the rush by a good second.
+  const from = phase > Math.PI ? phase - turn : phase;
+  const ramp = (a: number, b: number, v: number) => {
+    const k = Math.min(1, Math.max(0, (v - a) / (b - a)));
+    return k * k * (3 - 2 * k);
+  };
+  return { windup: ramp(-0.75, 0.1, from) * (1 - ramp(0.95, 1.35, from)), charge: ramp(1.0, 1.5, phase) * (1 - ramp(4.5, 5.3, phase)) };
 }

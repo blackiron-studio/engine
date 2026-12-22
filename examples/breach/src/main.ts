@@ -1,6 +1,6 @@
-import { SpriteEmitter3D, Weather3D, weatherPreset, desktopQuality, cinematicPreset3D, shadowResolution } from "@blackiron-studio/engine/three";
+import { SpriteEmitter3D, Weather3D, weatherPreset, desktopQuality, cinematicPreset3D, warmUp3D } from "@blackiron-studio/engine/three";
 import type { App } from "@blackiron-studio/engine/app";
-import { Node, VirtualSticks, type DrawContext } from "@blackiron-studio/engine/scene";
+import { VirtualSticks } from "@blackiron-studio/engine/scene";
 import { NativePointerLockInput, PointerLockInput } from "@blackiron-studio/engine/input";
 import {
   Scene3D,
@@ -11,17 +11,19 @@ import {
   CombatWorld3D,
   Weapon3D,
   Projectile3D,
-  Particles3D,
   CameraShake3D,
+  Geometry3D,
   Material3D,
   Vec3,
   Mesh3D,
   Node3D,
-  spatialAudio3D,
   type DamageEvent3D,
   type NavigationGrid3D,
 } from "@blackiron-studio/engine/three";
-import { BreachArt, P, type DroneVisual } from "./presentation.ts";
+import { BreachArt, HOSTILE, type DroneVisual } from "./presentation.ts";
+import { BreachHud } from "./hud.ts";
+import { Lightning, reducedMotion } from "./storm.ts";
+import { StationSound, defineSounds } from "./sound.ts";
 import { Spring } from "@blackiron-studio/engine/core";
 import { type BoltFx, Fx, type MuzzleFlash, TRACER_SPEED, mixColor, rand, randDir, seedRandom } from "./fx.ts";
 import {
@@ -32,7 +34,7 @@ import {
   RELAYS,
   ENEMY_SPAWNS,
 } from "./level.ts";
-import { inBox, renderTouchHud, touchLayout } from "./touch.ts";
+import { inBox, touchLayout } from "./touch.ts";
 interface Enemy {
   id: number;
   health: number;
@@ -68,6 +70,11 @@ interface Bolt {
   shot: Projectile3D;
   fx: BoltFx;
 }
+/** Apps whose shaders and geometry are already warm. */
+const prepared = new WeakSet<App>();
+/** The rain volume repeats every this many metres; it is drawn in strips across it. */
+const RAIN_SPAN = 31;
+const RAIN_STRIPS = 12;
 /** How long a drone's eye charges before it fires. */
 const CHARGE = { light: 0.45, heavy: 0.6 };
 interface Settings {
@@ -88,6 +95,7 @@ const DEFAULT_SETTINGS: Settings = {
 };
 export class BreachScene extends Scene3D {
   private weather!: Weather3D;
+  private readonly rain: Mesh3D[] = [];
   private steam: SpriteEmitter3D;
   private vaporTime = 0;
   private ventIndex = 0;
@@ -103,7 +111,6 @@ export class BreachScene extends Scene3D {
   readonly navigation: NavigationGrid3D;
   readonly enemies: Enemy[] = [];
   readonly bolts: Bolt[] = [];
-  readonly particles: Particles3D;
   readonly fx: Fx;
   private readonly flashes: MuzzleFlash[];
   // First-person gun motion: springs kicked by each shot, sway from the mouse, and blends for
@@ -114,6 +121,8 @@ export class BreachScene extends Scene3D {
   private heat = 0;
   private sprintBlend = 0;
   private raise = 1;
+  private boltTime = 1;
+  private easeTime = 0;
   private pumpTime = -1;
   private pumpEjected = true;
   private lastLook = { yaw: 0, pitch: 0 };
@@ -135,6 +144,20 @@ export class BreachScene extends Scene3D {
   private destroyed = false;
   private flash = 0;
   private debugHud = false;
+  /** Preparing shaders and geometry behind the title. Starting early only skips the wait. */
+  loading = false;
+  /** Seconds of play so far this run, for the opening key help. */
+  helpTime = 14;
+  /** Where recent hits came from, as world bearings, newest last. */
+  readonly hurtFrom: { angle: number; time: number }[] = [];
+  /** Counts down after a kill, for the crosshair. */
+  killMarker = 0;
+  readonly calm = reducedMotion();
+  private readonly lightning: Lightning;
+  private readonly sound = new StationSound();
+  private readonly patrol: DroneVisual[] = [];
+  private titleTime = 0;
+  private titleClock = -1;
   // Touch screens: a move stick on the left, a look stick under the right thumb (shown while
   // held), and the buttons drawn by touch.ts.
   private moveStick: VirtualSticks | null = null;
@@ -157,56 +180,63 @@ export class BreachScene extends Scene3D {
     this.settings = settings;
     this.physics3D = physicsWorld;
     this.camera3D.fov = settings.fov;
-    this.camera3D.near = 0.045;
-    this.camera3D.far = 160;
+    this.camera3D.near = 0.14;
+    this.camera3D.far = 520;
     this.look.sensitivity = settings.sensitivity;
     this.look.invertY = settings.invertY;
-    // Dusk storm over the sea: a low copper sun under a slate sky, cool fill, salt haze.
-    this.background = 0x2a2c36;
+    // A storm at nightfall: cold light from a break in the cloud, warm work lamps, the cyan core.
+    const asked = desktopQuality(),
+      explicitCinematic = typeof location !== "undefined" && location.search.includes("quality=cinematic");
+    this.background = 0x0b1116;
     Object.assign(this.environment, {
-      ambient: 0x7f93b4,
-      ambientIntensity: 0.8,
-      groundColor: 0x3a3438,
-      sunColor: 0xffb47c,
-      sunIntensity: 3.1,
-      fogColor: 0x344763,
-      fogDensity: 0.0058,
-      lightShafts: 0.026,
-      contactOcclusion: 1.24,
-      indirectIntensity: 0.8,
+      ambient: 0x86a4b4,
+      ambientIntensity: 0.94,
+      groundColor: 0x33363a,
+      // Night: the lamps and the sky's fill do all the lighting. With no sun its shadow map stays empty.
+      sunIntensity: 0,
+      fogColor: 0x2c3b45,
+      fogDensity: 0.0036,
+      lightShafts: 0,
+      // Ten samples a pixel for a difference nobody can point at: cinematic only.
+      contactOcclusion: explicitCinematic ? 1.15 : 0,
+      indirectIntensity: 0.95,
+      // Reflections in the wet deck, at every desktop quality.
+      screenReflections: 1,
+      localShadows: { spots: 4, points: 2, resolution: 512 },
       cascadeTarget: this.camera3D.position,
-      exposure: 1.2,
+      exposure: 1.25,
       shadows: true,
-      quality: desktopQuality(),
+      // "cinematic" adds a second sun map around the player and light shafts, redrawn every frame: ask for it with ?quality=cinematic.
+      quality: asked === "cinematic" && !explicitCinematic ? "high" : asked,
       cinematic: cinematicPreset3D("action"),
-      shadowMapSize: shadowResolution(),
+      shadowMapSize: 128,
       shadowFilter: "linear",
-      shadowExtent: 34,
+      shadowExtent: 1,
       shadowBias: 0.0007,
     });
-    this.environment.sunDirection.set(-0.78, 0.46, -0.42);
-    this.environment.shadowTarget.set(0, 1, -3);
+    this.environment.shadowTarget.set(0, -400, 0);
+    this.environment.sunDirection.set(0, -1, 0);
     Object.assign(this.post, {
-      bloom: 0.79,
-      bloomThreshold: 0.7,
-      bloomPasses: 3,
-      vignette: 0.36,
-      saturation: 1.08,
-      contrast: 1.12,
+      bloom: 0.62,
+      bloomThreshold: 0.78,
+      bloomPasses: 2,
+      vignette: 0.34,
+      saturation: 1.04,
+      contrast: 1.1,
       brightness: 1.0,
-      tint: 0xd8e4ff,
-      tintAmount: 0.06,
-      grain: 0.035,
+      tint: 0xd8e8ff,
+      tintAmount: 0.04,
+      grain: 0.03,
     });
     this.art = new BreachArt(this, physicsWorld);
-    const count = typeof window !== "undefined" ? (this.environment.quality === "portable" ? 2100 : 5100) : 0;
+    const count = typeof window !== "undefined" ? (this.environment.quality === "portable" ? 2100 : 4300) : 0;
     this.weather = this.resources.own(new Weather3D(this.environment, weatherPreset("rain"), count));
-    const sky = this.world3D.findAll(Mesh3D).find((m) => m.name === "sky");
-    if (sky) this.weather.setSky(sky);
+    this.weather.setSky(this.art.sky);
     for (const layer of this.weather.meshes) this.world3D.add(layer);
+    if (this.weather.meshes.length) this.splitRain(this.weather.meshes[0]);
     this.steam = this.resources.own(this.world3D.add(new SpriteEmitter3D(this.camera3D, 80, 0x8db6ce, 188, "mist")));
     this.steam.acceleration.set(0.06, 0.17, 0);
-    this.steam.material.opacity = 0.53;
+    this.steam.material.opacity = 0.16;
     this.navigation = this.art.navigation();
     this.player = this.resources.own(
       new CharacterController3D(physicsWorld, {
@@ -219,18 +249,60 @@ export class BreachScene extends Scene3D {
     this.combat.register(this.player.collider.handle, {
       takeDamage: (e) => this.damage(e),
     });
-    this.particles = this.resources.own(
-      this.world3D.add(new Particles3D(220, "breach")),
-    );
-    this.particles.floor = null;
-    this.fx = new Fx(this.world3D);
+    this.fx = new Fx(this.world3D, this.environment.quality === "cinematic");
     this.fx.cast = (o, d, len) => this.combat.cast(o, d, len, this.player.collider.handle);
-    this.flashes = this.art.weaponModels.map((g, i) => this.fx.muzzle(g, this.art.muzzles[i], i ? "scatter" : "pulse"));
+    this.flashes = this.art.guns.map((g, i) => this.fx.muzzle(g.node, this.art.muzzles[i], i ? "scatter" : "pulse"));
+    this.lightning = new Lightning(this.world3D, this.environment, this.art.sky);
     this.lastLook = { yaw: this.look.yaw, pitch: this.look.pitch };
     this.ui.add(new BreachHud(this));
     this.timeScale = 0;
+    // Two drones on patrol behind the title.
+    for (const heavy of [true, false]) this.patrol.push(this.art.drone(heavy));
+    this.art.animate(0, 0, this.camera3D.position);
     physicsWorld.step(1 / 60);
     this.placeCamera();
+  }
+  /**
+   * The engine's rain repeats round the camera every 31 m and knows nothing of roofs. Cut it into
+   * strips by where each drop falls across the deck, so the strips over a gallery can be left out.
+   */
+  private splitRain(rain: Mesh3D): void {
+    const { positions: p, normals: n, uvs } = rain.geometry;
+    for (let k = 0; k < RAIN_STRIPS; k++) {
+      const pos: number[] = [],
+        nor: number[] = [],
+        uv: number[] = [],
+        idx: number[] = [];
+      for (let v = 0; v < p.length / 3; v += 4) {
+        if (Math.floor(p[v * 3] * RAIN_STRIPS) !== k) continue;
+        const base = pos.length / 3;
+        for (let j = v; j < v + 4; j++) {
+          pos.push(p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
+          nor.push(n[j * 3], n[j * 3 + 1], n[j * 3 + 2]);
+          uv.push(uvs[j * 2], uvs[j * 2 + 1]);
+        }
+        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+      if (!idx.length) continue;
+      const m = this.world3D.add(new Mesh3D(this.resources.own(new Geometry3D(pos, nor, idx, uv)), rain.material));
+      m.frustumCulled = m.castShadow = m.receiveShadow = m.visible = false;
+      m.name = String(k);
+      this.rain.push(m);
+    }
+  }
+  /** Advance the weather, then show only the strips of rain that fall outside the gallery roofs. */
+  private advanceWeather(dt: number): void {
+    this.weather.advance(dt);
+    const all = this.weather.meshes[0];
+    if (!all || !this.rain.length) return;
+    const drift = this.weather.wind.travelX ?? 0,
+      eye = this.camera3D.position.x;
+    for (const m of this.rain) {
+      const at = ((Number(m.name) + 0.5) / RAIN_STRIPS) * RAIN_SPAN + drift,
+        x = Math.abs(at + RAIN_SPAN * Math.round((eye - at) / RAIN_SPAN));
+      m.visible = all.visible && (x < 12.4 || x > 26);
+    }
+    all.visible = false;
   }
   /** Phones and tablets get the touch layout and on-screen controls; laptops never do. */
   get touchUI(): boolean {
@@ -321,6 +393,14 @@ export class BreachScene extends Scene3D {
   }
   override ready(): void {
     this.app.audio.setMuted(this.settings.muted);
+    // Models, textures and shaders outlive a scene, so only the first run in a page has anything to prepare.
+    if (this.app.renderer.kind === "webgl2" && !prepared.has(this.app)) {
+      prepared.add(this.app);
+      // Compile every look and upload the drones before the first shot needs them.
+      this.loading = true;
+      this.fx.prime();
+      void warmUp3D(this, { looks: [], resources: this.art.spares() }).then(() => (this.loading = false));
+    }
     this.syncTouch();
     if (this.touchUI) {
       // No mouse to capture: the sticks and buttons drive the game.
@@ -421,6 +501,9 @@ export class BreachScene extends Scene3D {
     this.player.teleport(SPAWN);
     this.look.yaw = 0;
     this.look.pitch = -0.025;
+    for (const d of this.patrol.splice(0)) d.root.destroy();
+    this.helpTime = 0;
+    this.sound.start(this.app.audio);
     this.spawnWave();
     this.placeCamera();
     this.touchSeen = new Set(this.app.pointer.touches.keys());
@@ -436,6 +519,7 @@ export class BreachScene extends Scene3D {
     this.touchFiring = this.touchSprint = false;
     this.lock?.release();
     this.app.input.reset();
+    this.app.audio.pause();
     for (const w of this.weapons) w.release();
   }
   resume(): void {
@@ -443,6 +527,7 @@ export class BreachScene extends Scene3D {
     this.settingsOpen = false;
     this.state.phase = "playing";
     this.timeScale = 1;
+    this.app.audio.resume();
     this.app.input.reset();
     this.touchSeen = new Set(this.app.pointer.touches.keys());
     this.lock?.clear();
@@ -453,6 +538,8 @@ export class BreachScene extends Scene3D {
     const app = this.app;
     this.lock?.release();
     this.timeScale = 0;
+    this.sound.stop();
+    app.audio.resume();
     this.message = "Rebuilding relay station…";
     const world = await createPhysics3D();
     if (this.destroyed) {
@@ -478,7 +565,7 @@ export class BreachScene extends Scene3D {
         shape: { kind: "sphere", radius: heavy ? 0.78 : 0.66 },
       });
       // Each drone's eye has its own material so it can flare as it charges.
-      const eye = new Material3D({ color: P.red, shading: "unlit", toneMapped: false, emissive: P.red, emissiveIntensity: 0.55 });
+      const eye = new Material3D({ color: HOSTILE, shading: "unlit", emissive: HOSTILE, emissiveIntensity: 0.6 });
       visual.core.material = eye;
       const toPlayer = this.player.position.clone().sub(p);
       const enemy: Enemy = {
@@ -522,8 +609,11 @@ export class BreachScene extends Scene3D {
     if (this.state.health !== before) {
       this.app.audio.play("breach-hurt");
       this.app.haptic("medium");
+      this.hurtFrom.push({ angle: Math.atan2(-e.direction.x, e.direction.z), time: 1.1 });
+      if (this.hurtFrom.length > 4) this.hurtFrom.shift();
     }
     if (this.state.phase === "lost") {
+      this.sound.end(false);
       this.timeScale = 0;
       this.lock?.release();
       this.app.input.reset();
@@ -542,11 +632,16 @@ export class BreachScene extends Scene3D {
     enemy.jolt[0].velocity += (d.x * c - d.z * sn) * 2.4 * k;
     enemy.jolt[1].velocity += d.y * 2.4 * k + 0.3 * k;
     enemy.jolt[2].velocity += (d.x * sn + d.z * c) * 2.4 * k;
-    enemy.tilt[0].velocity += rand(-6, 6) * k;
-    enemy.tilt[1].velocity += rand(-8, 8) * k;
-    this.particles.burst({ ...e.point, color: 0x39424a, count: 3, speed: 3, lifetime: 0.5, size: 0.035 });
+    enemy.tilt[0].velocity += rand(-3.6, 3.6) * k;
+    enemy.tilt[1].velocity += rand(-4.6, 4.6) * k;
+    // Armour comes off in steps, so its state reads at a glance.
+    const plates = enemy.visual.armour.length,
+      total = enemy.heavy ? 4 : 2;
+    if (plates && enemy.health > 0 && enemy.health / enemy.maxHealth < plates / (total + 0.6)) this.shedArmour(enemy, d);
     if (enemy.health === 0) {
       this.state.kills++;
+      this.killMarker = 0.42;
+      this.app.audio.play("breach-kill");
       enemy.removeTarget();
       this.physicsWorld.removeBody(enemy.body);
       // It blows when the killing shot's tracer reaches it.
@@ -555,7 +650,31 @@ export class BreachScene extends Scene3D {
       this.fx.after(delay, () => this.wreck(enemy, dir));
       if (this.enemies.every((e) => e.health <= 0))
         this.notice("AREA CLEAR / FIND AN AMBER RELAY", 4);
-    } else this.app.audio.play("breach-hit", { volume: 0.6 });
+    } else this.app.audio.play("breach-hit", { volume: 0.7, pitch: rand(0.94, 1.06) });
+  }
+  /** Knock the next armour plate off a drone, spinning away from the shot. */
+  private shedArmour(enemy: Enemy, dir: Readonly<Vec3>): void {
+    const plate = enemy.visual.armour.shift();
+    if (!plate) return;
+    const at = plate.node.getWorldPosition(),
+      out = at.clone().sub(enemy.node.getWorldPosition()).normalize();
+    this.fx.shed(at, out);
+    this.fx.throwPiece(plate.node, {
+      vel: out.multiplyScalar(rand(2, 3.4)).add(new Vec3(dir.x, 0.8, dir.z).multiplyScalar(rand(1, 2))),
+      spin: randDir().multiplyScalar(rand(6, 14)),
+      radius: plate.radius * 0.5,
+      bounce: 0.35,
+      life: rand(5, 7),
+      smoke: 0.16,
+      onBounce: (p, _n, v) => v > 1.5 && this.app.audio.play("breach-clank", this.at(p, Math.min(0.5, v * 0.1))),
+    });
+  }
+  private reloadSound(): void {
+    this.app.audio.play(this.weaponIndex ? "breach-reload2" : "breach-reload");
+  }
+  /** Play options for a sound at a place in the world. */
+  private at(p: Readonly<Vec3>, volume = 1) {
+    return { x: p.x, y: p.y, z: p.z, volume };
   }
   /** Blow a drone apart: fireball, its pieces flung out burning, a scorch below, a shake. */
   private wreck(enemy: Enemy, dir: Vec3): void {
@@ -563,12 +682,14 @@ export class BreachScene extends Scene3D {
       p = enemy.node.getWorldPosition(),
       s = enemy.heavy ? 1.3 : 1;
     this.fx.explode(p, s);
-    const dead = this.art.mat(0x1c1412, false, 0.6, 0.3);
+    v.breakUp();
+    for (const m of v.hull) m.glow = 0;
+    const dead = this.art.plain(0x1c1412, 0.6, 0.3);
     const darken = (n: Node3D) => {
       if (n instanceof Mesh3D && n.material.shading === "unlit") n.material = dead;
       for (const c of n.children) if (c instanceof Node3D) darken(c);
     };
-    for (const [i, c] of v.chunks.entries()) {
+    for (const [i, c] of [...v.chunks, ...v.armour].entries()) {
       darken(c.node);
       const w = c.node.getWorldPosition(),
         out = w.clone().sub(p);
@@ -592,17 +713,22 @@ export class BreachScene extends Scene3D {
         fire: i === 0 ? 1.6 : rand(0, 1) < 0.35 ? rand(0.4, 0.9) : 0,
         spinners: v.rotors.filter((r) => r.chunk === c.node).map((r) => r.node),
         spinRate: 22,
+        onBounce: (at, _n, speed) => speed > 2 && this.app.audio.play("breach-clank", this.at(at, Math.min(0.7, speed * 0.1))),
       });
     }
     enemy.node.destroy();
     const floor = this.combat.cast(p, new Vec3(0, -1, 0), 8, this.player.collider.handle);
-    if (floor) this.fx.scorch(floor.point, floor.normal, 2.5 * s, 0xff7a30, 30);
-    this.particles.burst({ x: p.x, y: p.y, z: p.z, color: 0x2a3036, count: 18, speed: 6, lifetime: 1.1, size: 0.07 });
+    if (floor) {
+      this.fx.scorch(floor.point, floor.normal, 2.7 * s, 0xff7a30, 30);
+      this.fx.shockwave(floor.point, floor.normal, s);
+    }
     const near = Math.max(0, 1 - this.eye.distanceTo(p) / 28);
-    this.shake.kick(0.06 * near * s, 0.5);
-    this.look.punchPitch.velocity += rand(0.8, 1.6) * near * s;
-    this.look.punchYaw.velocity += rand(-1.4, 1.4) * near * s;
-    this.app.audio.play("breach-break", spatialAudio3D(this.eye, this.look.right(), p));
+    if (!this.calm) {
+      this.shake.kick(0.06 * near * s, 0.5);
+      this.look.punchPitch.velocity += rand(0.8, 1.6) * near * s;
+      this.look.punchYaw.velocity += rand(-1.4, 1.4) * near * s;
+    }
+    this.app.audio.play("breach-blast", this.at(p, enemy.heavy ? 1 : 0.8));
   }
   private notice(text: string, seconds = 2): void {
     this.state.notice = text;
@@ -620,9 +746,11 @@ export class BreachScene extends Scene3D {
     this.state.health = Math.min(100, this.state.health + 30);
     for (const w of this.weapons) w.reserve += w.definition.magazine * 2;
     this.app.audio.play("breach-relay");
+    this.fx.relayPulse(RELAYS[i]);
     this.notice("RELAY ONLINE / INTEGRITY +30 / AMMO RESTORED", 3);
     this.state.wave++;
     if (this.state.completed === 3) {
+      this.sound.end(true);
       this.state.phase = "won";
       this.timeScale = 0;
       this.lock?.release();
@@ -674,12 +802,12 @@ export class BreachScene extends Scene3D {
     if (this.state.phase !== "playing") return;
     if (action === "fire") this.firePressed = true;
     if (action === "jump") this.jump = true;
-    if (action === "reload" && this.weapons[this.weaponIndex].reload())
-      this.app.audio.play("breach-reload");
+    if (action === "reload" && this.weapons[this.weaponIndex].reload()) this.reloadSound();
     if (action === "weapon1" || action === "weapon2") {
       this.weaponIndex = action === "weapon1" ? 0 : 1;
       for (const w of this.weapons) w.release();
       this.recoil = 0.1;
+      this.app.audio.play("breach-draw");
       this.raise = 0;
       this.pumpTime = -1;
     }
@@ -738,7 +866,41 @@ export class BreachScene extends Scene3D {
     )
       void this.restart();
   }
+  /** The title is alive while the game clock stands still: rain, sea, lightning and the patrol. */
+  private animateTitle(): void {
+    const now = this.app.time,
+      dt = this.titleClock < 0 ? 0 : Math.min(0.05, now - this.titleClock);
+    this.titleClock = now;
+    this.titleTime += dt;
+    const t = this.titleTime;
+    this.advanceWeather(dt);
+    this.lightning.update(dt, this.calm);
+    for (const [i, d] of this.patrol.entries()) {
+      const a = t * 0.16 + i * 2.6;
+      d.root.position.set(i ? 7.6 + Math.sin(a) * 1.8 : 4.75 + Math.sin(a * 0.8) * 0.5, (i ? 3.3 : 2.35) + Math.sin(t * 1.3 + i * 2) * 0.09, i ? 2.4 + Math.cos(a) * 1.4 : 11.3 + Math.cos(a) * 0.5);
+      d.root.rotation.y = (i ? 2.4 : 2.75) + Math.sin(t * 0.35 + i) * 0.35;
+      d.rig.rotation.set(-0.05, 0, Math.sin(t * 0.9 + i) * 0.06);
+      for (const [k, r] of d.rotors.entries()) r.node.rotation.y = t * 22 * (k % 2 ? -1 : 1);
+    }
+    this.placeCamera();
+    this.art.animate(t, 0, this.camera3D.position);
+  }
+  /**
+   * A machine that cannot draw the full image in time gets a slightly smaller one, in two steps, and
+   * keeps it: the temporal filter rebuilds most of the detail and the HUD stays sharp.
+   */
+  private easeResolution(dt: number): void {
+    this.easeTime += dt;
+    if (this.easeTime < 2) return;
+    this.easeTime = 0;
+    const env = this.environment,
+      gpu = (this.app.renderer.diagnostics as { gpu?: { samples: number; medianMs: number | null } } | undefined)?.gpu,
+      scale = env.resolutionScale ?? 1;
+    if (env.quality === "portable" || !gpu || gpu.samples < 200 || (gpu.medianMs ?? 0) < 15 || scale <= 0.75) return;
+    env.resolutionScale = scale - 0.125;
+  }
   override update(dt: number): void {
+    if (this.state.phase === "title") return this.animateTitle();
     if (dt <= 0 || this.state.phase !== "playing") return;
     const s = this.state,
       input = this.app.input;
@@ -747,6 +909,11 @@ export class BreachScene extends Scene3D {
     s.hitMarker = Math.max(0, s.hitMarker - dt);
     s.noticeTime = Math.max(0, s.noticeTime - dt);
     this.flash = Math.max(0, this.flash - dt);
+    this.killMarker = Math.max(0, this.killMarker - dt);
+    this.helpTime += dt;
+    this.easeResolution(dt);
+    for (const h of this.hurtFrom) h.time -= dt;
+    while (this.hurtFrom.length && this.hurtFrom[0].time <= 0) this.hurtFrom.shift();
     this.recoil *= Math.exp(-dt * 14);
     const mouse = this.lock?.consume();
     if (mouse) this.look.mouse(mouse.x, mouse.y);
@@ -791,13 +958,14 @@ export class BreachScene extends Scene3D {
       this.footsteps -= dt;
       if (this.footsteps <= 0) {
         this.footsteps = input.isDown("sprint") || this.touchSprint ? 0.26 : 0.36;
-        this.app.audio.play("breach-step", { volume: 0.4 });
+        this.app.audio.play("breach-step", { volume: rand(0.34, 0.46), pitch: rand(0.88, 1.12) });
       }
     }
     // Landing dips the view and the gun; a hard fall dips them more.
     if (!this.player.grounded) this.fallSpeed = Math.max(this.fallSpeed, -this.player.velocity.y);
     else if (!this.wasGrounded) {
       const hard = Math.min(9, this.fallSpeed);
+      if (hard > 2) this.app.audio.play("breach-land", { volume: Math.min(0.8, hard * 0.1) });
       this.look.dip.velocity -= 0.35 + hard * 0.12;
       this.gunKick.lift.velocity -= 0.4 + hard * 0.1;
       this.fallSpeed = 0;
@@ -807,6 +975,12 @@ export class BreachScene extends Scene3D {
     this.look.update(dt);
     this.shake.update(dt);
     this.placeCamera();
+    const listener = this.app.audio.listener as { x: number; y: number; z?: number; right?: { x: number; y: number; z: number }; range: number };
+    listener.x = this.eye.x;
+    listener.y = this.eye.y;
+    listener.z = this.eye.z;
+    listener.right = this.look.right();
+    listener.range = 46;
     for (const w of this.weapons) w.update(dt);
     const weapon = this.weapons[this.weaponIndex],
       directions = weapon.trigger(
@@ -819,7 +993,7 @@ export class BreachScene extends Scene3D {
       this.flash = scatter ? 0.07 : 0.05;
       this.recoil = scatter ? 0.22 : 0.075;
       this.look.turn(0, scatter ? 0.014 : 0.0028);
-      this.app.audio.play(scatter ? "breach-scatter" : "breach-rifle");
+      this.app.audio.play(scatter ? "breach-scatter" : "breach-rifle", { pitch: rand(0.96, 1.04) });
       this.kickGun(scatter);
       const muzzle = this.muzzleWorld();
       this.fx.muzzleSmoke(muzzle, this.look.forward(), scatter, this.player.velocity);
@@ -843,7 +1017,11 @@ export class BreachScene extends Scene3D {
             n = hit.normal.clone(),
             d = dir.clone();
           if (hit.target) this.fx.after(delay, () => this.fx.hitDrone(at, n, d, scatter));
-          else this.fx.after(delay, () => this.fx.impact(at, n, d, scatter ? "pellet" : "pulse"));
+          else
+            this.fx.after(delay, () => {
+              this.fx.impact(at, n, d, scatter ? "pellet" : "pulse");
+              if (!scatter || rand(0, 1) < 0.25) this.app.audio.play("breach-impact", { ...this.at(at, 0.5), pitch: rand(0.8, 1.25) });
+            });
         }
       }
     }
@@ -851,19 +1029,22 @@ export class BreachScene extends Scene3D {
       (input.isDown("fire") || this.touchFiring) &&
       weapon.ammo === 0 &&
       weapon.reserve > 0 &&
-      weapon.reloadRemaining === 0
+      weapon.reloadRemaining === 0 &&
+      weapon.reload()
     )
-      weapon.reload();
+      this.reloadSound();
     this.updateEnemies(dt);
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       const hit = b.shot.step(this.combat, dt);
-      b.fx.move(b.shot.position, b.shot.velocity, dt, s.time);
+      b.fx.move(b.shot.position, b.shot.velocity, dt, s.time, b.shot.position.distanceTo(this.eye));
       if (hit) {
         if (hit.collider === this.player.collider.handle) {
-          this.shake.kick(0.06, 0.3);
-          this.look.punchPitch.velocity += rand(-1.2, 1.2);
-          this.look.punchYaw.velocity += rand(-1.5, 1.5);
+          if (!this.calm) {
+            this.shake.kick(0.05, 0.3);
+            this.look.punchPitch.velocity += rand(-1.1, 1.1);
+            this.look.punchYaw.velocity += rand(-1.4, 1.4);
+          }
         } else this.fx.impact(hit.point, hit.normal, b.shot.velocity.clone().normalize(), "bolt");
       }
       if (!b.shot.alive) {
@@ -882,21 +1063,17 @@ export class BreachScene extends Scene3D {
       )
         this.nearestRelay = i;
     }
-    this.art.rotor.rotation.y += dt * (0.2 + s.relays.filter(Boolean).length * 0.85);
-    this.art.animate(s.time);
-    this.weather.advance(dt);
+    this.art.animate(s.time, s.completed, this.eye);
+    this.lightning.update(dt, this.calm);
+    if (this.lightning.thunder) this.app.audio.play("breach-thunder", { volume: rand(0.5, 0.9), pitch: rand(0.8, 1.1), pan: rand(-0.6, 0.6) });
+    this.sound.update(dt, this.enemies.filter((e) => e.health > 0).map((e) => e.node.position));
+    this.advanceWeather(dt);
     this.vaporTime += dt;
     while (this.vaporTime >= 0.033) {
       this.vaporTime -= 0.033;
       const wind = this.weather.wind;
       this.draft.set(wind.x * 0.2, 0.75, wind.z * 0.2);
-      this.steam.emit(this.vents[this.ventIndex++ % this.vents.length], this.draft, 1, 0.168, 1.65, 0.83);
-    }
-    for (const r of this.art.relays) {
-      const ring = r.children.find(
-        (c) => c instanceof Mesh3D && c.geometry === this.art.ring,
-      );
-      if (ring instanceof Mesh3D) ring.rotation.z = Math.sin(s.time) * 0.08;
+      this.steam.emit(this.vents[this.ventIndex++ % this.vents.length], this.draft, 1, 0.05, 1.5, 0.5);
     }
     this.animateGun(dt);
     this.syncWeapon();
@@ -907,6 +1084,8 @@ export class BreachScene extends Scene3D {
     for (const e of this.enemies) {
       if (e.health <= 0) continue;
       e.flash = Math.max(0, e.flash - dt);
+      // Its plating carries a faint light of its own, so it never sinks into a dark wall, and flares on a hit.
+      for (const m of e.visual.hull) m.glow = 0.28 + (e.flash / 0.12) * 0.9;
       e.repath -= dt;
       const delta = this.player.position.clone().sub(e.position),
         distance = Math.hypot(delta.x, delta.z);
@@ -963,8 +1142,9 @@ export class BreachScene extends Scene3D {
       e.rotor += dt * (16 + Math.hypot(e.vel.x, e.vel.z) * 4 + charging * 6);
       for (const [i, r] of e.visual.rotors.entries()) r.node.rotation.y = e.rotor * (i % 2 ? -1 : 1);
       // The eye: flares on hits and while charging, flickers when badly hurt.
-      e.eye.emissiveIntensity = e.flash > 0 ? 2.2 : 0.55 + charging * charging * 3.5 + (hurt < 0.3 ? rand(-0.4, 0.3) : 0);
-      e.eye.color = e.eye.emissive = mixColor(P.red, 0xffe0d8, e.flash > 0 ? 0.8 : charging * 0.6);
+      e.visual.lamp.intensity = (hurt < 0.3 && rand(0, 1) < 0.3 ? 6 : 30) * (1 + charging);
+      e.eye.emissiveIntensity = e.flash > 0 ? 6 : 0.6 + charging * charging * 9 + (hurt < 0.3 ? rand(-0.5, 0.6) : 0);
+      e.eye.color = e.eye.emissive = mixColor(HOSTILE, 0xffd8cc, e.flash > 0 ? 0.8 : charging * 0.6);
       const eyeScale = 1 + charging * 0.45;
       e.core.setScale(e.visual.coreScale[0] * eyeScale, e.visual.coreScale[1] * eyeScale, e.visual.coreScale[2]);
       // Damaged drones smoke, then burn and spit sparks.
@@ -985,6 +1165,7 @@ export class BreachScene extends Scene3D {
           const hit = this.combat.cast(origin, aim, distance + 2, e.body.collider(0).handle);
           if (hit?.collider === this.player.collider.handle && this.bolts.length < 32) {
             e.charge = chargeTime;
+            this.app.audio.play("breach-charge", this.at(e.node.position, 0.55));
             this.fx.charge(e.visual.frame, new Vec3(e.visual.eye[0], e.visual.eye[1], e.visual.eye[2] - 0.3), chargeTime);
           } else e.cooldown = chargeTime + 0.25;
         }
@@ -1011,7 +1192,7 @@ export class BreachScene extends Scene3D {
     // Recoil: shoved back, nose up, a twitch toward the firing barrel.
     e.kick.velocity += e.heavy ? 1.6 : 2.2;
     e.tilt[1].velocity += (e.barrel ? -1 : 1) * 2.5;
-    this.app.audio.play("breach-drone", spatialAudio3D(this.eye, this.look.right(), origin, 35));
+    this.app.audio.play("breach-drone", this.at(origin, 0.8));
   }
   /** The kick of one shot on the first-person gun and the view. */
   private kickGun(scatter: boolean): void {
@@ -1024,7 +1205,7 @@ export class BreachScene extends Scene3D {
       k.lift.velocity += 0.8;
       this.look.punchPitch.velocity += 1.3;
       this.look.punchYaw.velocity += rand(-0.6, 0.6);
-      this.shake.kick(0.022, 0.18);
+      if (!this.calm) this.shake.kick(0.022, 0.18);
       this.heat = Math.min(1, this.heat + 0.22);
       this.pumpTime = 0;
       this.pumpEjected = false;
@@ -1040,17 +1221,18 @@ export class BreachScene extends Scene3D {
       this.eject(0);
     }
     this.sprintBlend *= 0.3;
+    this.boltTime = 0;
     this.flashes[this.weaponIndex].fire();
   }
   /** The current gun's muzzle in the world. */
   private muzzleWorld(): Vec3 {
     const i = this.weaponIndex;
     this.syncWeapon();
-    return this.art.weaponModels[i].localToWorld(new Vec3(...this.art.muzzles[i]));
+    return this.art.guns[i].node.localToWorld(new Vec3(...this.art.muzzles[i]));
   }
   /** Throw a spent casing (rifle) or shell (scattergun) out of the ejection port. */
   private eject(i: number): void {
-    const gun = this.art.weaponModels[i],
+    const gun = this.art.guns[i].node,
       port = this.art.ports[i];
     const at = gun.localToWorld(new Vec3(...port)),
       out = gun.localToWorld(new Vec3(port[0] + 1, port[1] + rand(0.5, 0.9), port[2] + rand(0.1, 0.4))).sub(at).normalize();
@@ -1063,6 +1245,7 @@ export class BreachScene extends Scene3D {
       radius: i ? 0.014 : 0.008,
       bounce: 0.45,
       life: rand(2.5, 3.5),
+      onBounce: (p, _n, speed) => speed > 1.2 && this.app.audio.play(i ? "breach-shell" : "breach-casing", { ...this.at(p, 0.35), pitch: rand(0.85, 1.2) }),
     });
   }
   /** Per-frame gun motion that is not a spring: heat, sprint, draw, pump and vent smoke. */
@@ -1073,11 +1256,16 @@ export class BreachScene extends Scene3D {
     this.sprintBlend += ((sprinting ? 1 : 0) - this.sprintBlend) * (1 - Math.exp(-dt * 8));
     this.raise = Math.min(1, this.raise + dt / 0.4);
     this.heat = Math.max(0, this.heat - dt * 0.45);
-    for (const [i, m] of this.art.weaponGlows.entries()) {
+    this.boltTime += dt;
+    for (const [i, g] of this.art.guns.entries()) {
+      // The coil behind the vents goes from dark through orange to near white.
       const h = i === this.weaponIndex ? this.heat : 0;
-      m.emissiveIntensity = 0.55 + h * 2.4;
-      m.color = m.emissive = mixColor(i ? P.amber : P.cyan, 0xffffff, h * 0.45);
+      g.heat.color = mixColor(0x24110a, mixColor(0xff5a18, 0xffd9a0, h), Math.min(1, h * 3.2));
+      g.heat.emissive = mixColor(0xff4a10, 0xffb060, h);
+      g.heat.emissiveIntensity = h * 5;
     }
+    const w0 = this.weapons[0];
+    this.art.showAmmo(w0.ammo, w0.ammo <= 7);
     for (const f of this.flashes) f.update(dt);
     // Mouse sway: the gun lags behind the view.
     const dy = this.look.yaw - this.lastLook.yaw,
@@ -1103,8 +1291,8 @@ export class BreachScene extends Scene3D {
       this.ventSmoke -= dt;
       if (this.ventSmoke <= 0) {
         this.ventSmoke = 0.09 / this.heat;
-        const gun = this.art.weaponModels[this.weaponIndex],
-          vx = rand(-1, 1) < 0 ? -0.08 : 0.08;
+        const gun = this.art.guns[this.weaponIndex].node,
+          vx = rand(-1, 1) < 0 ? -0.034 : 0.034;
         this.fx.sprites.spawn({
           texture: "smoke",
           variant: 0,
@@ -1124,8 +1312,9 @@ export class BreachScene extends Scene3D {
   }
   private placeCamera(): void {
     if (this.state.phase === "title") {
-      this.camera3D.position.set(8.5, 5.6, 22);
-      this.camera3D.lookAt(-3.5, 2.6, -8);
+      const t = this.calm ? 0 : this.titleTime;
+      this.camera3D.position.set(4.6 + Math.sin(t * 0.09) * 0.5, 1.5 + Math.sin(t * 0.13) * 0.08, 17.2);
+      this.camera3D.lookAt(-6.4 + Math.sin(t * 0.07) * 0.4, 3.0, -5);
       this.art.weaponRoot.visible = false;
       return;
     }
@@ -1170,63 +1359,90 @@ export class BreachScene extends Scene3D {
         const u = Math.max(0, Math.min(1, (x - a) / (b - a)));
         return u * u * (3 - 2 * u);
       };
-    for (let i = 0; i < this.art.weaponModels.length; i++) {
-      const gun = this.art.weaponModels[i];
+    for (let i = 0; i < this.art.guns.length; i++) {
+      const v = this.art.guns[i],
+        gun = v.node;
       gun.visible = i === this.weaponIndex;
+      if (!gun.visible) continue;
       // Reload: tilt the gun over, swap the cell (rifle) or feed shells (scattergun), settle.
       const w = this.weapons[i],
         rt = w.reloadRemaining > 0 ? 1 - w.reloadRemaining / w.definition.reloadSeconds : -1,
-        rl = rt < 0 ? 0 : ss(0, 0.18, rt) * (1 - ss(0.82, 1, rt));
+        rl = rt < 0 ? 0 : ss(0, 0.16, rt) * (1 - ss(0.84, 1, rt)),
+        bump = (at: number, wide: number) => Math.exp(-(((rt - at) / wide) ** 2));
       let seat = 0,
         partY = 0,
-        partZ = 0;
-      if (rt >= 0 && i === 0) {
-        seat = Math.exp(-(((rt - 0.64) / 0.035) ** 2));
-        if (rt < 0.4) partY = -0.36 * ss(0.14, 0.36, rt);
-        else partY = -0.3 * (1 - ss(0.42, 0.62, rt));
-        partZ = partY * -0.1;
-      } else if (rt >= 0)
-        for (const at of [0.3, 0.42, 0.54, 0.66]) seat += Math.exp(-(((rt - at) / 0.025) ** 2)) * 0.6;
-      // Scattergun pump stroke: after a shot, and once at the end of a reload.
-      let stroke = 0;
-      if (i === 1) {
-        if (this.pumpTime >= 0) stroke = Math.sin(Math.PI * ss(0.1, 0.46, this.pumpTime));
-        if (rt >= 0) stroke = Math.max(stroke, Math.sin(Math.PI * ss(0.74, 0.92, rt)));
-        partZ = stroke * 0.09;
+        partZ = 0,
+        rack = 0;
+      const h = v.left;
+      h.setPosition(...v.hold);
+      h.rotation.set(0, 0, 0);
+      if (i === 0) {
+        if (rt >= 0) {
+          // The support hand drops to the magazine, pulls it, brings up a fresh one, then racks the bolt.
+          const grab = ss(0.02, 0.14, rt) * (1 - ss(0.68, 0.78, rt)),
+            pull = rt < 0.4 ? ss(0.16, 0.36, rt) : 1 - ss(0.42, 0.62, rt),
+            charge = ss(0.72, 0.8, rt) * (1 - ss(0.93, 1, rt));
+          seat = bump(0.64, 0.035);
+          partY = -0.36 * pull;
+          partZ = 0.05 * pull;
+          rack = Math.sin(Math.PI * ss(0.8, 0.92, rt));
+          h.position.x += grab * 0.034 - pull * 0.03 - charge * 0.012;
+          h.position.y += -grab * 0.2 + partY + charge * 0.052;
+          h.position.z += grab * 0.2 + partZ + charge * (0.29 + rack * 0.06);
+          h.rotation.set(grab * 0.35, 0, grab * 0.3 + charge * 0.2);
+        }
+        const cycle = this.boltTime < 0.075 ? Math.sin((Math.PI * this.boltTime) / 0.075) : 0;
+        v.bolt!.position.z = 0.062 * Math.max(cycle, rack);
+      } else {
+        // Pump stroke: after a shot, and once at the end of a reload. Shells go in one by one.
+        let stroke = this.pumpTime >= 0 ? Math.sin(Math.PI * ss(0.1, 0.46, this.pumpTime)) : 0;
+        if (rt >= 0) {
+          const feed = ss(0.06, 0.2, rt) * (1 - ss(0.68, 0.77, rt));
+          let push = 0;
+          for (const at of [0.3, 0.42, 0.54, 0.66]) {
+            seat += bump(at, 0.025) * 0.6;
+            push += bump(at, 0.035);
+          }
+          stroke = Math.max(stroke, Math.sin(Math.PI * ss(0.79, 0.94, rt)));
+          h.position.x += feed * 0.02;
+          h.position.y += feed * (-0.13 + push * 0.055);
+          h.position.z += feed * (0.23 - push * 0.03);
+          h.rotation.set(feed * 0.3, 0, feed * 0.35);
+        }
+        partZ = stroke * 0.085;
+        h.position.z += partZ;
+        rack = stroke;
       }
-      const part = this.art.weaponParts[i];
-      part.position.set(0, partY, partZ);
-      part.visible = partY > -0.33;
+      v.part.position.set(0, partY, partZ);
+      v.part.visible = partY > -0.34;
+      const breath = this.calm ? 0 : 1;
       gun.rotation.set(
-        this.look.pitch + k.pitch.value - sp * 0.32 + rl * 0.18 + seat * 0.05 + this.sway.y.value * 1.5 - (1 - draw) * 0.9 + Math.sin(t * 1.1) * 0.004,
-        k.yaw.value - this.sway.x.value * 1.6 + sp * 0.62 + rl * 0.28,
-        k.roll.value + Math.sin(ph) * 0.02 * moving - this.sway.x.value * 1.2 + sp * 0.32 - rl * 0.6 - stroke * 0.09 + (1 - draw) * 0.3,
+        this.look.pitch + k.pitch.value - sp * 0.34 + rl * 0.2 + seat * 0.05 + this.sway.y.value * 1.5 - (1 - draw) * 0.9 + Math.sin(t * 1.1) * 0.005 * breath,
+        k.yaw.value - this.sway.x.value * 1.6 + sp * 0.62 + rl * 0.3,
+        k.roll.value + Math.sin(ph) * 0.02 * moving - this.sway.x.value * 1.2 + sp * 0.32 - rl * 0.55 - (i ? rack * 0.09 : rack * 0.05) + (1 - draw) * 0.3,
       );
-      gun.setScale(0.8);
+      // Draw the gun as through a 55 degree lens whatever the view's own: deeper by the ratio of the two.
+      const lens = Math.tan((this.camera3D.fov * Math.PI) / 360) / 0.521;
+      gun.setScale(1, 1, lens);
       const offset = new Vec3(
-        0.3 + Math.sin(ph) * 0.011 * moving + this.sway.x.value * 0.6 - sp * 0.05 - rl * 0.05,
-        -0.29 + k.lift.value - Math.abs(Math.cos(ph)) * 0.014 * moving + Math.sin(t * 1.7) * 0.0025 + this.sway.y.value * 0.5 - sp * 0.07 - rl * 0.07 + seat * 0.02 - stroke * 0.012 - (1 - draw) * 0.32,
-        -0.65 + k.back.value + sp * 0.05 + rl * 0.03,
+        0.158 + Math.sin(ph) * 0.009 * moving + this.sway.x.value * 0.6 - sp * 0.04 - rl * 0.035 + Math.sin(t * 0.83) * 0.0018 * breath,
+        -0.186 + k.lift.value - Math.abs(Math.cos(ph)) * 0.012 * moving + Math.sin(t * 1.7) * 0.0028 * breath + this.sway.y.value * 0.5 - sp * 0.06 - rl * 0.02 + seat * 0.02 - (i ? rack * 0.012 : 0) - (1 - draw) * 0.32,
+        (-0.425 + k.back.value + sp * 0.05 + rl * 0.02) * lens,
       );
       const c = Math.cos(this.look.pitch),
         s = Math.sin(this.look.pitch);
-      gun.position.set(
-        offset.x,
-        offset.y * c - offset.z * s,
-        offset.y * s + offset.z * c,
-      );
+      gun.position.set(offset.x, offset.y * c - offset.z * s, offset.y * s + offset.z * c);
     }
     // The flash light rides at the live gun's muzzle.
-    const gun = this.art.weaponModels[this.weaponIndex],
+    const gun = this.art.guns[this.weaponIndex].node,
       light = this.art.muzzleLight,
       lit = this.flashes?.[this.weaponIndex]?.lit ?? 0;
     if (light.parent !== gun) gun.add(light);
     const m = this.art.muzzles[this.weaponIndex];
-    light.position.set(m[0], m[1], m[2] - 0.05);
-    light.color = this.weaponIndex ? 0xffa050 : 0x7ff5e4;
-    light.intensity = lit * (this.weaponIndex ? 16 : 8);
-    light.range = this.weaponIndex ? 9 : 6;
-    this.art.muzzle.visible = false;
+    light.position.set(m[0], m[1] + 0.03, m[2] - 0.05);
+    light.color = this.weaponIndex ? 0xffa050 : 0x8ff2e2;
+    light.intensity = lit * (this.weaponIndex ? 34 : 16);
+    light.range = this.weaponIndex ? 13 : 9;
   }
   get diagnostics() {
     return {
@@ -1247,311 +1463,12 @@ export class BreachScene extends Scene3D {
   }
   override exit(): void {
     this.destroyed = true;
+    this.sound.stop();
     this.lock?.dispose();
     for (const e of this.enemies) e.removeTarget();
   }
   get showDiagnostics(): boolean {
     return this.debugHud;
-  }
-}
-class BreachHud extends Node {
-  constructor(private game: BreachScene) {
-    super();
-  }
-  override render(ctx: DrawContext): void {
-    if (this.game.touchUI) {
-      this.game.showSticks();
-      return renderTouchHud(ctx, this.game);
-    }
-    const g = this.game,
-      s = g.state,
-      w = g.weapons[g.weaponIndex],
-      clock = g.app.time,
-      text = (
-        value: string,
-        x: number,
-        y: number,
-        size = 14,
-        color = 0xe5ebdf,
-        align: "left" | "center" | "right" = "left",
-        weight = 600,
-        alpha = 1,
-      ) =>
-        ctx.text(value, x, y, {
-          font: { family: "Arial", size, weight },
-          color,
-          align,
-          shadow: null,
-          alpha,
-        });
-    // Glass panel: deep slate fill, a hairline frame and cyan corner brackets.
-    const panel = (x: number, y: number, pw: number, ph: number, accent: number = P.cyan, alpha = 0.78) => {
-      ctx.rect(x, y, pw, ph, P.black, alpha);
-      ctx.rect(x, y, pw, Math.min(18, ph / 3), 0x1d2a35, 0.35);
-      ctx.frame(x, y, pw, ph, 0x8fa6b3, 0.16);
-      const c = 9;
-      ctx.rect(x - 1, y - 1, c, 2, accent);
-      ctx.rect(x - 1, y - 1, 2, c, accent);
-      ctx.rect(x + pw - c + 1, y + ph - 1, c, 2, accent);
-      ctx.rect(x + pw - 1, y + ph - c + 1, 2, c, accent);
-    };
-    const button = (label: string, x: number, y: number, width: number, accent = true) => {
-      if (accent) {
-        ctx.rect(x - 3, y - 3, width + 6, 58, P.cyan, 0.12, true);
-        ctx.rect(x, y, width, 52, P.cyan, 0.97);
-        ctx.rect(x, y + 48, width, 4, 0x2fb9a4, 1);
-        ctx.rect(x + width - 52, y, 1, 52, P.black, 0.25);
-      } else {
-        ctx.rect(x, y, width, 52, P.dark, 0.96);
-        ctx.frame(x, y, width, 52, P.steel, 0.4);
-      }
-      text(label, x + width / 2, y + 16, 16, accent ? P.black : P.chalk, "center", 700);
-    };
-    const blink = Math.sin(clock * 5) > 0;
-    if (s.phase === "title") {
-      // Left column: the title card. Hit areas match BreachScene's pointer handlers.
-      for (let k = 0; k < 8; k++) ctx.rect(0, 0, 520 + k * 40, 720, P.black, 0.07);
-      ctx.rect(36, 38, 450, 625, P.black, 0.86);
-      ctx.rect(36, 38, 450, 120, 0x15212b, 0.5);
-      ctx.frame(36, 38, 450, 625, 0x8fa6b3, 0.18);
-      ctx.rect(36, 38, 4, 625, P.cyan);
-      ctx.rect(40, 38, 10, 625, P.cyan, 0.08, true);
-      ctx.rect(66, 70, 28, 4, P.cyan);
-      text("RELAY 07   /   OFFSHORE ARRAY", 108, 63, 12, P.cyan);
-      text("SIGNAL", 63, 113, 88, 0x000000, "left", 800, 0.5);
-      text("SIGNAL", 60, 110, 88, 0xf3efe2, "left", 800);
-      text("BREACH", 63, 193, 88, 0x000000, "left", 800, 0.5);
-      text("BREACH", 60, 190, 88, 0xf3efe2, "left", 800);
-      ctx.rect(66, 283, 64, 3, P.orange);
-      ctx.rect(134, 283, 18, 3, P.orange, 0.5);
-      ctx.rect(156, 283, 6, 3, P.orange, 0.3);
-      text("THE STATION IS NO LONGER OURS.", 68, 304, 13, P.orange);
-      text("Cut through security. Reboot three relays.", 68, 343, 17, 0xb9c8cc, "left", 400);
-      text("Two weapons. Three response waves.", 68, 370, 17, 0xb9c8cc, "left", 400);
-      text("One way to bring the signal back.", 68, 397, 17, 0xb9c8cc, "left", 400);
-      ctx.rect(68, 440, 386, 1, P.steel, 0.3);
-      text("01  /  SINGLE PLAYER CAMPAIGN", 68, 456, 12, P.chalk);
-      button("ENTER THE STATION   →", 66, 493, 322);
-      text("CONTROL SETTINGS", 68, 573, 12, P.cyan);
-      text("ENTER TO BEGIN", 390, 573, 11, P.chalk, "right", 600, blink ? 1 : 0.45);
-      ctx.rect(68, 605, 386, 1, P.steel, 0.3);
-      text("A BLACKIRON ORIGINAL", 68, 625, 11, P.steel);
-      text("FPS  /  01", 453, 625, 11, P.steel, "right");
-      // Right column: status chips over the scene.
-      panel(1000, 38, 240, 32, P.red, 0.7);
-      ctx.rect(1016, 50, 8, 8, P.red, blink ? 1 : 0.3);
-      text("SECURITY OVERRIDE REQUIRED", 1227, 48, 11, P.chalk, "right");
-      text("STORM ADVISORY  ·  WIND 41 KN  ·  SEA STATE 6", 1227, 82, 10, P.steel, "right");
-      text("07", 1235, 572, 92, 0x000000, "right", 800, 0.45);
-      text("07", 1232, 569, 92, P.chalk, "right", 800, 0.92);
-      ctx.rect(1110, 660, 122, 2, P.cyan);
-      text("THE RELAY STATION", 1226, 670, 13, P.chalk, "right");
-    } else {
-      panel(28, 25, 287, 61);
-      ctx.rect(28, 25, 3, 61, P.cyan);
-      text("SIGNAL BREACH", 45, 38, 15, P.chalk, "left", 700);
-      text(`${s.completed} / 3 RELAYS ONLINE`, 45, 62, 11, P.cyan);
-      for (let i = 0; i < 3; i++) {
-        if (s.relays[i]) ctx.rect(228 + i * 22, 46, 17, 22, P.cyan, 0.25, true);
-        ctx.rect(230 + i * 22, 48, 13, 18, s.relays[i] ? P.cyan : P.steel, s.relays[i] ? 1 : 0.3);
-      }
-      // Compass strip: ticks every 15 degrees, cardinal letters, centred heading readout.
-      const heading = ((((g.look.yaw * 180) / Math.PI) % 360) + 360) % 360;
-      ctx.rect(470, 26, 340, 26, P.black, 0.55);
-      ctx.rect(470, 52, 340, 1, P.steel, 0.35);
-      for (let d = -165; d <= 180; d += 15) {
-        const deg = Math.round(heading / 15) * 15 + d,
-          x = 640 + (deg - heading) * 1.6;
-        if (x < 476 || x > 804) continue;
-        const n = ((deg % 360) + 360) % 360,
-          card = n % 90 === 0,
-          fade = 1 - Math.abs(x - 640) / 170;
-        ctx.rect(x, card ? 40 : 45, 1, card ? 12 : 7, P.chalk, 0.6 * fade);
-        if (card) text(["N", "E", "S", "W"][n / 90], x, 27, 11, n === 0 ? P.orange : P.chalk, "center", 700, fade);
-      }
-      ctx.rect(639, 52, 2, 6, P.cyan);
-      text(`${Math.round(heading).toString().padStart(3, "0")}°`, 640, 60, 10, P.cyan, "center");
-      text("RELAY 07  ·  OFFSHORE", 640, 76, 9, P.steel, "center");
-      panel(990, 25, 262, 61);
-      text(`RESPONSE ${Math.min(3, s.wave + 1)} / 3`, 1008, 39, 12, P.chalk, "left", 700);
-      text(
-        `${String(Math.floor(s.time / 60)).padStart(2, "0")}:${String(Math.floor(s.time % 60)).padStart(2, "0")}`,
-        1233,
-        37,
-        20,
-        P.cyan,
-        "right",
-        700,
-      );
-      text(`${g.enemies.filter((e) => e.health > 0).length} HOSTILES   /   ${s.kills} NEUTRALIZED`, 1008, 63, 10, P.steel);
-      // Map is deliberately schematic: route choice, relays and moving contacts.
-      panel(1110, 102, 142, 158, P.cyan, 0.7);
-      ctx.frame(1128, 117, 106, 118, P.steel, 0.25);
-      ctx.rect(1181 - 13 * 2.2, 117, 1, 118, P.steel, 0.15);
-      ctx.rect(1181 + 13 * 2.2, 117, 1, 118, P.steel, 0.15);
-      for (let i = 0; i < 3; i++) {
-        const p = RELAYS[i];
-        ctx.rect(1181 + p.x * 2.2 - 3, 180 + p.z * 2.1 - 3, 6, 6, s.relays[i] ? P.cyan : P.amber);
-        ctx.rect(1181 + p.x * 2.2 - 5, 180 + p.z * 2.1 - 5, 10, 10, s.relays[i] ? P.cyan : P.amber, 0.25, true);
-      }
-      for (const e of g.enemies)
-        if (e.health > 0) {
-          ctx.rect(1181 + e.position.x * 2.2 - 2, 180 + e.position.z * 2.1 - 2, 4, 4, P.red);
-          ctx.rect(1181 + e.position.x * 2.2 - 4, 180 + e.position.z * 2.1 - 4, 8, 8, P.red, blink ? 0.3 : 0.1, true);
-        }
-      ctx.rect(1181 + g.player.position.x * 2.2 - 3, 180 + g.player.position.z * 2.1 - 3, 6, 6, 0xffffff);
-      text("RELAY SCAN", 1181, 244, 9, P.steel, "center");
-      // Minimal crosshair expands with recoil. Hit confirmation is brief.
-      const gap = 5 + g.recoil * 40,
-        color = s.hitMarker > 0 ? P.orange : P.cyan;
-      ctx.rect(640 - gap - 9, 358, 9, 4, P.black, 0.35);
-      ctx.rect(640 + gap, 358, 9, 4, P.black, 0.35);
-      ctx.rect(640 - gap - 8, 359, 7, 2, color);
-      ctx.rect(640 + gap + 1, 359, 7, 2, color);
-      ctx.rect(639, 360 - gap - 8, 2, 7, color);
-      ctx.rect(639, 360 + gap + 1, 2, 7, color);
-      ctx.rect(639, 359, 2, 2, 0xffffff);
-      if (s.hitMarker > 0) {
-        for (const [x, y] of [
-          [-12, -12],
-          [9, 9],
-          [-12, 9],
-          [9, -12],
-        ])
-          ctx.rect(640 + x, 360 + y, 4, 4, P.orange);
-      }
-      const low = s.health < 30;
-      panel(28, 617, 266, 77, low ? P.red : P.cyan);
-      ctx.rect(28, 617, 3, 77, low ? P.red : P.cyan);
-      text("INTEGRITY", 46, 631, 10, P.steel, "left", 700);
-      text(String(Math.ceil(s.health)).padStart(3, "0"), 45, 650, 31, low ? P.red : P.chalk, "left", 700);
-      for (let i = 0; i < 10; i++) {
-        const on = s.health > i * 10;
-        ctx.rect(118 + i * 15, 663, 11, 14, on ? (low ? P.red : P.cyan) : P.steel, on ? 1 : 0.18);
-        if (on) ctx.rect(118 + i * 15, 663, 11, 3, 0xffffff, 0.25);
-      }
-      if (low && blink) ctx.rect(118, 683, 146, 2, P.red, 0.8);
-      panel(968, 601, 284, 93, P.orange);
-      ctx.rect(1249, 601, 3, 93, P.orange);
-      text(g.weaponIndex === 0 ? "AR-04 / PULSE RIFLE" : "SG-08 / SCATTERGUN", 989, 615, 11, P.chalk, "left", 700);
-      text(String(w.ammo).padStart(2, "0"), 990, 638, 39, w.ammo <= w.definition.magazine * 0.25 ? P.orange : P.chalk, "left", 700);
-      text(`/ ${w.reserve}`, 1050, 658, 15, P.steel);
-      for (let i = 0; i < 2; i++) ctx.rect(1132 + i * 50, 652, 44, 2, i === g.weaponIndex ? P.cyan : P.steel, i === g.weaponIndex ? 1 : 0.3);
-      text("1  RIFLE    2  SCATTER", 1230, 635, 10, P.steel, "right");
-      text(w.reloadRemaining > 0 ? "RELOADING…" : "R  RELOAD", 1230, 672, 10, w.reloadRemaining > 0 ? P.orange : P.cyan, "right", 700);
-      if (w.reloadRemaining > 0) ctx.rect(990, 689, 236 * (1 - w.reloadRemaining / w.definition.reloadSeconds), 2, P.orange);
-      text("WASD MOVE   SHIFT SPRINT   SPACE JUMP   E RELAY", 640, 675, 10, P.chalk, "center", 600, 0.75);
-      text("ESC PAUSE   •   F1 SETTINGS   •   M SOUND", 640, 694, 9, P.steel, "center");
-      if (g.nearestRelay >= 0 && s.phase === "playing") {
-        const locked = g.enemies.some((e) => e.health > 0);
-        panel(420, 478, 440, 54, locked ? P.red : P.amber, 0.88);
-        text(locked ? "RELAY LOCKED / CLEAR SECURITY FIRST" : "[ E ]   REBOOT RELAY / RESTORE +30 INTEGRITY", 640, 498, 12, locked ? P.red : P.amber, "center", 700);
-      }
-      if (s.noticeTime > 0) {
-        const a = Math.min(1, s.noticeTime * 3);
-        ctx.rect(387, 111, 506, 37, P.black, 0.78 * a);
-        ctx.rect(387, 111, 506, 1, P.cyan, 0.6 * a);
-        ctx.rect(387, 147, 506, 1, P.cyan, 0.6 * a);
-        ctx.rect(387, 111, 3, 37, P.cyan, a);
-        ctx.rect(890, 111, 3, 37, P.cyan, a);
-        text(s.notice, 640, 123, 12, P.cyan, "center", 700, a);
-      }
-      if (s.damageFlash > 0) {
-        const a = s.damageFlash * 2;
-        for (let k = 0; k < 4; k++) {
-          const t = 8 + k * 14,
-            al = a * (0.5 - k * 0.11);
-          ctx.rect(0, 0, 1280, t, P.red, al);
-          ctx.rect(0, 720 - t, 1280, t, P.red, al);
-          ctx.rect(0, 0, t, 720, P.red, al);
-          ctx.rect(1280 - t, 0, t, 720, P.red, al);
-        }
-      }
-      if (s.phase === "playing" && !g.lock?.locked) {
-        panel(402, 554, 476, 40, P.cyan, 0.85);
-        text(
-          g.lock?.dragFallback ? "HOLD RIGHT MOUSE TO AIM · LEFT CLICK FIRES" : "CLICK TO CAPTURE MOUSE  /  ARROWS AIM · J FIRES",
-          640,
-          568,
-          11,
-          P.cyan,
-          "center",
-          700,
-        );
-      }
-    }
-    if (s.phase === "paused" || s.phase === "won" || s.phase === "lost") {
-      ctx.rect(0, 0, 1280, 720, P.black, 0.62);
-      const accent = s.phase === "lost" ? P.orange : P.cyan;
-      ctx.rect(415, 172, 450, 428, P.black, 0.95);
-      ctx.rect(415, 172, 450, 90, 0x15212b, 0.6);
-      ctx.frame(415, 172, 450, 428, 0x8fa6b3, 0.2);
-      ctx.rect(415, 172, 450, 3, accent);
-      ctx.rect(415, 175, 450, 8, accent, 0.08, true);
-      text("RELAY 07 / OPERATOR STATUS", 640, 203, 11, P.steel, "center");
-      const title = s.phase === "paused" ? "SIGNAL HELD" : s.phase === "won" ? "SIGNAL RESTORED" : "SIGNAL LOST";
-      text(title, 640, 256, 36, s.phase === "lost" ? P.orange : P.chalk, "center", 800);
-      ctx.rect(610, 300, 60, 2, accent);
-      text(
-        s.phase === "paused"
-          ? "The station will wait."
-          : s.phase === "won"
-            ? "All three relays are back on the network."
-            : "Security overwhelmed the uplink. Try another route.",
-        640,
-        315,
-        14,
-        0xa9b8bf,
-        "center",
-        400,
-      );
-      if (s.phase === "paused") {
-        button("RESUME OPERATION", 470, 397, 340);
-        text("CONTROL SETTINGS", 640, 482, 13, P.cyan, "center", 700);
-        ctx.rect(560, 520, 160, 1, P.steel, 0.3);
-        text("RESTART STATION", 640, 550, 12, P.steel, "center", 700);
-      } else {
-        text(`${s.kills} CONTACTS   /   ${Math.floor(s.time)} SECONDS   /   ${s.completed} RELAYS`, 640, 369, 12, P.cyan, "center", 700);
-        button("DEPLOY AGAIN   →", 470, 438, 340);
-        text("ENTER TO RESTART", 640, 538, 11, P.steel, "center");
-      }
-    }
-    if (g.settingsOpen) {
-      ctx.rect(0, 0, 1280, 720, P.black, 0.88);
-      ctx.rect(400, 135, 480, 443, P.dark, 0.98);
-      ctx.frame(400, 135, 480, 443, 0x8fa6b3, 0.2);
-      ctx.rect(400, 135, 480, 3, P.cyan);
-      text("OPERATOR CONTROLS", 640, 164, 25, P.chalk, "center", 700);
-      for (const y of [215, 275, 330, 390]) ctx.rect(430, y, 420, 1, P.steel, 0.2);
-      text(`−     MOUSE SENSITIVITY  ${(g.look.sensitivity * 1000).toFixed(1)}     +`, 640, 237, 15, P.cyan, "center");
-      text(`INVERT VERTICAL LOOK    ${g.look.invertY ? "ON" : "OFF"}`, 640, 291, 14, P.chalk, "center");
-      text(`FIELD OF VIEW    ${g.settings.fov}°   /   CLICK TO SWITCH`, 640, 347, 14, P.chalk, "center");
-      text(`REBIND FORWARD`, 527, 407, 12, P.cyan, "center");
-      text("REBIND JUMP", 752, 407, 12, P.cyan, "center");
-      button("BACK", 470, 463, 340);
-      text(
-        g.rebindAction ? `PRESS A LETTER KEY OR SPACE FOR ${g.rebindAction.toUpperCase()} · ESC CANCELS` : "SETTINGS SAVE ON THIS DEVICE",
-        640,
-        543,
-        10,
-        P.steel,
-        "center",
-      );
-    }
-    if (g.message) text(g.message, 640, 92, 11, P.orange, "center");
-    if (g.showDiagnostics) {
-      ctx.rect(28, 104, 350, 94, P.black, 0.93);
-      const d = g.app.renderer.diagnostics as any;
-      text(
-        `${g.app.platform.kind === "native" ? "NATIVE GPU" : "WEBGL2"}  |  ${g.physicsWorld.stats.bodies} BODIES`,
-        43,
-        120,
-        12,
-        P.cyan,
-      );
-      text(`${(d?.estimatedGpuBytes / 1048576).toFixed(1)} MiB EST. GPU  |  ${g.combat.targetCount} TARGETS`, 43, 143, 11, P.chalk);
-      text(`GPU p95 ${d?.gpu?.p95Ms?.toFixed(2) ?? "—"} ms`, 43, 165, 11, P.chalk);
-    }
   }
 }
 export default async function main(app: App): Promise<void> {
@@ -1606,82 +1523,7 @@ export default async function main(app: App): Promise<void> {
   });
   for (const [action, key] of Object.entries(settings.bindings))
     app.input.bind(action, key);
-  const sounds: Record<
-    string,
-    {
-      wave: "noise" | "square" | "sine" | "triangle";
-      freq: number;
-      freqEnd: number;
-      duration: number;
-      volume: number;
-    }
-  > = {
-    rifle: {
-      wave: "square",
-      freq: 220,
-      freqEnd: 58,
-      duration: 0.085,
-      volume: 0.15,
-    },
-    scatter: {
-      wave: "noise",
-      freq: 170,
-      freqEnd: 38,
-      duration: 0.2,
-      volume: 0.24,
-    },
-    hit: {
-      wave: "sine",
-      freq: 800,
-      freqEnd: 520,
-      duration: 0.04,
-      volume: 0.14,
-    },
-    break: {
-      wave: "noise",
-      freq: 110,
-      freqEnd: 30,
-      duration: 0.24,
-      volume: 0.18,
-    },
-    hurt: {
-      wave: "triangle",
-      freq: 120,
-      freqEnd: 45,
-      duration: 0.18,
-      volume: 0.21,
-    },
-    reload: {
-      wave: "square",
-      freq: 440,
-      freqEnd: 140,
-      duration: 0.12,
-      volume: 0.09,
-    },
-    relay: {
-      wave: "sine",
-      freq: 390,
-      freqEnd: 1200,
-      duration: 0.5,
-      volume: 0.22,
-    },
-    drone: {
-      wave: "triangle",
-      freq: 650,
-      freqEnd: 130,
-      duration: 0.12,
-      volume: 0.13,
-    },
-    step: {
-      wave: "noise",
-      freq: 65,
-      freqEnd: 32,
-      duration: 0.035,
-      volume: 0.12,
-    },
-  };
-  for (const [name, sound] of Object.entries(sounds))
-    app.audio.defineSfx(`breach-${name}`, sound);
+  defineSounds(app.audio);
   app.renderer.profiling = true;
   const physics = await createPhysics3D();
   try {

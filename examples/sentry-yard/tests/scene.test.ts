@@ -18,7 +18,8 @@ beforeAll(async () => {
   PlayScene = (await import("../src/scenes/play.ts")).PlayScene;
   YardTitle = (await import("../src/scenes/title.ts")).YardTitle;
   atlas = bakeAtlas();
-});
+  // The art is modelled and shaded in code: a few seconds here, once at build time for players.
+}, 60000);
 
 async function game() {
   const app = await App.create({ headless: true, atlas, config: { viewport: { width: 1280, height: 720 }, fps: false, seed: 17 } });
@@ -31,7 +32,7 @@ async function game() {
 }
 
 test("every sprite the yard names is painted", () => {
-  for (const name of ["slab", "wall.left", "brick.cracked.right", "crate.split.top", "pad", "barrel", "sentry.0", "sentry.7", "sentry.wreck", "op.3.a", "op.down", "blast.ring", "scorch.flat", "hole", "spark.streak", "bolt.streak", "reticle", "lock"]) {
+  for (const name of ["floor.5.5", "land", "lightmap", "wall.gate", "brick.0", "brick.cracked.1", "crate.split.2", "rubble.brick.0", "pad.nw", "barrel.0", "sentry.0", "sentry.7.75", "sentry.3.fire", "sentry.base", "sentry.wreck", "leg.2.5.w3", "op.3.a", "op.3.load1", "ops.0.5", "op.fall.1.5", "blast.ring", "scorch.flat", "hole", "spark.streak", "bolt.streak", "reticle", "lock"]) {
     expect(atlas.has(name)).toBe(true);
   }
 });

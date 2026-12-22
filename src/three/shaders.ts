@@ -203,6 +203,24 @@ uniform float uShadowEnabled;
 uniform float uShadowTexel;
 uniform float uShadowBias;
 uniform float uReceiveShadow;
+#ifdef LOCAL_LIGHTS
+vec4 lightCone;
+#ifdef HDR
+float lightTile;
+uniform highp sampler2DShadow uLocalShadow;
+uniform mat4 uLocalMatrix[16];
+uniform float uLocalTexel[6];
+uniform vec2 uLocalStep;
+#else
+uniform vec4 uPointCone[8];
+#endif
+#endif
+#ifdef CASCADES
+uniform mat4 uSunMatrix[4];
+uniform vec4 uSunRect[4], uSunInfo[4];
+uniform vec2 uSunEdge;
+uniform int uSunCount;
+#endif
 uniform sampler2D uMap;
 uniform sampler2D uNormalMap;
 uniform sampler2D uMetallicRoughnessMap;
@@ -254,7 +272,8 @@ vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   float k=(roughness+1.0)*(roughness+1.0)/8.0;
   float G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
   vec3 F0=mix(vec3(0.04),base,metallic);
-  vec3 F=F0+(1.0-F0)*pow(1.0-vh,5.0);
+  // Rounding can push the cosine past 1 where the light sits at the eye, and a negative base is NaN.
+  vec3 F=F0+(1.0-F0)*pow(max(0.0,1.0-vh),5.0);
   vec3 spec=D*G*F/max(4.0*nv*nl,0.001);
   vec3 diffuse=(1.0-F)*(1.0-metallic)*base/PI;
   vec3 lit=(diffuse+spec)*nl;
@@ -278,6 +297,33 @@ vec3 brdf(vec3 N,vec3 V,vec3 L,vec3 radiance,vec3 base){
   }
   return lit*radiance;
 }
+#ifdef CASCADES
+vec3 inCascade(int i,vec3 N){
+  float slope=1.-max(0.,dot(N,uSunDirection));
+  return (uSunMatrix[i]*vec4(vPosition+N*uSunInfo[i].x*(.5+1.5*slope),1.)).xyz;
+}
+float sampleCascade(int i,vec3 q){
+  vec2 uv=(q.xy*.5+.5)*uSunRect[i].zw+uSunRect[i].xy;
+  float z=q.z*.5+.5-uSunInfo[i].y;
+  if(uShadowTexel==0.)return texture(uShadow,vec3(uv,z));
+  vec2 d=.6666667*uShadowTexel*vec2(1.,-1.);
+  return .25*(texture(uShadow,vec3(uv+d.xx,z))+texture(uShadow,vec3(uv+d.xy,z))
+             +texture(uShadow,vec3(uv+d.yx,z))+texture(uShadow,vec3(uv+d.yy,z)));
+}
+float farShadow(vec3 N){
+  if(uShadowEnabled<.5||uReceiveShadow<.5)return 1.;
+  for(int i=0;i<4;i++){
+    if(i>=uSunCount)break;
+    vec3 q=inCascade(i,N);
+    float e=max(abs(q.x),abs(q.y));
+    if(e>=uSunEdge.y||q.z>=1.)continue;
+    float lit=sampleCascade(i,q),fade=smoothstep(uSunEdge.x,uSunEdge.y,e);
+    if(fade>0.)lit=mix(lit,i+1<uSunCount?sampleCascade(i+1,inCascade(i+1,N)):1.,fade);
+    return lit;
+  }
+  return 1.;
+}
+#else
 float farShadow(vec3 N){
   if(uShadowEnabled<0.5||uReceiveShadow<0.5)return 1.0;
   vec3 p=vShadow.xyz/vShadow.w*0.5+0.5;
@@ -293,6 +339,7 @@ float farShadow(vec3 N){
               +texture(uShadow,vec3(p.xy+stepUV.yx,refZ))
               +texture(uShadow,vec3(p.xy+stepUV.yy,refZ)));
 }
+#endif
 float shadow(vec3 N){
  float lit=farShadow(N);
  #ifdef HDR
@@ -312,14 +359,54 @@ bool pointData(int i,out vec3 delta,out float range,out vec3 radiance){
  int id=int(texelFetch(uClusters,ivec2(tile.x*6+i/4,4+slice*9+tile.y),0)[i%4])-1;
  if(id<0)return false;
  vec4 pr=texelFetch(uClusters,ivec2((id%32)*2,id/32),0);
+ #ifdef LOCAL_LIGHTS
+ vec4 power=texelFetch(uClusters,ivec2((id%32)*2+1,id/32),0);
+ radiance=power.rgb;
+ lightTile=power.a;
+ lightCone=texelFetch(uClusters,ivec2(64+id%32,id/32),0);
+ #else
  radiance=texelFetch(uClusters,ivec2((id%32)*2+1,id/32),0).rgb;
+ #endif
  #else
  if(i>=uPointCount||i>=8)return false;
  vec4 pr=uPointPositionRange[i];
  radiance=uPointColor[i];
+ #ifdef LOCAL_LIGHTS
+ lightCone=uPointCone[i];
+ #endif
  #endif
  delta=pr.xyz-vPosition;range=pr.w;return true;
 }
+#ifdef LOCAL_LIGHTS
+#ifdef HDR
+// Nine bilinear comparisons on a 3x3 grid, weighted like a tent: a soft edge about four texels wide.
+float localShadow(vec3 N,vec3 L,float dist){
+ if(lightTile<.5||uReceiveShadow<.5)return 1.;
+ int tile=int(lightTile+.5)-1;
+ float texel=dist*uLocalTexel[tile<4?tile:4+(tile-4)/6];
+ if(tile>=4){
+   vec3 a=abs(L);
+   tile+=a.x>=a.y&&a.x>=a.z?(L.x<0.?0:1):a.y>=a.z?(L.y<0.?2:3):(L.z<0.?4:5);
+ }
+ vec3 at=vPosition+N*texel*(1.+2.*(1.-max(0.,dot(N,L))));
+ vec4 clip=uLocalMatrix[tile]*vec4(at,1.);
+ if(clip.w<=0.)return 1.;
+ vec3 q=clip.xyz/clip.w;
+ float sum=0.;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+   sum+=float((2-abs(x))*(2-abs(y)))*texture(uLocalShadow,vec3(q.xy+vec2(x,y)*uLocalStep,q.z));
+ return sum/16.;
+}
+#endif
+float localLight(vec3 N,vec3 L,float dist){
+ float cone=clamp(lightCone.w-dot(lightCone.xyz,L),0.,1.);
+ cone*=cone;
+ #ifdef HDR
+ if(cone>0.)cone*=localShadow(N,L,dist);
+ #endif
+ return cone;
+}
+#endif
 vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
 // All modes finish in linear color so fog/post behavior stays consistent. Materials
 // that bypass tone mapping also bypass exposure, preserving authored palette values.
@@ -484,6 +571,9 @@ void main(){
     float dist=length(delta);
     if(dist>=range)continue;
       float falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);
+      #ifdef LOCAL_LIGHTS
+      falloff*=localLight(N,delta/max(dist,.0001),dist);
+      #endif
       lighting+=uLambertDiffuse*radiance*falloff*diffuseResponse(max(dot(N,delta/max(dist,0.0001)),0.0));
     }
     finishColor(accents(linearColor(palette*lighting),N,normalize(uEye-vPosition))+emission);
@@ -508,7 +598,7 @@ void main(){
   #endif
   vec3 F0=mix(vec3(0.04),base,metallic);
   float nvEnv=max(dot(N,V),0.0);
-  vec3 envFresnel=F0+(max(vec3(1.0-roughness),F0)-F0)*pow(1.0-nvEnv,5.0);
+  vec3 envFresnel=F0+(max(vec3(1.0-roughness),F0)-F0)*pow(max(0.0,1.0-nvEnv),5.0);
   color+=envColor*envFresnel*(1.0-roughness*0.75)*(uArt[3].x>0.?uArt[0].z:1.);
   if(uSurface.x>0.)color*=mix(1.,texture(uOcclusion,uSurface.z>.5?vUV1:vUV).r,uSurface.x);
   color+=brdf(N,V,uSunDirection,uSunColor,base)*shadow(N);
@@ -518,6 +608,9 @@ void main(){
     float dist=length(delta);
     if(dist>=range)continue;
     float falloff=pow(clamp(1.0-pow(dist/range,4.0),0.0,1.0),2.0)/(1.0+dist*dist);
+    #ifdef LOCAL_LIGHTS
+    falloff*=localLight(N,delta/max(dist,.0001),dist);
+    #endif
     color+=brdf(N,V,delta/max(dist,0.0001),radiance*falloff,base);
   }
   #ifdef HDR

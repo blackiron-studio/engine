@@ -5,6 +5,7 @@ import { activeProfiler } from "../app/profiler.ts";
 import type { App } from "../app/app.ts";
 import { type Mat, matCompose, matIdentity, matInvert, matMul } from "../render/types.ts";
 import type { DrawContext } from "./draw.ts";
+import { type Pose, StepTrack, drawnFrame } from "./interpolate.ts";
 import type { Scene } from "./scene.ts";
 
 export class Node {
@@ -21,6 +22,10 @@ export class Node {
   private sortDirty = false;
   private traversal: Node[] | null = null;
   private exiting = false;
+  /** @internal Place among the parent's children, which settles ties in a y-sorted parent. */
+  _drawSlot = -1;
+  /** @internal Counts children added, removed and re-layered. */
+  _orderRev = 0;
 
   // --- Lifecycle hooks -------------------------------------------------------
 
@@ -42,6 +47,7 @@ export class Node {
     if (child.parent) child.parent.remove(child);
     child.parent = this;
     this.children.push(child);
+    this._orderRev++;
     this.traversal = null;
     this.sortDirty = true;
     this.scene?.uiChanged();
@@ -53,6 +59,7 @@ export class Node {
     const i = this.children.indexOf(child);
     if (i < 0) return;
     this.children.splice(i, 1);
+    this._orderRev++;
     this.traversal = null;
     this.sortDirty = true;
     this.scene?.uiChanged();
@@ -99,10 +106,19 @@ export class Node {
   /** @internal Ready every node in the subtree that has not been readied, parents first. */
   readyTree(): void {
     if (!this.readied) {
+      const attached = this.scene;
       this.readied = true;
       this.ready();
+      if (attached && this.scene !== attached) return;
     }
     for (const c of this.childSnapshot()) if (c.parent === this) c.readyTree();
+  }
+
+  /** @internal Remember poses before (or after) a fixed step, for drawing between steps. */
+  _trackStep(step: number, end: boolean): void {
+    if (!this.visible) return;
+    const kids = this.children;
+    for (let i = 0; i < kids.length; i++) kids[i]._trackStep(step, end);
   }
 
   updateTree(dt: number): void {
@@ -140,6 +156,7 @@ export class Node {
 
   /** @internal */
   markSortDirty(): void {
+    this._orderRev++;
     this.sortDirty = true;
     this.scene?.uiChanged();
   }
@@ -204,6 +221,30 @@ export class Node {
   }
 }
 
+const yOf = (n: Node): number => (n instanceof Node2D ? n.y : 0);
+
+/** Draw order in a y-sorted parent: z index, then y, then the order the children were added. */
+const inFront = (a: Node, b: Node): number => zOf(a) - zOf(b) || yOf(a) - yOf(b) || a._drawSlot - b._drawSlot;
+
+/** Insertion sort in place; false when the order changed too much for it to be the cheap way. */
+function settle(list: Node[]): boolean {
+  let moves = list.length * 4;
+  for (let i = 1; i < list.length; i++) {
+    const n = list[i];
+    let j = i;
+    while (j > 0 && inFront(list[j - 1], n) > 0) {
+      list[j] = list[j - 1];
+      j--;
+      if (--moves < 0) {
+        list[j] = n;
+        return false;
+      }
+    }
+    list[j] = n;
+  }
+  return true;
+}
+
 const zOf = (n: Node): number => (n instanceof Node2D ? n.zIndex : 0);
 
 export class Node2D extends Node {
@@ -232,6 +273,15 @@ export class Node2D extends Node {
   /** Alpha multiplied down the tree as of the last draw. */
   worldAlpha = 1;
   private readonly local: Mat = matIdentity();
+  /** The y-sorted order of the last draw, and the `_orderRev` it was made at. */
+  private _byY: Node[] | null = null;
+  private _byYRev = -1;
+  /**
+   * Draw this node between fixed steps when the App interpolates (`render.interpolate`); false
+   * draws it at its real position. Children decide for themselves.
+   */
+  interpolate = true;
+  private _track: StepTrack | null = null;
 
   constructor(x = 0, y = 0) {
     super();
@@ -264,10 +314,40 @@ export class Node2D extends Node {
     return this;
   }
 
+  /** After a teleport: draw the node where it is now rather than sweeping it across the screen. */
+  resetInterpolation(): void {
+    this._track?.reset();
+  }
+
+  /** @internal */
+  override _trackStep(step: number, end: boolean): void {
+    if (!this.visible) return;
+    if (this.interpolate) {
+      const track = (this._track ??= new StepTrack());
+      if (end) track.end(step, this);
+      else track.begin(step, this);
+    }
+    super._trackStep(step, end);
+  }
+
+  /** @internal */
+  override enterTree(scene: Scene): void {
+    // Its old pose was in another parent's space.
+    this._track?.reset();
+    super.enterTree(scene);
+  }
+
+  /** @internal The pose to place the node by: the real one, except while drawing between steps. Read it at once. */
+  _pose(): Readonly<Pose> {
+    return drawnFrame.on && this.interpolate && this._track ? this._track.drawn(this) : this;
+  }
+
   override drawTree(ctx: DrawContext): void {
     if (!this.visible) return;
     const parentA = ctx.alpha;
-    matCompose(this.local, this.x, this.y, this.scaleX, this.scaleY, this.rotation);
+    const pose = drawnFrame.on ? this._pose() : this;
+    const z = pose.z;
+    matCompose(this.local, pose.x, pose.y, pose.scaleX, pose.scaleY, pose.rotation);
     this.worldAlpha = parentA * this.alpha;
     if (ctx.projection) {
       // Projected layer: compose in ground space; the context projects to the screen.
@@ -276,7 +356,7 @@ export class Node2D extends Node {
       const parentZ = ctx.groundZ;
       const parentBias = ctx.depthBias;
       matMul(this.ground, pg, this.local);
-      this.worldZ = parentZ + this.z;
+      this.worldZ = parentZ + z;
       ctx.setTransform3(this.ground, this.worldZ, this.worldAlpha, parentBias + this.depthBias, this.castShadow, this.shadowAlpha);
       for (let i = 0; i < 6; i++) this.world[i] = ctx.transform[i];
       this.profiledRender(ctx);
@@ -303,41 +383,79 @@ export class Node2D extends Node {
 
   protected override orderedChildren(): Node[] {
     if (!this.ySort) return super.orderedChildren();
-    return [...this.children].sort((a, b) => {
-      const dz = zOf(a) - zOf(b);
-      if (dz !== 0) return dz;
-      return (a instanceof Node2D ? a.y : 0) - (b instanceof Node2D ? b.y : 0);
-    });
+    const sorted = this._byY;
+    const kids = this.children;
+    // Few sprites pass one another between frames, so last frame's order needs only a touch-up.
+    if (sorted && this._byYRev === this._orderRev && sorted.length === kids.length && settle(sorted)) return sorted;
+    this._byYRev = this._orderRev;
+    for (let i = 0; i < kids.length; i++) kids[i]._drawSlot = i;
+    return (this._byY = [...kids].sort(inFront));
+  }
+
+  /** The last drawn transform; when the App draws between steps, outside drawing, the real one. */
+  private screenMatrix(): Readonly<Mat> {
+    const scene = this.scene;
+    if (drawnFrame.on || !scene?.attachedApp?.interpolation.enabled) return this.world;
+    const { m, inWorld } = layerMatrix(this);
+    return inWorld ? matMul(m, scene.camera.matrix(), m) : m;
   }
 
   /** Local point to the current layer's screen space, using the last drawn transform. */
   toScreen(lx = 0, ly = 0): [number, number] {
-    const m = this.world;
+    const m = this.screenMatrix();
     return [m[0] * lx + m[2] * ly + m[4], m[1] * lx + m[3] * ly + m[5]];
   }
 
   /** Screen point into this node's local space, using the last drawn transform. */
   toLocal(sx: number, sy: number): [number, number] {
-    const inv = matInvert(this.world);
+    const inv = matInvert(this.screenMatrix());
     return [inv[0] * sx + inv[2] * sy + inv[4], inv[1] * sx + inv[3] * sy + inv[5]];
   }
 
   /** Position in the parent's space of `ancestor`, walking up through Node2D parents. */
   positionIn(ancestor: Node): [number, number] {
-    let x = this.x;
-    let y = this.y;
+    const own = this._pose();
+    let x = own.x;
+    let y = own.y;
     let n: Node | null = this.parent;
     while (n && n !== ancestor) {
       if (n instanceof Node2D) {
-        const c = Math.cos(n.rotation);
-        const s = Math.sin(n.rotation);
-        const px = x * n.scaleX;
-        const py = y * n.scaleY;
-        x = n.x + px * c - py * s;
-        y = n.y + px * s + py * c;
+        const p = n._pose();
+        const c = Math.cos(p.rotation);
+        const s = Math.sin(p.rotation);
+        const px = x * p.scaleX;
+        const py = y * p.scaleY;
+        x = p.x + px * c - py * s;
+        y = p.y + px * s + py * c;
       }
       n = n.parent;
     }
     return [x, y];
   }
+}
+
+/**
+ * A node's transform before the camera, from the nodes' own positions rather than the last draw.
+ * Under a projection the position is projected from the ground and the rest is on screen.
+ */
+export function layerMatrix(node: Node2D): { m: Mat; inWorld: boolean } {
+  const scene = node.scene;
+  const m = matIdentity();
+  const local = matIdentity();
+  let z = 0;
+  let inWorld = false;
+  for (let n: Node | null = node; n; n = n.parent) {
+    if (!(n instanceof Node2D)) continue;
+    const p = n._pose();
+    z += p.z;
+    matMul(m, matCompose(local, p.x, p.y, p.scaleX, p.scaleY, p.rotation), m);
+    if (n === scene?.world) inWorld = true;
+  }
+  const p = inWorld ? scene?.camera.projectionMatrix() : null;
+  if (p) {
+    const gx = m[4], gy = m[5];
+    m[4] = p[0] * gx + p[1] * gy + p[2] * z + p[3];
+    m[5] = p[4] * gx + p[5] * gy + p[6] * z + p[7];
+  }
+  return { m, inWorld };
 }

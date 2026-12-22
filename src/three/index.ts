@@ -4,6 +4,7 @@ export * from "./camera.ts";
 export * from "./geometry.ts";
 export * from "./material.ts";
 export * from "./scene.ts";
+export * from "./warmup.ts";
 export * from "./art.ts";
 export * from "./effects.ts";
 export * from "./ground.ts";

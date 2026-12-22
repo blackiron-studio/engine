@@ -136,8 +136,11 @@ interface NativeGlyph {
 
 /** Glyphs rasterised by the host and packed into one RGBA texture on the script side. */
 class NativeGlyphCache {
-  readonly size = 1024;
-  readonly data: Uint8ClampedArray;
+  /** Side of the page: 1024 until a game's text fills it, then doubled up to 4096. */
+  size = 1024;
+  data: Uint8ClampedArray;
+  private full = false;
+  private sizes = new Map<string, TextSize>();
   private glyphs = new Map<string, NativeGlyph>();
   private fonts = new Map<string, { ascent: number; descent: number }>();
   private shelfX = 1;
@@ -158,7 +161,19 @@ class NativeGlyphCache {
     this.reset();
   }
 
+  /** Make room, between frames: quads queued in the frame that filled the page still point into it. */
+  makeRoom(): void {
+    if (!this.full) return;
+    if (this.size < 4096) {
+      this.size *= 2;
+      this.data = new Uint8ClampedArray(this.size * this.size * 4);
+    }
+    this.reset();
+  }
+
   private reset(): void {
+    this.full = false;
+    this.sizes.clear();
     this.data.fill(0);
     this.glyphs.clear();
     this.fonts.clear();
@@ -198,7 +213,11 @@ class NativeGlyphCache {
       this.shelfY += this.shelfH + 1;
       this.shelfH = 0;
     }
-    if (this.shelfY + h + 1 > this.size) this.reset();
+    if (this.shelfX + w + 1 > this.size || this.shelfY + h + 1 > this.size) {
+      // Left out of this frame only: the next one starts with more room.
+      this.full = true;
+      return { u0: 0, v0: 0, u1: 0, v1: 0, w: 0, h: 0, left: 0, top: 0, advance: g.advance };
+    }
     const x = this.shelfX;
     const y = this.shelfY;
     for (let row = 0; row < g.h; row++) {
@@ -220,6 +239,9 @@ class NativeGlyphCache {
   }
 
   measure(text: string, f: FontSpec): TextSize {
+    const key = `${this.key(f)}|${text}`;
+    const hit = this.sizes.get(key);
+    if (hit) return hit;
     const { ascent, lineHeight } = this.metrics(f);
     let width = 0;
     const lines = text.split("\n");
@@ -228,7 +250,10 @@ class NativeGlyphCache {
       for (const ch of line) w += (this.glyph(ch, f)?.advance ?? 0) / this.pixelRatio;
       width = Math.max(width, w);
     }
-    return { width, height: lineHeight * lines.length, ascent };
+    const size = { width, height: lineHeight * lines.length, ascent };
+    if (this.sizes.size >= 2048) this.sizes.clear();
+    this.sizes.set(key, size);
+    return size;
   }
 }
 
@@ -347,6 +372,7 @@ export class NativeRenderer implements Renderer {
     this.stats.drawCalls = 0;
     this.stats.sprites = 0;
     this.lightUsed = false;
+    this.glyphs?.makeRoom();
     this.writer.begin(clearColor, this.width, this.height);
   }
 
@@ -426,7 +452,7 @@ export class NativeRenderer implements Renderer {
       for (const ch of line) {
         const gl = cache.glyph(ch, d.font);
         if (!gl) continue;
-        if (ch !== " ") {
+        if (ch !== " " && gl.w > 0) {
           this.writer.glyph(pen + gl.left / ratio, y0 + ascent + gl.top / ratio, gl.w / ratio, gl.h / ratio, gl.u0, gl.v0, gl.u1, gl.v1, color, d.alpha, d.additive ?? false);
         }
         pen += gl.advance / ratio;

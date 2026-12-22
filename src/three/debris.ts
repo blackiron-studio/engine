@@ -167,8 +167,10 @@ export class Debris3D extends Node3D {
   override update(dt: number): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     for (let i = this.pieces.length - 1; i >= 0; i--) {
-      const p = this.pieces[i],
-        n = p.node;
+      const p = this.pieces[i];
+      // A callback of an earlier piece may have cleared the pool.
+      if (!p) continue;
+      const n = p.node;
       p.t += dt;
       if (p.t >= p.life || !n.parent) {
         if (n.parent) n.destroy();

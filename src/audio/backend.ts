@@ -1,3 +1,5 @@
+import type { MixMessage } from "./mixer-dsp.ts";
+
 // What the AudioEngine talks to: a kernel synthesiser rendered on the host's audio thread.
 // Commands are short float arrays; `time()` is the audio clock they are scheduled against.
 
@@ -34,7 +36,14 @@ export interface AudioBackend {
   time(): number;
   command(words: ArrayLike<number>): void;
   /** Decode an encoded file (WAV, MP3, OGG where the platform supports it) into sample `id`. */
-  loadSample(id: number, bytes: ArrayBuffer): Promise<boolean>;
+  loadSample(id: number, bytes: ArrayBuffer, music?: boolean): Promise<boolean>;
+  /** Seconds a loaded sample lasts, when the backend knows. */
+  sampleSeconds?(id: number): number | undefined;
+  /**
+   * Present when the backend mixes sound effects voice by voice: they go here instead of
+   * through VOICE and SAMPLE commands, and can be changed while they play.
+   */
+  mix?(message: MixMessage): void;
   /**
    * Hand an encoded file to the kernel's streaming decoder as stream `id`: it is decoded a
    * packet at a time while it plays. False when this backend has no codecs (the engine then
@@ -42,6 +51,9 @@ export interface AudioBackend {
    */
   loadStream?(id: number, bytes: ArrayBuffer): Promise<boolean>;
   closeStream?(id: number): void;
+  /** Pause and continue output while the app is hidden; hosts that do this themselves leave them out. */
+  suspend?(): void;
+  resume?(): void;
   destroy(): void;
 }
 

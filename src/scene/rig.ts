@@ -495,7 +495,11 @@ export class Rig2D extends Node2D {
     p.time += dt * this.speed;
     const cycles = Math.floor(p.time / c.duration);
     const frac = c.loop ? (p.time / c.duration) % 1 : Math.min(1, p.time / c.duration);
-    if (c.loop && cycles > 0 && p.time - dt * this.speed < cycles * c.duration) p.fired.clear();
+    if (c.loop && cycles > 0 && p.time - dt * this.speed < cycles * c.duration) {
+      // Events between the last step and the end of the loop.
+      for (const [i, ev] of (c.events ?? []).entries()) if (!p.fired.has(i)) this.onEvent?.(ev.name, layerName);
+      p.fired.clear();
+    }
     for (let i = 0; i < (c.events?.length ?? 0); i++) {
       const ev = (c.events as RigClipEvent[])[i];
       if (!p.fired.has(i) && frac >= ev.at) {

@@ -70,7 +70,7 @@ export class HitFlash {
     const mesh = body.add(new Mesh3D(g, this.material));
     mesh.castShadow = mesh.receiveShadow = false;
     mesh.tint = 0xffefb5;
-    mesh.opacity = 0.8;
+    mesh.opacity = 0.5;
     this.active.push({ mesh, age: 0, shield: zone === "Shield" });
   }
   update(dt: number) {
@@ -83,7 +83,7 @@ export class HitFlash {
         continue;
       }
       f.mesh.tint = t < 0.18 ? 0xffefb5 : f.shield ? 0xffbb39 : 0xff4326;
-      f.mesh.opacity = 0.75 * (1 - t * t);
+      f.mesh.opacity = 0.46 * (1 - t) ** 1.4;
     }
   }
   dispose() {

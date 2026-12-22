@@ -40,6 +40,8 @@ export class Batch {
   uv: number[] = [];
   idx: number[] = [];
   colors = new Map<number, number>();
+  /** Shortest block that earns a bevel. Whole walls of small courses keep plain edges. */
+  bevelFrom = 0.11;
   private m = mat4Identity();
   private u(color: number) {
     let id = this.colors.get(color);
@@ -86,11 +88,25 @@ export class Batch {
     this.idx.push(s, s + 1, s + 2);
     if (v.length === 4) this.idx.push(s, s + 2, s + 3);
   }
+  // A face lit as part of a larger volume. One shared normal keeps a crown of
+  // leaves reading as a rounded mass instead of a field of unrelated glints.
+  leaf(color: number, n: Vec3, ...v: Vec3[]) {
+    const s = this.p.length / 3;
+    for (const p of v) {
+      this.p.push(p.x, p.y, p.z);
+      this.n.push(n.x, n.y, n.z);
+      this.uv.push(this.u(color), 0.5);
+    }
+    // Two-sided materials flip normals by winding, so wind the face to match.
+    const flip = v[1].clone().sub(v[0]).cross(v[2].clone().sub(v[0])).dot(n) < 0 ? 1 : 0;
+    this.idx.push(s, s + 1 + flip, s + 2 - flip);
+    if (v.length === 4) this.idx.push(s, s + 2 + flip, s + 3 - flip);
+  }
   block(color: number, x: number, y: number, z: number, w: number, h: number, d: number, a = 0, ro = 0, roll = 0) {
     // Keep fine trim, broad terrain and slender beams inexpensive. Form the
     // bevel in model units so a long slab gets the same chamfer on every side.
     const short = Math.min(w, h, d), long = Math.max(w, h, d);
-    if (short >= 0.032 && long >= 0.11 && long < 5 && short >= long * 0.065) {
+    if (short >= 0.032 && long >= this.bevelFrom && long < 5 && short >= long * 0.065) {
       const shape = chamfers.get(w, h, d, Math.min(0.026, short * 0.13));
       this.add(shape, color, x, y, z, 1, 1, 1, a, ro, roll);
     } else this.add(box, color, x, y, z, w, h, d, a, ro, roll);

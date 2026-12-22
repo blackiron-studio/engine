@@ -1,9 +1,18 @@
 // On-screen touch controls: a virtual stick on the left and action buttons on the right.
 // They press the same named actions as the keyboard, so games need no special code.
 
+import type { App } from "../app/app.ts";
 import type { FontSpec } from "../render/types.ts";
 import type { DrawContext } from "./draw.ts";
-import { Node2D } from "./node.ts";
+import { type Node, Node2D } from "./node.ts";
+
+/** Controls holding an action down now; empty nearly always. */
+const holding = new Set<TouchControls>();
+
+/** @internal Once a frame: let go of what controls hold that no longer update, since they cannot see the finger lift. */
+export function releaseIdleTouches(app: App): void {
+  for (const t of holding) if (t.scene?.attachedApp === app && !t._live()) t._release();
+}
 
 export interface TouchButton {
   action: string;
@@ -49,6 +58,21 @@ export class TouchControls extends Node2D {
     this.name = "touch";
   }
 
+  /** @internal Whether it is shown and running, up to the scene, and that scene is the one in front. */
+  _live(): boolean {
+    for (let n: Node | null = this; n; n = n.parent) if (!n.visible || n.paused) return false;
+    return this.scene !== null && this.scene.attachedApp?.scene === this.scene;
+  }
+
+  /** @internal Let go of the stick and every action held. */
+  _release(): void {
+    const input = this.scene?.attachedApp?.input;
+    for (const action of this.held) input?.release(action);
+    this.held.clear();
+    holding.delete(this);
+    this.st = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
+  }
+
   private get active(): boolean {
     const app = this.scene?.app;
     if (!app) return false;
@@ -65,7 +89,7 @@ export class TouchControls extends Node2D {
   override update(): void {
     const app = this.scene?.app;
     if (!app) return;
-    const active = this.active;
+    const active = this.active && this._live();
     const scene = this.scene;
     if (!scene) return;
     // In the units of the layer the controls draw in: UI units inside a grown `ui` layer.
@@ -78,6 +102,7 @@ export class TouchControls extends Node2D {
     const press = (a: string) => {
       if (!this.held.has(a)) {
         this.held.add(a);
+        holding.add(this);
         app.input.press(a);
       }
     };
@@ -88,8 +113,7 @@ export class TouchControls extends Node2D {
       }
     };
     if (!active) {
-      for (const a of [...this.held]) release(a);
-      this.st.id = null;
+      this._release();
       return;
     }
     // Stick: the first touch on the left half owns it until it lifts.
@@ -159,10 +183,7 @@ export class TouchControls extends Node2D {
   }
 
   override exit(): void {
-    const input = this.scene?.attachedApp?.input;
-    for (const action of this.held) input?.release(action);
-    this.held.clear();
+    this._release();
     this.buttonDown.clear();
-    this.st = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
   }
 }

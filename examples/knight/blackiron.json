@@ -2,14 +2,45 @@
   "name": "Knight",
   "entry": "src/main.ts",
   "art": "src/art.ts",
-  "viewport": { "width": 1280, "height": 720, "scale": "fit" },
-  "render": { "scale": "native", "snap": "world" },
-  "ui": { "minPoints": 0.8 },
+  "viewport": {
+    "width": 1280,
+    "height": 720,
+    "scale": "expand",
+    "maxWidth": 1660,
+    "maxHeight": 980
+  },
+  "render": {
+    "scale": "native",
+    "snap": "world"
+  },
+  "ui": {
+    "minPoints": 0.8,
+    "tabletPoints": 1.05
+  },
   "renderer": "auto",
   "fps": false,
   "seed": 3,
-  "background": "#1a2230",
-  "fonts": ["https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@500;700&display=swap"],
-  "post": { "bloom": 0.35, "bloomThreshold": 0.7, "vignette": 0.25 },
-  "snapshots": [{ "name": "knight", "frame": 40 }, { "name": "attack", "frame": 70, "taps": ["640,400:50"] }]
+  "background": "#0d0916",
+  "post": {
+    "bloom": 0.42,
+    "bloomThreshold": 0.72,
+    "bloomPasses": 2,
+    "vignette": 0.3,
+    "saturation": 1.06,
+    "contrast": 1.05
+  },
+  "snapshots": [
+    {
+      "name": "knight",
+      "frame": 40
+    },
+    {
+      "name": "attack",
+      "frame": 70,
+      "taps": [
+        "400,640:20",
+        "640,400:62"
+      ]
+    }
+  ]
 }

@@ -34,6 +34,7 @@ export class Label extends Node2D {
   private colorOverride: number | undefined;
   private fontOverride: FontSpec | "pixel" | undefined;
   private measuredFont: FontSpec | "pixel" | null = null;
+  private _laidOut = { wrap: 0, maxWidth: 0, overflow: "shrink", minScale: 0, scale: 0, text: 0 };
   get color(): number { return this.colorOverride ?? this.scene?.attachedApp?.theme.text ?? 0xffffff; }
   set color(value: number) { this.colorOverride = value; }
   get font(): FontSpec | "pixel" { return this.fontOverride ?? this.scene?.attachedApp?.theme.font ?? "pixel"; }
@@ -87,6 +88,13 @@ export class Label extends Node2D {
 
   private reflow(): void {
     this.measuredFont = this.font;
+    const o = this._laidOut;
+    o.wrap = this.wrap;
+    o.maxWidth = this.maxWidth;
+    o.overflow = this.overflow;
+    o.minScale = this.minScale;
+    o.scale = this.scale2;
+    o.text = this.scene?.attachedApp?.renderer.textVersion ?? 0;
     this.lines = this.wrap > 0 ? wrapText(this._text, this.wrap, (l) => this.measureLine(l)) : this._text.split("\n");
     this.measured = 0;
     for (const l of this.lines) this.measured = Math.max(this.measured, this.measureLine(l));
@@ -142,7 +150,11 @@ export class Label extends Node2D {
     return textBox(this.width, this.textHeight, this.align);
   }
 
-  private ensureReflow(): void { if (this.measuredFont !== this.font) this.reflow(); }
+  /** Lay out again when the font or a public layout field changed since the last time. */
+  private ensureReflow(): void {
+    const o = this._laidOut;
+    if (this.measuredFont !== this.font || o.wrap !== this.wrap || o.maxWidth !== this.maxWidth || o.overflow !== this.overflow || o.minScale !== this.minScale || o.scale !== this.scale2 || o.text !== (this.scene?.attachedApp?.renderer.textVersion ?? 0)) this.reflow();
+  }
 
   override ready(): void { this.reflow(); }
 

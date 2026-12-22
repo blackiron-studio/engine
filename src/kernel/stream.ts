@@ -14,6 +14,9 @@ export function spriteFlags(d: { additive?: boolean; erase?: boolean; smooth?: b
 
 const plainFlags = (additive: boolean, smooth: boolean): number => drawFlags(additive ? BLEND.ADDITIVE : BLEND.NORMAL, smooth ? SLOT.LINEAR : SLOT.NEAREST, 0);
 
+/** Words draws leave free, so that a full stream still switches targets and ends: the frame is cut short, not blank. */
+const CONTROL_WORDS = 64;
+
 export class StreamWriter {
   /** Words written this frame. */
   length = 0;
@@ -21,9 +24,9 @@ export class StreamWriter {
 
   constructor(readonly kernel: Kernel) {}
 
-  private room(words: number): Float32Array | null {
+  private room(words: number, keep = CONTROL_WORDS): Float32Array | null {
     const s = this.kernel.stream;
-    if (this.length + words > s.length) {
+    if (this.length + words + keep > s.length) {
       if (!this.warned) {
         this.warned = true;
         console.warn(`[blackiron] kernel stream full (${s.length} words); raise kernel.streamWords in blackiron.json`);
@@ -46,7 +49,7 @@ export class StreamWriter {
   }
 
   pass(id: number, clear: number): void {
-    const s = this.room(3);
+    const s = this.room(3, 1);
     if (!s) return;
     let i = this.length;
     s[i++] = OP.PASS;
@@ -241,7 +244,7 @@ export class StreamWriter {
   }
 
   projectionEnd(): void {
-    const s = this.room(1);
+    const s = this.room(1, 1);
     if (!s) return;
     s[this.length++] = OP.PROJECTION_END;
   }
@@ -292,13 +295,13 @@ export class StreamWriter {
   }
 
   clipEnd(): void {
-    const s = this.room(1);
+    const s = this.room(1, 1);
     if (!s) return;
     s[this.length++] = OP.CLIP_END;
   }
 
   end(): void {
-    const s = this.room(1);
+    const s = this.room(1, 0);
     if (!s) return;
     s[this.length++] = OP.END;
   }

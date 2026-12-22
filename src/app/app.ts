@@ -37,6 +37,8 @@ import { type RendererChoice, createRenderer } from "../render/index.ts";
 import { NativeRenderer } from "../render/native.ts";
 import { type PostSettings, type Renderer, type RenderStats, defaultPost } from "../render/types.ts";
 import { DrawContext } from "../scene/draw.ts";
+import { releaseIdleTouches } from "../scene/touch.ts";
+import { Interpolation } from "../scene/interpolate.ts";
 import { type Services, type ServicesConfig, createServices } from "../services/index.ts";
 import type { Scene } from "../scene/scene.ts";
 
@@ -99,6 +101,8 @@ export interface RenderConfig {
   scale: "native" | number;
   /** world: sprites in the world snap to whole units. all: UI too. none: free sub-pixel placement. */
   snap: "world" | "all" | "none";
+  /** Draw between fixed steps, so motion is even on 90, 120 and 144 Hz screens; off by default. See docs/INTERPOLATION.md. */
+  interpolate?: boolean;
 }
 
 export interface PhysicsConfig {
@@ -440,6 +444,8 @@ export class App {
   readonly tweens = new Tweens();
   readonly rng: Rng;
   readonly clock: FixedStep;
+  /** Drawing between fixed steps: `enabled` (from `render.interpolate`) and `alpha`, how far this frame is from the step before to the last one. */
+  readonly interpolation = new Interpolation();
   readonly scenes = new SceneStack(this);
   readonly basePost: PostSettings;
   /** Renderer stats from the previous completed frame. */
@@ -496,6 +502,7 @@ export class App {
     this.logicalH = config.viewport.height;
     this.view = { x: 0, y: 0, w: this.logicalW, h: this.logicalH };
     this.screenInfo = describeScreen({ width: this.logicalW, height: this.logicalH, pixelRatio: 1, insets: [0, 0, 0, 0], touch: false, pointsPerUnit: 1 }, config.ui);
+    this.followSystemMotion();
     this.draw = new DrawContext(renderer, atlas);
     this.draw.pixelSnap = config.pixelSnap && config.render.snap !== "none";
     // Under a synthetic clock (screenshot tests) an unseeded game still renders the same frame.
@@ -512,10 +519,11 @@ export class App {
         setDefaultBackend(saves.backend);
         void saves.sync().catch(() => {});
         // Upload on the way to the background (the app may not come back) and catch up on return.
-        platform.onVisibility(() => void saves.sync().catch(() => {}));
+        this.cleanups.push(platform.onVisibility(() => void saves.sync().catch(() => {})));
       }
     }
     this.clock = new FixedStep(config.fixedStep);
+    this.interpolation.enabled = config.render.interpolate === true;
     this.bg = rgbOf(config.background);
     this.basePost = { ...defaultPost(), ...config.post, tint: typeof config.post.tint === "string" ? rgbOf(config.post.tint) : (config.post.tint ?? 0xffffff) };
     this.debug = config.debug ?? false;
@@ -703,8 +711,10 @@ export class App {
 
   /** A key edge from any host: the scene (a focused text field) may consume it before the action map. */
   keyEvent(code: string, down: boolean): boolean {
-    if (this.scene?.onKey(code, down)) return true;
-    return down ? this.input.keyDown(code) : this.input.keyUp(code);
+    const taken = this.scene?.onKey(code, down) ?? false;
+    // A release always reaches the action map: the key may have gone down before a text field took focus.
+    if (!down) return this.input.keyUp(code) || taken;
+    return taken || this.input.keyDown(code);
   }
 
   /** Typed text from any host, delivered to the scene on the next frame. */
@@ -730,16 +740,42 @@ export class App {
   // --- Loop ----------------------------------------------------------------------------
 
   start(): void {
-    if (this.running || this.mode === "headless") return;
+    if (this.running || this.destroyed || this.mode === "headless") return;
     this.running = true;
+    this.resumeOnShow = false;
     this.last = this.platform.now();
     this.schedule();
   }
 
   stop(): void {
     this.running = false;
+    this.resumeOnShow = false;
     this.cancelFrame?.();
     this.cancelFrame = null;
+  }
+
+  /** Whether hiding the app stopped a running loop, so showing it again resumes it. */
+  private resumeOnShow = false;
+
+  /** The page or app was hidden or shown: a hidden app runs no frames, holds no input and is silent. */
+  private setVisible(visible: boolean): void {
+    if (this.destroyed) return;
+    this.audio.setHidden(!visible);
+    if (visible) {
+      if (this.resumeOnShow) this.start();
+      return;
+    }
+    const resume = this.running || this.resumeOnShow;
+    this.stop();
+    this.resumeOnShow = resume;
+    this.releaseInput();
+  }
+
+  /** Let go of everything held: its release will not be reported while the game is not in front. */
+  private releaseInput(): void {
+    this.input.reset();
+    this.pointer.cancel();
+    this.gamepad.reset(this.input);
   }
 
   private schedule(): void {
@@ -750,8 +786,14 @@ export class App {
     if (!this.running) return;
     const dt = Math.max(0, (now - this.last) / 1000);
     this.last = now;
-    this.frame(dt);
-    this.schedule();
+    this.cancelFrame = null;
+    try {
+      this.frame(dt);
+    } finally {
+      // Also after an error, so one bad frame does not freeze the game; and only once when
+      // the frame itself stopped and restarted the loop.
+      if (this.running && !this.cancelFrame) this.schedule();
+    }
   }
 
   /** Route input and run fixed steps. Disable drawing for replays, simulation tests and catch-up work. */
@@ -772,6 +814,7 @@ export class App {
     prof?.begin("input");
     if (this.mode === "web") this.gamepad.poll(this.input);
     if (this.pointer.down && this.pointer.type === "touch") this.input.lastDevice = "touch";
+    releaseIdleTouches(this);
     const scene = this.scene;
     if (scene) {
       let source: object | undefined;
@@ -784,6 +827,14 @@ export class App {
         if (nextSource !== source || !nextSource) { source = nextSource; target = this.scene; }
         this.scene?.onAction(ev.name, ev.pressed);
       }
+      // A press the system took away ends without a click; the scene still hears the release.
+      if (this.pointer.consumeCancel()) {
+        for (const c of this.scene?.controls() ?? []) {
+          if (!c.pressed) continue;
+          c.pressed = false;
+          c.onUp(false);
+        }
+      }
       const pointer = this.pointer.consumeRoutingSnapshot();
       this.scene?.routePointer(pointer);
       if (this.typed.length) {
@@ -793,13 +844,15 @@ export class App {
       }
     } else {
       this.typed.length = 0;
+      this.pointer.consumeCancel();
       this.pointer.consumeRoutingSnapshot();
     }
     prof?.end("input");
     this.stepFirst = true;
-    this.clock.advance(dt, (step) => {
+    const between = this.clock.advance(dt, (step) => {
       prof?.begin("update");
       const active = this.scene;
+      this.interpolation.beginStep(active);
       active?.updateTree(step);
       prof?.end("update");
       prof?.begin("tweens");
@@ -814,12 +867,15 @@ export class App {
         dispatchCollisions(physics, events);
         prof?.end("physics");
       }
+      this.interpolation.endStep(this.scene);
       if (this.stepFirst) {
         this.stepFirst = false;
         this.input.endFrame();
         this.pointer.endFrame();
       }
     });
+    this.interpolation.alpha = this.interpolation.enabled ? between : 1;
+    this.audio.update();
     if (options.render !== false) this.render();
     prof?.endFrame();
     this.cpuMs = this.platform.now() - t0;
@@ -835,7 +891,12 @@ export class App {
     prof?.begin("draw");
     this.draw.beginFrame();
     r.begin(visible[0] ? visible[0].background : this.bg);
-    for (const s of visible) s.drawTree(this.draw);
+    this.interpolation.beginDraw();
+    try {
+      for (const s of visible) s.drawTree(this.draw);
+    } finally {
+      this.interpolation.endDraw();
+    }
     prof?.end("draw");
     if (this.showFps) this.drawFps();
     if (this.debug) this.drawOverlay();
@@ -952,11 +1013,43 @@ export class App {
     this.screenInfo = next;
     for (let i = 0; i < 4; i++) this.safeInsets[i] = safe[i];
     if (textChanged) this.onSystemTextScale?.(next.systemTextScale);
+    this.checkSystemMotion();
     return changed;
   }
 
   /** Called when the system's text size changes; `Settings` uses it to re-apply the text size. */
   onSystemTextScale: ((scale: number) => void) | null = null;
+
+  /** Called when the system's "reduce motion" setting changes; `Settings` uses it to re-apply its own. */
+  onSystemReducedMotion: ((on: boolean) => void) | null = null;
+
+  /** Whether the player asked the system for less motion (iOS and macOS "Reduce motion", the browser's preference). */
+  get systemReducedMotion(): boolean {
+    if (this.mode === "native") return ((this.platform as NativePlatform).host.screen as { reducedMotion?: boolean }).reducedMotion === true;
+    return this.motionQuery?.matches === true;
+  }
+  private motionQuery: MediaQueryList | null = null;
+
+  /** Follow the system's "reduce motion" from the start and when it changes; `Settings` lets the player overrule it. */
+  private followSystemMotion(): void {
+    if (this.mode !== "native") this.motionQuery = (globalThis as { matchMedia?: (q: string) => MediaQueryList }).matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+    this.accessibility.reducedMotion = this.systemReducedMotion;
+    this.motionSeen = this.systemReducedMotion;
+    const query = this.motionQuery;
+    if (!query?.addEventListener) return;
+    const changed = () => this.checkSystemMotion();
+    query.addEventListener("change", changed);
+    this.cleanups.push(() => query.removeEventListener("change", changed));
+  }
+  private motionSeen = false;
+
+  private checkSystemMotion(): void {
+    const on = this.systemReducedMotion;
+    if (on === this.motionSeen) return;
+    this.motionSeen = on;
+    this.accessibility.reducedMotion = on;
+    this.onSystemReducedMotion?.(on);
+  }
 
   /** The text size the player chose in the system settings, as a factor of the default. */
   private systemTextScale(): number {
@@ -1063,6 +1156,7 @@ export class App {
       this.audio.unlock();
       this.pointer.handleDown(lx, ly, 0, id, type);
     } else if (kind === "move") this.pointer.handleMove(lx, ly, type, id);
+    else if (kind === "cancel") this.pointer.handleCancel(id);
     else this.pointer.handleUp(lx, ly, id);
   }
 
@@ -1089,8 +1183,7 @@ export class App {
       resize: (w, h, scale, insets) => this.hostResize(w, h, scale, insets),
       visibility: (v) => {
         platform.setVisible(v);
-        if (!v) this.stop();
-        else if (!this.running) this.start();
+        this.setVisible(v);
       },
       purchase: (id, json) => platform.purchases?.deliver(id, json),
       net: (id, kind, data, code) => (platform as NativePlatform).net?.deliver(id, kind, data, code),
@@ -1140,7 +1233,7 @@ export class App {
       this.pointer.handleUp(x, y, e.pointerId);
     });
     on(canvas, "pointercancel", (e: PointerEvent) => {
-      this.pointer.handleUp(this.pointer.x, this.pointer.y, e.pointerId);
+      this.pointer.handleCancel(e.pointerId);
     });
     on(canvas, "pointerleave", () => this.pointer.handleLeave());
     on(canvas, "wheel", (e: WheelEvent) => {
@@ -1185,21 +1278,14 @@ export class App {
     on(window, "keyup", (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if (this.keyEvent(e.code, false)) e.preventDefault();
+      // macOS reports no keyup for keys let go while Command is held.
+      if (/^(Meta|OS)/.test(e.code) && /Mac|iP/.test(navigator.platform ?? "")) this.input.releaseKeys();
     });
     on(window, "compositionend", (e: CompositionEvent) => {
       if (this.scene?.hasTextFocus && e.data) this.textEvent(e.data);
     });
-    on(window, "blur", () => {
-      this.input.reset();
-      this.pointer.cancel();
-      this.gamepad.reset(this.input);
-    });
-    this.cleanups.push(
-      this.platform.onVisibility((visible) => {
-        if (!visible) this.stop();
-        else if (!this.running) this.start();
-      }),
-    );
+    on(window, "blur", () => this.releaseInput());
+    this.cleanups.push(this.platform.onVisibility((visible) => this.setVisible(visible)));
     const parent = canvas.parentElement ?? document.body;
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => this.layout());
@@ -1240,9 +1326,8 @@ export class App {
     this.physicsFactory = null;
     this.tweens.clear();
     this.typed.length = 0;
-    this.input.reset();
-    this.pointer.cancel();
-    this.gamepad.reset(this.input);
+    this.releaseInput();
+    this.profiler.disable();
     this.audio.destroy();
     this.renderer.destroy();
   }

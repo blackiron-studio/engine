@@ -78,6 +78,26 @@ function randomToken(): string {
   return out;
 }
 
+async function readText(req: Request, limit: number): Promise<string> {
+  const tooLarge = () => new ServiceError("limit", `A request body is at most ${limit} bytes`);
+  if (Number(req.headers.get("content-length")) > limit) throw tooLarge();
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** Build the handler. Requests outside `/v1/` get a 404, so it can share a server with other routes. */
 export function createServiceHandler(opts: ServiceHandlerOptions = {}): (req: Request) => Promise<Response> {
   const now = opts.now ?? Date.now;
@@ -121,9 +141,11 @@ export function createServiceHandler(opts: ServiceHandlerOptions = {}): (req: Re
     return s && s.expires > now() ? (db.players[s.player] ?? null) : null;
   };
 
-  const body = async (req: Request): Promise<Record<string, unknown>> => {
+  /** The JSON body, read no further than `limit` bytes. */
+  const body = async (req: Request, limit = 64 * 1024): Promise<Record<string, unknown>> => {
+    const text = await readText(req, limit);
     try {
-      const v = (await req.json()) as unknown;
+      const v = JSON.parse(text) as unknown;
       return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
     } catch {
       return {};
@@ -210,16 +232,20 @@ export function createServiceHandler(opts: ServiceHandlerOptions = {}): (req: Re
       if (path.startsWith("/v1/saves/")) {
         const key = decodeURIComponent(path.slice("/v1/saves/".length));
         if (!key || key.length > 256) return fail(400, "bad_key");
+        // Read the body first: from here to the commit nothing may wait, or two writers could
+        // both pass the revision check. A character takes at most six bytes, escaped.
+        const b = req.method === "PUT" ? await body(req, maxBytes * 6 + 4096) : {};
+        if (!db.players[player.id]) return fail(401, "unauthorized");
         const rows = (db.saves[player.id] ??= {});
-        const cur = rows[key] ?? null;
+        const cur = Object.hasOwn(rows, key) ? rows[key]! : null;
         if (req.method === "PUT") {
-          const b = await body(req);
           if (typeof b.data !== "string") return fail(400, "data_required");
           if (b.data.length > maxBytes) return fail(413, "save_too_large", `A save is at most ${maxBytes} characters`);
           const base = typeof b.base_rev === "number" ? b.base_rev : 0;
           if ((cur?.rev ?? 0) !== base) return json(409, { error: "rev_conflict", current: cur ? { key, ...cur } : null });
           if (!cur && Object.keys(rows).length >= maxSaves) return fail(507, "too_many_saves", `A player has at most ${maxSaves} saves`);
-          rows[key] = { data: b.data, rev: base + 1, updated_at: now() };
+          // Defined rather than assigned, so a save may even be called __proto__.
+          Object.defineProperty(rows, key, { value: { data: b.data, rev: base + 1, updated_at: now() }, enumerable: true, configurable: true, writable: true });
           commit();
           return json(200, { rev: base + 1 });
         }
@@ -232,7 +258,7 @@ export function createServiceHandler(opts: ServiceHandlerOptions = {}): (req: Re
       }
       return fail(404, "not_found");
     } catch (e) {
-      if (e instanceof ServiceError) return fail(400, e.kind, e.message);
+      if (e instanceof ServiceError) return fail(e.kind === "limit" ? 413 : 400, e.kind, e.message);
       return fail(500, "server_error", e instanceof Error ? e.message : String(e));
     }
   };

@@ -108,7 +108,8 @@ export class Material3D {
 
   constructor(options: Material3DOptions = {}) {
     const { shading, unlit, ...properties } = options;
-    Object.assign(this, properties);
+    // Loaders pass optional fields through: an explicit undefined keeps the default.
+    for (const [key, value] of Object.entries(properties)) if (value !== undefined) Object.assign(this, { [key]: value });
     if (unlit !== undefined) this.unlit = unlit;
     if (shading !== undefined) this.shading = shading;
   }

@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.33.0 — Hardening, local shadows, a sound mixer and rebuilt examples (2026-12-22)
+
+A full review of the engine: about 95 defects fixed, nearly all with a test that failed first (`tests/audit-*.test.ts`), then the largest gaps it found.
+
+**New, all opt-in**
+
+- Local shadows: `SpotLight3D`, and `castShadow` on spot and point lights, share one depth atlas with a fixed budget (4 spots, 2 points). Lights over still scenery redraw nothing. WebGL2 at high and cinematic quality; other tiers and native light without the shadow ([docs/GRAPHICS.md](docs/GRAPHICS.md)).
+- Sun shadows: `environment.shadowCascades` (2–4, blended) for perspective cameras, and `stableShadows` for a single map that does not crawl.
+- `warmUp3D(scene, …)` compiles shaders and uploads resources before play. Revealing a room went from 50–88 ms to about 3.5 ms.
+- A sound mixer: `audio.play` returns a handle (stop, fade, volume, pitch, pan, position), with buses, voice limits, priorities and ducking ([docs/AUDIO.md](docs/AUDIO.md)). The native hosts cannot yet change a sound once it has started.
+- Render interpolation: `"render": { "interpolate": true }` draws between fixed steps on 90, 120 and 144 Hz screens ([docs/INTERPOLATION.md](docs/INTERPOLATION.md)).
+- `FocusGroup` can move focus in the direction pressed (`directional: true`), and lists scroll to the focused row.
+
+**Fixed, the ones players would notice**
+
+- Saves: a reply that is not a save list (a wifi login page) no longer makes cloud sync delete local saves. A damaged slot index no longer shows good saves as empty. Two devices saving at once no longer lose one silently. A server fault no longer signs players out.
+- Input: a cancelled touch no longer presses the button under it. Keys and touches no longer stick after a tab switch, a text field or Command on macOS. Dragging a list no longer presses its rows.
+- One exception in a frame no longer freezes the game for good.
+- Sound: starting music no longer ignores the master volume, and web audio stops while the tab is hidden and returns after an interruption.
+- 3D: shadow caching works for glTF materials without `doubleSided`; see-through meshes sort correctly in orthographic views; crossfades into held poses blend; scaling a skinned character to 0 no longer throws.
+- 2D and UI: rotated sprites and tall text no longer vanish at the screen edge; emoji are not cut in half; reused menus and confirm dialogs work; text drawn before its web font loads is redrawn.
+- Reduced motion: games follow the system's setting from the start (web and iOS). The player's own choice in the settings still wins.
+
+**Faster**
+
+- Grid paths about 2.5–9 times, y-sorted sprites 1.6 times, native text 2 times, large embedded glTF files 5 times. Turning back to a room not seen for a while no longer uploads its textures again (22–67 ms).
+
+**Examples, rebuilt with art made in code**
+
+- Vigil (`examples/knight`, was a test page), Sentry Yard, Highground, Lumen Salvage, Signal Breach, Lowline, Tidekeep and Wisp Hollow. Each keeps its phone and tablet layouts and has new tests.
+
+**Changes to check when upgrading**
+
+- `Scene.onPointerUp` also fires when a press that began on the world ends over a control.
+- glTF materials marked OPAQUE now ignore the alpha of their base colour.
+- `Peer` closes connections that send more than 1 MiB in one message (`maxMessageLength`).
+- Fractional `Rng` seeds give a new sequence. Integer and text seeds are unchanged.
+- Custom service providers must throw `unauthorized` when a session is dead.
+- Unused GPU resources are kept longer below 128 MB.
+- iOS hosts must be rebuilt to report reduced motion.
+
 ## 0.32.4 — Art direction (2026-12-20)
 
 This cumulative 0.32 release delivers five areas of [reusable rendering controls](docs/ART-DIRECTION.md).

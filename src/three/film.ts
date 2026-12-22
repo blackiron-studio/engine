@@ -1,8 +1,22 @@
 import type { CinematicFrame3D } from "./cinematic.ts";
 import { LightClusters } from "./clusters.ts";
 import { mat4Identity, mat4Invert, Vec3 } from "./math.ts";
-import type { RenderFrame3D } from "./scene.ts";
+import type { PointLight3D, RenderFrame3D } from "./scene.ts";
 import { RESOLVE_VERT, RESOLVE_FRAG, LENS_FRAG, FXAA_FRAG } from "./resolve.ts";
+
+/** Vertex source, fragment source and uniform names. */
+export type ShaderSource = readonly [vertex: string, fragment: string, uniforms: readonly string[]];
+export const filmShaders = {
+  resolve: [
+    RESOLVE_VERT,
+    RESOLVE_FRAG,
+    "hdr depthMap surface history samePhase paired jitter shadowMap invVP vp prevVP lightVP sunRect sun eye haze pixel ao rays temporal reflections bounce exposure grade ortho forward curve".split(
+      " ",
+    ),
+  ],
+  fxaa: [RESOLVE_VERT, FXAA_FRAG, ["history", "pixel"]],
+  lens: [RESOLVE_VERT, LENS_FRAG, ["history", "depthMap", "lens", "camera", "pixel"]],
+} as const satisfies Record<string, ShaderSource>;
 
 interface Shader {
   program: WebGLProgram;
@@ -20,6 +34,7 @@ const fixedPattern = [
   [-0.24, 0.18],
   [0.24, -0.18],
 ];
+const wholeMap = [0, 0, 1, 1];
 export class Film3D {
   private width = 0;
   private height = 0;
@@ -60,15 +75,10 @@ export class Film3D {
 
   constructor(
     private gl: WebGL2RenderingContext,
-    private compile: (v: string, f: string, n: string[]) => Shader,
+    /** Compiles or reuses a program. The caller owns it. */
+    private compile: (...source: ShaderSource) => Shader,
   ) {
-    this.resolve = compile(
-      RESOLVE_VERT,
-      RESOLVE_FRAG,
-      "hdr depthMap surface history samePhase paired jitter shadowMap invVP vp prevVP lightVP sun eye haze pixel ao rays temporal reflections bounce exposure grade ortho forward curve".split(
-        " ",
-      ),
-    );
+    this.resolve = compile(...filmShaders.resolve);
     this.target = gl.createFramebuffer()!;
     this.grid = this.texture(gl.RGBA32F, 96, 76, true);
   }
@@ -98,6 +108,7 @@ export class Film3D {
     outputWidth: number,
     outputHeight: number,
     settings: CinematicFrame3D,
+    slots?: ReadonlyMap<PointLight3D, number>,
   ) {
     const g = this.gl;
     g.bindFramebuffer(g.FRAMEBUFFER, this.target);
@@ -154,7 +165,7 @@ export class Film3D {
         this.projection[k + 1] += 2 * this.offset[1] * this.projection[k + 3];
       }
     mat4Invert(this.inverse, this.projection);
-    this.clusters.build(frame, w, h);
+    this.clusters.build(frame, w, h, slots);
     this.bind(this.grid, 7);
     g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, 96, 76, g.RGBA, g.FLOAT, this.clusters.data);
     return true;
@@ -177,6 +188,7 @@ export class Film3D {
     sun: Vec3,
     light: Float32Array,
     settings: CinematicFrame3D,
+    sunRect: ArrayLike<number> = wholeMap,
   ) {
     const g = this.gl,
       u = this.resolve.uniforms,
@@ -209,6 +221,7 @@ export class Film3D {
     g.uniformMatrix4fv(u.vp, false, this.projection);
     g.uniformMatrix4fv(u.prevVP, false, this.previous);
     g.uniformMatrix4fv(u.lightVP, false, light);
+    g.uniform4f(u.sunRect, sunRect[0], sunRect[1], sunRect[2], sunRect[3]);
     g.uniform3f(u.eye, eye.x, eye.y, eye.z);
     g.uniform3f(u.sun, sun.x, sun.y, sun.z);
     g.uniform3f(u.forward, -m[2], -m[6], -m[10]);
@@ -240,7 +253,7 @@ export class Film3D {
     g.copyTexSubImage2D(g.TEXTURE_2D, 0, 0, 0, 0, 0, this.outputWidth, this.outputHeight);
     const lens = settings.lens;
     if (settings.fxaa) {
-      this.fxaa ??= this.compile(RESOLVE_VERT, FXAA_FRAG, ["history", "pixel"]);
+      this.fxaa ??= this.compile(...filmShaders.fxaa);
       const v = this.fxaa.uniforms;
       g.useProgram(this.fxaa.program);
       g.uniform1i(v.history, 3);
@@ -249,7 +262,7 @@ export class Film3D {
       if (lens) g.copyTexSubImage2D(g.TEXTURE_2D, 0, 0, 0, 0, 0, this.outputWidth, this.outputHeight);
     }
     if (lens) {
-      this.lens ??= this.compile(RESOLVE_VERT, LENS_FRAG, ["history", "depthMap", "lens", "camera", "pixel"]);
+      this.lens ??= this.compile(...filmShaders.lens);
       const v = this.lens.uniforms;
       g.useProgram(this.lens.program);
       g.uniform1i(v.history, 3);
@@ -267,13 +280,14 @@ export class Film3D {
     this.previous.set(frame.camera.viewProjection);
     this.step++;
   }
+  /** Forget the accumulated history, after frames drawn with other settings. */
+  restart() {
+    this.step = 0;
+  }
   destroy() {
     const g = this.gl;
     for (const t of this.colors) g.deleteTexture(t);
     g.deleteTexture(this.grid);
     g.deleteFramebuffer(this.target);
-    g.deleteProgram(this.resolve.program);
-    if (this.fxaa) g.deleteProgram(this.fxaa.program);
-    if (this.lens) g.deleteProgram(this.lens.program);
   }
 }

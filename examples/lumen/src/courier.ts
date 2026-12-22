@@ -8,6 +8,7 @@ import {
   MorphMesh3D,
   MotionMachine3D,
   Node3D,
+  ShapeBuilder3D,
   Skin3D,
   Spring3D,
   Transform3D,
@@ -19,7 +20,9 @@ import {
   type AnimationChannel3D,
 } from "@blackiron-studio/engine/three";
 
-export const motions = ["idle", "run", "jump", "dash", "wave", "land"] as const;
+import { type V3, curve, tube } from "./kit.ts";
+
+export const motions = ["idle", "run", "jump", "dash", "wave", "land", "hurt"] as const;
 export type Motion = (typeof motions)[number];
 export const expressions = ["bright", "grin", "surprise", "sleepy", "wink"] as const;
 export type Expression = (typeof expressions)[number];
@@ -34,11 +37,15 @@ const fur = 0xf07230,
   red = 0xe03f32;
 
 class Kit {
-  private sphere = Geometry3D.sphere(1, 24, 16);
-  private detail = Geometry3D.sphere(1, 12, 8);
-  private loop = Geometry3D.torus(1, 0.105, 36, 9);
+  private sphere: Geometry3D;
+  private detail = Geometry3D.sphere(1, 9, 6);
+  private loop: Geometry3D;
+  constructor(rich: boolean) {
+    this.sphere = rich ? Geometry3D.sphere(1, 26, 18) : Geometry3D.sphere(1, 18, 12);
+    this.loop = rich ? Geometry3D.torus(1, 0.105, 36, 9) : Geometry3D.torus(1, 0.105, 24, 6);
+  }
   private box = Geometry3D.beveledBox(1, 1, 1, 0.15);
-  matte = new Material3D({ roughness: 0.72 });
+  matte = new Material3D({ roughness: 0.78 });
   metal = new Material3D({ metallic: 0.64, roughness: 0.23 });
   glass = new Material3D({ metallic: 0.42, roughness: 0.1 });
   light = new Material3D({ unlit: true });
@@ -175,6 +182,7 @@ function faceShape(parent: Node3D, kit: Kit, eye: boolean) {
   return face;
 }
 
+const LANTERN = new Vec3(0, -0.28, 0.1);
 interface Limb {
   arm: boolean;
   sign: number;
@@ -244,6 +252,12 @@ export class Courier extends Node3D {
     g.dispose();
     return skin;
   }
+  /** A courier's lantern on a crook over the pack. It swings after him and lights his way. */
+  private readonly lantern = this.body.add(new Node3D());
+  private readonly swing = new Spring3D(1.9);
+  private readonly lanternGlass = new Material3D({ color: 0xffd98a, emissive: 0xffab3d, emissiveIntensity: 1.35, roughness: 0.3 });
+  /** Pull on loose things, in the courier's own frame: set by the game from his acceleration. */
+  readonly drag = new Vec3();
   private wink = new Spring3D(8);
   private faceSpring = new Spring3D(5);
   private earSpring = new Spring3D(4);
@@ -254,7 +268,7 @@ export class Courier extends Node3D {
   constructor(rich = false) {
     super();
     this.name = "Pip";
-    const k = new Kit(),
+    const k = new Kit(rich),
       b = this.body,
       head = this.head;
     k.ball(b, teal, 0, 0.91, 0, 0.351, 0.411, 0.293);
@@ -273,6 +287,21 @@ export class Courier extends Node3D {
       k.block(b, 0x452736, sign * 0.154, 0.935, -0.474, 0.062, 0.33, 0.041);
       k.block(b, brass, sign * 0.154, 0.914, -0.493, 0.093, 0.092, 0.03, k.metal);
     }
+    const crook: V3[] = [[0.2, 0.86, -0.46], [0.34, 1.5, -0.66], [0.5, 2.12, -0.68], [0.66, 2.46, -0.5], [0.8, 2.5, -0.26], [0.86, 2.4, -0.14]];
+    k.part(b, tube(...curve(crook, [0.034, 0.031, 0.028, 0.025, 0.022, 0.016], 5), 8), 0x8a5a34, 0, 0, 0, 1, 1, 1);
+    for (const j of [1, 3]) k.ring(b, brass, ...crook[j], 0.043).scale.y = 0.06;
+    this.lantern.setPosition(0.86, 2.4, -0.14);
+    const lamp = new ShapeBuilder3D(1);
+    lamp.lathe([[0, -0.045], [0.03, -0.06], [0.05, -0.1], [0.125, -0.15], [0.125, -0.175], [0, -0.175]], { segments: 8 });
+    lamp.lathe([[0, -0.4], [0.11, -0.4], [0.125, -0.42], [0.1, -0.46], [0, -0.48]], { segments: 8 });
+    for (let j = 0; j < 4; j++) {
+      const a = (j / 4) * tau + 0.4;
+      lamp.box(0.014, 0.24, 0.014, { at: [Math.sin(a) * 0.105, -0.285, Math.cos(a) * 0.105], bevel: 0.002 });
+    }
+    k.part(this.lantern, lamp.buildOne()!, brass, 0, 0, 0, 1, 1, 1, k.metal);
+    k.ring(this.lantern, brass, 0, -0.025, 0, 0.03).rotation.x = Math.PI / 2;
+    const flame = this.lantern.add(new Mesh3D(Geometry3D.cylinder(0.088, 0.22, 10), this.lanternGlass)).setPosition(0, -0.285, 0);
+    flame.castShadow = false;
     // Folded collar, brass clasp and a small compass.
     for (let i = 0; i < 3; i++) {
       const loop = k.ring(b, [0xaa2434, red, 0xfa5936][i], 0, 1.162 + i * 0.048, 0, 0.343 + i * 0.022, k.matte);
@@ -396,14 +425,14 @@ export class Courier extends Node3D {
       motions.map((to) => ({
         from: "*",
         to,
-        duration: to === "dash" || to === "land" ? 0.063 : 0.145,
+        duration: to === "dash" || to === "land" || to === "hurt" ? 0.063 : 0.145,
         when: (c) => c.motion === to,
       })),
     );
     this.pose(0, "idle");
   }
   private clip(id: Motion): MotionState3D {
-    const duration = { idle: 3.1, run: 0.54, jump: 0.72, dash: 0.42, wave: 1.75, land: 0.24 }[id],
+    const duration = { idle: 3.1, run: 0.54, jump: 0.72, dash: 0.42, wave: 1.75, land: 0.24, hurt: 0.52 }[id],
       frames = 32;
     const times = Float32Array.from({ length: frames + 1 }, (_, i) => (duration * i) / frames);
     const channels: AnimationChannel3D[] = [];
@@ -415,13 +444,15 @@ export class Courier extends Node3D {
       const breath = Math.sin(a);
       switch (id) {
         case "run":
-          return [0.032 * Math.cos(a), 0.027 * Math.cos(2 * a) - 0.017, 0.028];
+          return [0.036 * Math.cos(a), 0.048 * Math.cos(2 * a) - 0.012, 0.05];
         case "jump":
           return [0, 0.03, 0.02];
         case "dash":
           return [0, -0.076 + 0.018 * breath, 0.12 + 0.033 * Math.cos(a)];
         case "land":
           return [0, -0.096 * (0.5 + 0.5 * Math.cos(a * 0.5)), 0];
+        case "hurt":
+          return [0.03 * Math.sin(a * 4), 0.05 * Math.sin(a * 0.5), -0.16 * Math.sin(a * 0.5)];
         case "wave":
           return [-0.042, 0.016 * breath, 0];
         default:
@@ -438,23 +469,25 @@ export class Courier extends Node3D {
             return [0.702 + 0.119 * Math.sin(3 * a), 1.376 + 0.064 * Math.cos(3 * a), 0.155];
           if (id === "jump") return [0.751 * s, 1.13 - 0.215 * Math.cos(a), 0.14];
           if (id === "dash") return [s * 0.6, 0.928 + 0.07 * swing, -0.37];
+          if (id === "hurt") return [s * (0.72 + 0.05 * Math.sin(a * 5)), 1.3 - 0.35 * Math.cos(a * 0.5), 0.26];
           if (id === "land") return [s * 0.649, 0.681, 0.22];
-          if (id === "run") return [0.437 * s, 0.754 + 0.149 * Math.abs(swing), 0.09 - 0.39 * swing];
+          if (id === "run") return [0.437 * s, 0.754 + 0.17 * Math.abs(swing), 0.09 - 0.44 * swing];
           return [s * (0.468 + 0.028 * Math.sin(a)), 0.577 + 0.02 * Math.cos(a), 0.091 + 0.039 * swing];
         }
-        if (id === "run") return [0.173 * s, 0.131 + 0.202 * Math.max(0, lift), 0.244 * swing];
+        if (id === "run") return [0.15 * s, 0.131 + 0.25 * Math.max(0, lift) + 0.05 * Math.max(0, -swing), 0.31 * swing];
         if (id === "jump")
           return [
             0.19 * s,
             0.131 + (0.18 + 0.06 * s) * (0.5 - 0.5 * Math.cos(a)),
             0.044 + 0.155 * s * Math.sin(a * 0.5),
           ];
+        if (id === "hurt") return [0.21 * s, 0.131 + (s > 0 ? 0.2 * Math.sin(a * 0.5) : 0), (s > 0 ? 0.24 : -0.05) * Math.sin(a * 0.5)];
         if (id === "dash") return [0.182 * s, 0.177 - 0.043 * s, -0.067 + 0.234 * s + 0.06 * swing];
         return [0.173 * s, 0.131, 0.036 * s];
       });
     return {
       clip: new AnimationClip3D(id, channels),
-      loop: id !== "land",
+      loop: id !== "land" && id !== "hurt",
       events:
         id === "run"
           ? [
@@ -479,6 +512,9 @@ export class Courier extends Node3D {
       const lift = Math.max(0, Math.min(1, (end.y - 0.82) / 0.51));
       end.rotation.z = arm ? s * lift * lift * (3 - 2 * lift) * (Math.PI + 0.38 * Math.sin(t * 10)) : 0;
     }
+    const sway = this.swing.step(new Vec3(-this.drag.x * 0.05 + 0.05 * wind + 0.03 * Math.sin(t * 2.2), body.y * 1.5, -this.drag.z * 0.05), dt);
+    this.lantern.rotation.set(-Math.max(-1.1, Math.min(1.1, sway.z)) - this.rotation.x, 0, Math.max(-1.1, Math.min(1.1, sway.x)) - this.rotation.z);
+    this.lanternGlass.emissiveIntensity = 1.3 + 0.12 * Math.sin(t * 13) + 0.1 * Math.sin(t * 7.3);
     this.expression = expression;
     const grin = expression === "grin" ? 1 : expression === "wink" ? 0.65 : 0;
     const face = this.faceSpring.step(
@@ -522,12 +558,16 @@ export class Courier extends Node3D {
         0.04 * t,
       );
     }
-    const speed = motion === "dash" ? 2.5 : motion === "run" ? 1 : 0;
+    const speed = motion === "dash" ? 2.5 : motion === "run" ? 1 : motion === "hurt" ? -1.4 : 0;
     this.cloth.simulate(
       dt,
       new Vec3(wind * 4 + Math.sin(t * 6) * 4, -6 + Math.cos(t * 8) * 3, -5 - 12 * speed),
       this.collider,
     );
+  }
+  /** Where the lantern hangs, in world space, for its light. */
+  lanternAt(out: Vec3) {
+    return this.lantern.localToWorld(LANTERN, out);
   }
   get mood() {
     return this.expression;

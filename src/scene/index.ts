@@ -1,6 +1,7 @@
 export { DrawContext, type SpriteOptions, type TextOptions } from "./draw.ts";
 export { Node, Node2D } from "./node.ts";
 export { Scene, type FitOptions, type ReportedTarget, CanvasLayer } from "./scene.ts";
+export { Interpolation } from "./interpolate.ts";
 export { Camera2D, type FollowTarget, type ProjectionSpec, groundDeltaOf } from "./camera.ts";
 export { IsoTileMap, type IsoTile, type IsoTileMapOptions, type IsoSurface } from "./isotilemap.ts";
 export { Sprite, AnimatedSprite } from "./sprite.ts";
@@ -19,7 +20,7 @@ export { Motes, CloudShadows, type MotesOptions, type CloudShadowsOptions } from
 export { LightLayer, Light2D, LightOccluder2D, type LightOptions, type Occluding, pointIn } from "./light.ts";
 export { Label, wrapText, ellipsize, type LabelOptions } from "./text.ts";
 export { Control, Panel, NineSlice, Button, Bar, routePointer, type PointerSnapshot, type PanelStyle, type ButtonStyle } from "./ui.ts";
-export { Anchor, Row, Column, FocusGroup, Margin, Pages, Tabs, layoutBox, textBox, type AnchorOptions, type AnchorX, type AnchorY, type LayoutBox, type Origin, type StackOptions } from "./layout.ts";
+export { Anchor, Row, Column, FocusGroup, Margin, Pages, Tabs, layoutBox, textBox, type FocusDirection, type FocusOptions, type AnchorOptions, type AnchorX, type AnchorY, type LayoutBox, type Origin, type StackOptions } from "./layout.ts";
 export { TouchControls, type TouchControlsOptions, type TouchButton } from "./touch.ts";
 export { VirtualSticks, type VirtualSticksOptions, type VirtualStickSpec, type StickZone } from "./sticks.ts";
 export * from "./fx.ts";

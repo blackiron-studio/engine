@@ -275,7 +275,7 @@ async function googleFontFiles(
     if (ext !== "ttf" && ext !== "otf") continue;
     const file = join(
       cache,
-      `${family.replace(/\s+/g, "")}-${weight}${style === "italic" ? "-italic" : ""}.${ext}`,
+      `${family.replace(/[\s/\\]+/g, "")}-${weight}${style === "italic" ? "-italic" : ""}.${ext}`,
     );
     if (!existsSync(file)) {
       const r = await fetch(url);

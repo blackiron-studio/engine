@@ -4,15 +4,13 @@ import {
   Mesh3D,
   Node3D,
   ShapeBuilder3D,
-  Vec3,
   WorldStream3D,
   type Scene3D,
   grassGeometry,
   LodMesh3D,
-  projectDecals,
-  decalTexture,
   computeNormals,
 } from "@blackiron-studio/engine/three";
+import { stoneMaterial } from "./garden.ts";
 
 type Ground = (x: number, z: number) => number;
 const tau = Math.PI * 2;
@@ -47,7 +45,7 @@ function pagodas(scene: Scene3D) {
     stone = new ShapeBuilder3D(),
     paper = new ShapeBuilder3D();
   const roof = scene.resources.own(eaves());
-  const tile = new Material3D({ color: 0x17606a, metallic: 0.28, roughness: 0.36, doubleSided: true, wettable: 1 });
+  const tile = new Material3D({ color: 0x2a7f83, metallic: 0.12, roughness: 0.34, doubleSided: true, wettable: 1 });
   stone.lathe(
     [
       [0, 0.27],
@@ -152,9 +150,9 @@ function pagodas(scene: Scene3D) {
     { segments: 8 },
   );
   const parts = [
-    [wood, new Material3D({ color: 0xa33324, roughness: 0.55 })],
-    [gold, new Material3D({ color: 0xffbc47, metallic: 0.56, roughness: 0.24 })],
-    [stone, new Material3D({ color: 0xbcb197 })],
+    [wood, new Material3D({ color: 0x9c3a2a, roughness: 0.6 })],
+    [gold, new Material3D({ color: 0xd79a45, metallic: 0.8, roughness: 0.3 })],
+    [stone, stoneMaterial()],
     [paper, new Material3D({ color: 0xf78423, emissive: 0xff3904, emissiveIntensity: 1.04 })],
   ] as const;
   const kit = parts.map(([b, m]) => [scene.resources.own(b.buildOne()!), m] as const);
@@ -168,47 +166,12 @@ function pagodas(scene: Scene3D) {
     tower.add(new Mesh3D(roof, tile)).setPosition(0, 2.66, 0).staticShadow = true;
     tower.add(new Mesh3D(roof, tile)).setPosition(0, 3.39, 0).setScale(0.56, 0.63, 0.56).staticShadow = true;
   }
-}
-
-function paving(scene: Scene3D, deck: Mesh3D) {
-  const rand = generator(752);
-  const marks = projectDecals(
-    deck,
-    Array.from({ length: 34 }, (_, i) => ({
-      center: new Vec3((i % 2 ? 5.4 : -5.5) + rand() * 3 - 1.5, 0, (i % 4 < 2 ? -3.2 : 7.3) + rand() * 3 - 1.5),
-      width: 2.35,
-      height: 1.75,
-      depth: 0.11,
-      angle: rand() * tau,
-      offset: 0.009,
-    })),
-  );
-  if (!marks) return;
-  const leaves = Array.from({ length: 34 }, () => [rand() * 1.8 - 0.9, rand() * 1.8 - 0.9, rand() * tau, rand()]);
-  const image = scene.resources.own(
-    decalTexture(128, (u, v) => {
-      for (const [x, y, a, k] of leaves) {
-        const dx = u - x,
-          dy = v - y;
-        if (Math.abs(dx) > 0.09 || Math.abs(dy) > 0.09) continue;
-        const r = Math.hypot(
-          (dx * Math.cos(a) + dy * Math.sin(a)) / 0.06,
-          (dy * Math.cos(a) - dx * Math.sin(a)) / 0.035,
-        );
-        if (r < 1) return [k < 0.32 ? 0xffcad0 : k < 0.7 ? 0xea6478 : 0xae4952, Math.min(1, (1 - r) * 5)];
-      }
-      return [0xbf5f60, 0];
-    }),
-  );
-  scene.world3D.add(
-    new Mesh3D(scene.resources.own(marks), new Material3D({ map: image, alphaMode: "BLEND", roughness: 0.8 })),
-  ).castShadow = false;
+  return parts[3][1];
 }
 
 /** All cells borrow one set of buffers. Only transforms and patch nodes live in each cell. */
-export function wilds(scene: Scene3D, ground: Ground, deck: Mesh3D) {
-  pagodas(scene);
-  paving(scene, deck);
+export function wilds(scene: Scene3D, ground: Ground) {
+  const paper = pagodas(scene);
   const rich = scene.environment.quality !== "portable";
   const tuft = scene.resources.own(grassGeometry(rich ? 110 : 52)),
     far = scene.resources.own(grassGeometry(16));
@@ -257,7 +220,7 @@ export function wilds(scene: Scene3D, ground: Ground, deck: Mesh3D) {
           );
           m.setPosition(x, y, z).setScale(k, 0.47 + rand() * 0.64, k);
           m.rotation.y = rand() * tau;
-          m.tint = [0x92ad4c, 0x598845, 0x569561, 0xaac255][q % 4];
+          m.tint = [0xb4b852, 0x7f9a48, 0x8fa650, 0xd0bd5e][q % 4];
           m.castShadow = false;
           if (q % 4 === 0)
             for (let f = 0; f < 5; f++) {
@@ -282,5 +245,5 @@ export function wilds(scene: Scene3D, ground: Ground, deck: Mesh3D) {
       3,
     ),
   );
-  return stream;
+  return { stream, paper };
 }

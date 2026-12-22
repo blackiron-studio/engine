@@ -156,26 +156,30 @@ function uri(base: string, value: string): string {
   if (/^https?:/.test(base)) return new URL(value, base).href;
   return base.slice(0, base.lastIndexOf("/") + 1) + value;
 }
+const base64Digits = new Uint8Array(128);
+[..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"].forEach(
+  (ch, i) => (base64Digits[ch.charCodeAt(0)] = i),
+);
 function dataUri(value: string): Uint8Array {
   const match = /^data:[^,]*;base64,(.*)$/s.exec(value);
   if (!match) throw new Error("glTF requires base64 data URIs");
-  const alphabet =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const encoded = match[1].replace(/\s/g, "");
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length % 4 !== 0)
     throw new Error("Invalid base64 buffer");
-  const out: number[] = [];
+  const length = encoded.length - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0),
+    out = new Uint8Array((length * 3) >> 2);
   let bits = 0,
-    accumulator = 0;
-  for (const ch of encoded.replace(/=+$/, "")) {
-    accumulator = (accumulator << 6) | alphabet.indexOf(ch);
+    accumulator = 0,
+    at = 0;
+  for (let i = 0; i < length; i++) {
+    accumulator = (accumulator << 6) | base64Digits[encoded.charCodeAt(i)];
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
-      out.push((accumulator >> bits) & 255);
+      out[at++] = accumulator >> bits;
     }
   }
-  return new Uint8Array(out);
+  return out;
 }
 function decodeUtf8(bytes: Uint8Array): string {
   if (typeof TextDecoder !== "undefined")
@@ -355,12 +359,8 @@ export async function loadGltf(
       throw new Error("glTF bufferView out of bounds");
     return data.subarray(offset, offset + length);
   };
-  const read = (
-    data: Uint8Array,
-    component: number,
-    offset: number,
-  ): number => {
-    const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const viewOf = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const read = (v: DataView, component: number, offset: number): number => {
     switch (component) {
       case 5120:
         return v.getInt8(offset);
@@ -402,10 +402,11 @@ export async function loadGltf(
         offset + (a.count ? (a.count - 1) * stride + n * size : 0) > data.length
       )
         throw new Error("Accessor outside bufferView");
+      const source = viewOf(data);
       for (let j = 0; j < a.count; j++)
         for (let k = 0; k < n; k++)
           out[j * n + k] = read(
-            data,
+            source,
             a.componentType,
             offset + j * stride + k * size,
           );
@@ -425,15 +426,17 @@ export async function loadGltf(
         vo = integer(s.values.byteOffset ?? 0, "sparse value offset");
       if (io + count * is > ids.length || vo + count * n * size > values.length)
         throw new Error("Sparse accessor outside buffer");
+      const idView = viewOf(ids),
+        valueView = viewOf(values);
       let last = -1;
       for (let j = 0; j < count; j++) {
-        const at = read(ids, s.indices.componentType, io + j * is);
+        const at = read(idView, s.indices.componentType, io + j * is);
         if (at <= last || at >= a.count)
           throw new Error("Invalid sparse index order");
         last = at;
         for (let k = 0; k < n; k++)
           out[at * n + k] = read(
-            values,
+            valueView,
             a.componentType,
             vo + (j * n + k) * size,
           );
@@ -542,7 +545,8 @@ export async function loadGltf(
         occlusionUV:m.occlusionTexture?.texCoord===1?1:0,
         occlusionStrength: m.occlusionTexture?.strength ?? 1,
         color: srgbColor(base),
-        opacity: base[3],
+        // The specification renders OPAQUE surfaces solid whatever their alpha says.
+        opacity: (m.alphaMode ?? "OPAQUE") === "OPAQUE" ? 1 : base[3],
         roughness: p.roughnessFactor ?? 1,
         metallic: p.metallicFactor ?? 1,
         map: map(p.baseColorTexture),
@@ -694,7 +698,8 @@ export async function loadGltf(
     }));
     const animations = (json.animations ?? []).map((a, i) => ({
       name: a.name ?? `animation.${i}`,
-      channels: a.channels.map((c) => {
+      // Channels without a node belong to extensions: the specification asks readers to skip them.
+      channels: a.channels.filter((c) => c.target.node !== undefined).map((c) => {
         index(nodes, c.target.node, "animation target");
         if (nodes[c.target.node].matrix)
           throw new Error("Animated nodes must use TRS transforms");

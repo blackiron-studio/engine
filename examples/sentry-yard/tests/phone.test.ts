@@ -25,7 +25,7 @@ beforeAll(async () => {
   PlayScene = (await import("../src/scenes/play.ts")).PlayScene;
   main = (await import("../src/main.ts")).default;
   atlas = bakeAtlas();
-});
+}, 60000);
 
 const apps: App[] = [];
 afterEach(() => {

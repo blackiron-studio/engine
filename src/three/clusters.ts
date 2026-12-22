@@ -1,5 +1,6 @@
 import { Vec3, mat4Point } from "./math.ts";
-import type { RenderFrame3D } from "./scene.ts";
+import { type PointLight3D, type RenderFrame3D, SpotLight3D } from "./scene.ts";
+import { lightBounds } from "./shadow-atlas.ts";
 
 /** Each 16 × 9 × 8 cluster stores the 24 most important overlapping lights.
  * One RGBA32F atlas holds 128 two-texel records and the one-based indices. */
@@ -9,8 +10,10 @@ export class LightClusters {
   count = 0;
   overflow = 0;
 
-  build({ camera, lights }: RenderFrame3D, width: number, height: number) {
-    const near = camera.near,
+  /** `slots` is given when the shader reads cones and shadows: a light's first shadow tile, if any. */
+  build({ camera, lights }: RenderFrame3D, width: number, height: number, slots?: ReadonlyMap<PointLight3D, number>) {
+    // Orthographic cameras may start at 0, which has no logarithm: slice from a small distance instead.
+    const near = Math.max(camera.near, camera.far * 1e-6),
       span = Math.log2(camera.far / near);
     this.bounds.set([16 / width, 9 / height, 1 / near, 8 / span]);
     this.data.fill(0);
@@ -20,9 +23,8 @@ export class LightClusters {
       p = camera.projectionMatrix;
     const visible = [];
     for (const l of lights) {
-      const m = l.worldMatrix,
-        r = l.range;
-      mat4Point(camera.viewMatrix, v.set(m[12], m[13], m[14]), v);
+      const r = lightBounds(l, v);
+      mat4Point(camera.viewMatrix, v, v);
       const z = -v.z;
       if (z + r < near || z - r > camera.far || !(r > 0 && l.intensity > 0)) continue;
       const ortho = camera.projection === "orthographic";
@@ -65,6 +67,11 @@ export class LightClusters {
         ],
         (i >> 5) * 384 + (i % 32) * 8,
       );
+      if (slots) {
+        // The cone goes in the spare third of the record rows. A point light's always passes.
+        this.data.set(l instanceof SpotLight3D ? l.cone() : [0, 0, 0, 1], (i >> 5) * 384 + 256 + (i % 32) * 4);
+        this.data[(i >> 5) * 384 + (i % 32) * 8 + 7] = (slots.get(l) ?? -1) + 1;
+      }
       for (let z = z0; z <= z1; z++)
         for (let y = y0; y <= y1; y++)
           for (let x = x0; x <= x1; x++) {

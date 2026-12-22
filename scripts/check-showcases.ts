@@ -68,11 +68,14 @@ try {
  const gl=app.canvas.getContext('webgl2');
  check(!!gl,'WebGL2 unavailable');
  const error=gl.getError();check(error===gl.NO_ERROR,'WebGL error '+error);
- const times=[];for(let i=0;i<60;i++){const t=performance.now();frame();times.push(performance.now()-t);}times.sort((a,b)=>a-b);
+ // Drain the GPU queue outside the timer: frames run back to back here, so without it a random
+ // GL call waits for earlier frames and is counted as CPU time.
+ const drained=new Uint8Array(4),drain=()=>gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,drained);drain();
+ const times=[],gpuWaits=[];for(let i=0;i<60;i++){let t=performance.now();frame();times.push(performance.now()-t);t=performance.now();drain();gpuWaits.push(performance.now()-t);}times.sort((a,b)=>a-b);gpuWaits.sort((a,b)=>a-b);
  const stats={...app.renderer.stats},three=app.renderer.stats3D?{...app.renderer.stats3D}:null;
  check(stats.drawCalls>0,'Empty frame');
  const png=app.canvas.toDataURL('image/png');
- const result={name:${JSON.stringify(config.name)},status:'PASS',pauseStable:true,resumed:true,glError:error,scene:playing.name||playing.constructor.name,frameCpuMs:{median:times[30],p95:times[57]},stats,three};
+ const result={name:${JSON.stringify(config.name)},status:'PASS',pauseStable:true,resumed:true,glError:error,scene:playing.name||playing.constructor.name,frameCpuMs:{median:times[30],p95:times[57]},gpuWaitMs:{median:gpuWaits[30],p95:gpuWaits[57]},stats,three};
  await fetch('/result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({result,png,orthographicPng})});
  report.textContent=JSON.stringify(result);document.body.dataset.status='PASS';
 } catch(error){const result={status:'FAIL',error:String(error?.stack??error)};report.textContent=result.error;document.body.dataset.status='FAIL';await fetch('/result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({result})});}

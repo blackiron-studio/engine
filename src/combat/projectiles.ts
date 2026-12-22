@@ -66,6 +66,8 @@ export class Projectiles2D {
   readonly items: Projectile2D[] = [];
   private nextId = 1;
   private readonly early: ProjectileImpact2D[] = [];
+  /** Spent projectiles whose impact is not reported yet; a new shot must not take them over. */
+  private readonly reporting = new Set<Projectile2D>();
 
   constructor(
     readonly world: CombatWorld2D,
@@ -84,13 +86,14 @@ export class Projectiles2D {
   }
 
   fire(spec: ProjectileSpec2D): Projectile2D {
-    let p = this.items.find((q) => !q.active);
+    let p = this.items.find((q) => !q.active && !this.reporting.has(q));
     if (!p) {
       if (this.items.length < this.capacity) {
         p = {} as Projectile2D;
         this.items.push(p);
       } else {
-        p = this.items.reduce((a, b) => (b.id < a.id ? b : a));
+        const free = this.items.filter((q) => !this.reporting.has(q));
+        p = (free.length ? free : this.items).reduce((a, b) => (b.id < a.id ? b : a));
       }
     }
     Object.assign(p, {
@@ -150,6 +153,7 @@ export class Projectiles2D {
   update(dt: number): ProjectileImpact2D[] {
     const out = this.early.splice(0);
     for (const p of this.items) if (p.active) this.advance(p, dt, out);
+    this.reporting.clear();
     return out;
   }
 
@@ -170,6 +174,7 @@ export class Projectiles2D {
       p.y = hit.y;
       p.z += (z1 - p.z) * hit.t;
       p.active = false;
+      this.reporting.add(p);
       const result = this.world.impact(hit, { damage: p.damage, kind: p.kind, knockback: p.knockback, team: p.team, source: p.source, splash: p.splash }, dx, dy, p.z);
       out.push({ ...result, projectile: p });
       return;
@@ -184,6 +189,7 @@ export class Projectiles2D {
   clear(): void {
     for (const p of this.items) p.active = false;
     this.early.length = 0;
+    this.reporting.clear();
   }
 }
 

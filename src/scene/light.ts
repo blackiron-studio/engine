@@ -39,19 +39,20 @@ export function pointIn(node: Node2D, target: Node2D, x: number, y: number): [nu
   // Up from the node to the root.
   let n: Node2D | null = node;
   while (n) {
-    const c = Math.cos(n.rotation);
-    const s = Math.sin(n.rotation);
-    const px = x * n.scaleX;
-    const py = y * n.scaleY;
-    x = n.x + px * c - py * s;
-    y = n.y + px * s + py * c;
+    const p = n._pose();
+    const c = Math.cos(p.rotation);
+    const s = Math.sin(p.rotation);
+    const px = x * p.scaleX;
+    const py = y * p.scaleY;
+    x = p.x + px * c - py * s;
+    y = p.y + px * s + py * c;
     n = parent2D(n);
   }
   // Down from the root into the target.
   const chain: Node2D[] = [];
   for (let t: Node2D | null = target; t; t = parent2D(t)) chain.push(t);
   for (let i = chain.length - 1; i >= 0; i--) {
-    const t = chain[i];
+    const t = chain[i]._pose();
     const c = Math.cos(t.rotation);
     const s = Math.sin(t.rotation);
     const dx = x - t.x;
@@ -237,6 +238,11 @@ export class Light2D extends Node2D {
   }
 }
 
+/** Take a leaving occluder out of every layer in its scene: a layer added later registered it by itself. */
+export function dropOccluder(o: Node2D & Occluding): void {
+  for (const layer of o.scene?.world.findAll(LightLayer) ?? []) layer.removeOccluder(o);
+}
+
 /** Distance from the origin to the segment (ax, ay)-(bx, by). */
 function distanceToSegment(ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax;
@@ -274,6 +280,7 @@ export class LightOccluder2D extends Node2D implements Occluding {
   override exit(): void {
     this.layerRef?.removeOccluder(this);
     this.layerRef = null;
+    dropOccluder(this);
   }
 
   appendOccluders(layer: LightLayer, out: number[]): void {

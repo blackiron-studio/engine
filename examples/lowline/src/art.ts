@@ -1,237 +1,12 @@
 // Lowline's art, painted in code at boot: high-resolution vector sprites with one light
 // direction (top left), soft shadows toward the bottom right and tileable noise textures.
-// This module only defines sprites, so `blackiron atlas` can import it headlessly.
-
-import {
-  defineSprite as registerSprite,
-  defineVariants as registerVariants,
-  pen,
-  path,
-  linear,
-  radial,
-  conic,
-  noise,
-  type Painter,
-  type Pen,
-  type PaintFn,
-  type SpriteSpec,
-} from "@blackiron-studio/engine/art";
-
-// Painting the city takes about two seconds, so each sprite keeps its texels after the first
-// bake: later bakes in the same process (scene restarts, test apps) copy them back instantly.
-const baked = new Map<string, Uint8ClampedArray>();
-const cached =
-  (paint: PaintFn): PaintFn =>
-  (p, ctx) => {
-    const hit = baked.get(ctx.name);
-    if (hit && hit.length === p.data.length) {
-      p.data.set(hit);
-      return;
-    }
-    paint(p, ctx);
-    baked.set(ctx.name, p.data.slice());
-  };
-const defineSprite = (name: string, spec: SpriteSpec, paint: PaintFn) => registerSprite(name, spec, cached(paint));
-const defineVariants = (name: string, count: number, spec: SpriteSpec, paint: PaintFn) => registerVariants(name, count, spec, cached(paint));
-
-// --- Shared helpers ---------------------------------------------------------------------
-
-type RGB = [number, number, number];
-const OUT: [number, number, number, number] = [0, 0, 0, 255];
-const clamp = (v: number, a = 0, b = 255) => (v < a ? a : v > b ? b : v);
-const hex = (c: string): RGB => {
-  const n = parseInt(c.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-};
-const css = (c: RGB, a = 1) =>
-  "#" +
-  c.map((v) => Math.round(clamp(v)).toString(16).padStart(2, "0")).join("") +
-  (a < 1 ? Math.round(a * 255).toString(16).padStart(2, "0") : "");
-const shadeRGB = (c: RGB, k: number): RGB => [c[0] * k, c[1] * k, c[2] * k];
-
-/** A tileable noise field sampled bilinearly; built lazily and shared between sprites. */
-class Grid {
-  constructor(
-    readonly n: number,
-    readonly d: Float32Array,
-  ) {}
-  at(x: number, y: number): number {
-    const n = this.n;
-    x = ((x % n) + n) % n;
-    y = ((y % n) + n) % n;
-    const x0 = x | 0,
-      y0 = y | 0,
-      fx = x - x0,
-      fy = y - y0,
-      x1 = (x0 + 1) % n,
-      y1 = (y0 + 1) % n,
-      d = this.d;
-    const a = d[y0 * n + x0],
-      b = d[y0 * n + x1],
-      c = d[y1 * n + x0],
-      e = d[y1 * n + x1];
-    return a + (b - a) * fx + (c - a + (e - c - b + a) * fx) * fy;
-  }
-}
-const grids = new Map<string, Grid>();
-function grid(key: string, n: number, make: (x: number, y: number) => number): Grid {
-  let g = grids.get(key);
-  if (!g) {
-    const d = new Float32Array(n * n);
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) d[y * n + x] = make(x, y);
-    g = new Grid(n, d);
-    grids.set(key, g);
-  }
-  return g;
-}
-/** fbm in [-1, 1] that tiles every 128 samples, `cells` features across. */
-const fbmG = (cells: number, seed: number, octaves = 4) =>
-  grid(`f${cells}:${seed}:${octaves}`, 128, (x, y) =>
-    noise.fbm((x / 128) * cells, (y / 128) * cells, { period: cells, seed, octaves }),
-  );
-const hash = (x: number, y: number, s = 0) => noise.hash01(Math.floor(x), Math.floor(y), s);
-
-/** Fill every texel of a painter opaquely from a function of logical coordinates. */
-function fillTex(p: Painter, fn: (x: number, y: number, out: number[]) => void) {
-  const d = p.data,
-    k = 1 / p.density;
-  for (let ty = 0; ty < p.height; ty++)
-    for (let tx = 0; tx < p.width; tx++) {
-      fn((tx + 0.5) * k, (ty + 0.5) * k, OUT);
-      const i = (ty * p.width + tx) * 4;
-      d[i] = OUT[0];
-      d[i + 1] = OUT[1];
-      d[i + 2] = OUT[2];
-      d[i + 3] = 255;
-    }
-}
-/** A shader paint over logical coordinates that returns an opaque colour. */
-const tex =
-  (fn: (x: number, y: number, out: number[]) => void, alpha = 255) =>
-  (x: number, y: number) => {
-    OUT[3] = alpha;
-    fn(x, y, OUT);
-    return OUT;
-  };
-function setRGB(out: number[], c: RGB, k: number) {
-  out[0] = clamp(c[0] * k);
-  out[1] = clamp(c[1] * k);
-  out[2] = clamp(c[2] * k);
-}
-/** Paint into a fresh layer, give it a soft drop shadow toward the bottom right, composite. */
-// Alpha-only versions of the painter's shadow effects: one channel instead of four, which
-// keeps the full-roof passes cheap enough to paint the whole city in about a second.
-function boxBlur(a: Float32Array, w: number, h: number, r: number) {
-  if (r < 1) return;
-  const tmp = new Float32Array(Math.max(w, h)),
-    inv = 1 / (2 * r + 1);
-  const line = (start: number, step: number, n: number) => {
-    let acc = 0;
-    for (let i = -r; i <= r; i++) acc += a[start + Math.min(n - 1, Math.max(0, i)) * step];
-    for (let i = 0; i < n; i++) {
-      tmp[i] = acc * inv;
-      acc += a[start + Math.min(n - 1, i + r + 1) * step] - a[start + Math.max(0, i - r) * step];
-    }
-    for (let i = 0; i < n; i++) a[start + i * step] = tmp[i];
-  };
-  for (let pass = 0; pass < 3; pass++) {
-    for (let y = 0; y < h; y++) line(y * w, 1, w);
-    for (let x = 0; x < w; x++) line(x, w, h);
-  }
-}
-function alphaOf(p: Painter, invert = false) {
-  const n = p.width * p.height,
-    a = new Float32Array(n),
-    d = p.data;
-  for (let i = 0; i < n; i++) a[i] = invert ? 1 - d[i * 4 + 3] / 255 : d[i * 4 + 3] / 255;
-  return a;
-}
-/** A soft shadow of the painter's shape, offset by (dx, dy) units, drawn behind it. */
-function shadowBehind(p: Painter, dx: number, dy: number, blur: number, opacity: number, c: RGB = [7, 11, 24]) {
-  const w = p.width,
-    h = p.height,
-    k = p.density,
-    a = alphaOf(p);
-  boxBlur(a, w, h, Math.max(1, Math.round((blur * k) / 1.73)));
-  const ox = Math.round(dx * k),
-    oy = Math.round(dy * k),
-    d = p.data;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const sx = x - ox,
-        sy = y - oy;
-      if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
-      const sa = a[sy * w + sx] * opacity;
-      if (sa <= 0.002) continue;
-      const i = (y * w + x) * 4,
-        da = d[i + 3] / 255,
-        oa = da + sa * (1 - da);
-      d[i] = (d[i] * da + c[0] * sa * (1 - da)) / oa;
-      d[i + 1] = (d[i + 1] * da + c[1] * sa * (1 - da)) / oa;
-      d[i + 2] = (d[i + 2] * da + c[2] * sa * (1 - da)) / oa;
-      d[i + 3] = oa * 255;
-    }
-}
-/** A shadow cast inward from the shape's edges, offset by (dx, dy) units. */
-function shadowInside(p: Painter, dx: number, dy: number, blur: number, opacity: number, c: RGB = [10, 14, 26]) {
-  const w = p.width,
-    h = p.height,
-    k = p.density,
-    a = alphaOf(p, true);
-  boxBlur(a, w, h, Math.max(1, Math.round((blur * k) / 1.73)));
-  const ox = Math.round(dx * k),
-    oy = Math.round(dy * k),
-    d = p.data;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      if (d[i + 3] === 0) continue;
-      const sx = x - ox,
-        sy = y - oy,
-        s = (sx < 0 || sy < 0 || sx >= w || sy >= h ? 1 : a[sy * w + sx]) * opacity;
-      d[i] += (c[0] - d[i]) * s;
-      d[i + 1] += (c[1] - d[i + 1]) * s;
-      d[i + 2] += (c[2] - d[i + 2]) * s;
-    }
-}
-/** Light and shade along the shape's edges, light from the top left. */
-function edgeLight(p: Painter, size: number, strength: number) {
-  const w = p.width,
-    h = p.height,
-    k = p.density,
-    a = alphaOf(p),
-    d = p.data,
-    rad = Math.max(1, size * k);
-  boxBlur(a, w, h, Math.max(1, Math.round(rad / 1.73)));
-  const lx = -0.6,
-    ly = -0.8;
-  for (let y = 1; y < h - 1; y++)
-    for (let x = 1; x < w - 1; x++) {
-      const i = (y * w + x) * 4;
-      if (d[i + 3] === 0) continue;
-      const j = y * w + x,
-        gx = a[j + 1] - a[j - 1],
-        gy = a[j + w] - a[j - w];
-      const v = Math.max(-1, Math.min(1, -(gx * lx + gy * ly) * rad * 0.5)) * strength;
-      if (v > 0) {
-        d[i] += (255 - d[i]) * v;
-        d[i + 1] += (255 - d[i + 1]) * v;
-        d[i + 2] += (255 - d[i + 2]) * v;
-      } else {
-        d[i] *= 1 + v;
-        d[i + 1] *= 1 + v;
-        d[i + 2] *= 1 + v;
-      }
-    }
-}
-function raised(p: Painter, fn: (v: Pen) => void, dx = 2.2, dy = 1.8, blur = 1.6, opacity = 0.55) {
-  const l = p.blank();
-  fn(pen(l));
-  shadowBehind(l, dx, dy, blur, opacity);
-  p.composite(l);
-}
-
-export const LIGHT = { x: 0.8, y: 0.6 }; // shadow direction (light from the top left)
+// This module only defines sprites, so `blackiron atlas` can import it headlessly. Vehicles
+// are in cars.ts, facades, trains, people and weather in kit.ts, helpers in paint.ts.
+import { pen, path, linear, radial, conic, noise, type Painter, type Pen } from "@blackiron-studio/engine/art";
+import { LIGHT, SHADOWS, shadowName } from "./looks.ts";
+import { clamp, css, defineSprite, defineVariants, edgeLight, fbmG, fillTex, hash, hex, raised, setRGB, shadeRGB, shadowInside, tex, type RGB } from "./paint.ts";
+import "./cars.ts";
+import "./kit.ts";
 
 // --- FX and lights ----------------------------------------------------------------------
 
@@ -270,7 +45,7 @@ defineSprite("ll.fx.chevron", { w: 22, h: 18, density: 3, origin: [0.5, 0.9] }, 
 // --- Ground: asphalt, paving, boards, kerbs, water --------------------------------------
 
 const ASPHALT = hex("#353a4a");
-export const ASPHALT_TILES = defineVariants("ll.ground.asphalt", 4, { w: 128, h: 128, density: 2, edge: "extrude" }, (p, { index }) => {
+defineVariants("ll.ground.asphalt", 4, { w: 128, h: 128, density: 2, edge: "extrude" }, (p, { index }) => {
   const a = fbmG(4, 11),
     b = fbmG(16, 12, 3),
     c = fbmG(8, 13 + index, 3),
@@ -289,7 +64,7 @@ export const ASPHALT_TILES = defineVariants("ll.ground.asphalt", 4, { w: 128, h:
 });
 
 const SLAB = hex("#87837f");
-export const PAVING_TILES = defineVariants("ll.ground.paving", 4, { w: 64, h: 64, density: 2, edge: "extrude" }, (p, { index }) => {
+defineVariants("ll.ground.paving", 4, { w: 64, h: 64, density: 2, edge: "extrude" }, (p, { index }) => {
   const g = fbmG(4, 21),
     f = fbmG(16, 22, 3);
   fillTex(p, (x, y, out) => {
@@ -442,9 +217,6 @@ defineSprite("ll.mark.center", { w: 64, h: 6, density: 2, origin: [0, 0.5], edge
   v.rect(0, 0.6, 64, 1.6, worn(PAINT_Y, 0.9));
   v.rect(0, 3.8, 64, 1.6, worn(PAINT_Y, 0.9));
 });
-defineSprite("ll.mark.dash", { w: 24, h: 2, density: 2 }, (p) => {
-  pen(p).roundRect(0, 0.2, 24, 1.6, 0.4, worn(PAINT_W, 0.8));
-});
 defineSprite("ll.mark.zebra", { w: 100, h: 20, density: 2 }, (p) => {
   const v = pen(p);
   for (let x = 2; x < 98; x += 10.6) v.rect(x, 0, 6.2, 20, worn(PAINT_W, 0.82));
@@ -590,7 +362,7 @@ function palm(p: Painter, seed: number, rng: { range(a: number, b: number): numb
   for (let i = 0; i < 4; i++) v.circle(cx + Math.cos(i * 1.7) * 2.3, cy + Math.sin(i * 1.7) * 2.3, 1.2, "#6b4a2a");
   p.bevel({ size: 1.4, strength: 0.35 });
 }
-export const PALMS = defineVariants("ll.tree.palm", 3, { w: 64, h: 64, density: 3 }, (p, { rng, index }) => palm(p, index * 0.4, rng));
+defineVariants("ll.tree.palm", 3, { w: 64, h: 64, density: 3 }, (p, { rng, index }) => palm(p, index * 0.4, rng));
 
 function canopy(p: Painter, rng: { range(a: number, b: number): number }, base: RGB, light: RGB) {
   const v = pen(p);
@@ -622,19 +394,9 @@ function canopy(p: Painter, rng: { range(a: number, b: number): number }, base: 
   p.innerShadow({ dx: -1.5, dy: -1.5, blur: 2.5, opacity: 0.35, color: "#0a1420" });
   p.bevel({ size: 2, strength: 0.4 });
 }
-export const TREES = defineVariants("ll.tree.round", 3, { w: 60, h: 60, density: 2.5 }, (p, { rng, index }) => {
+defineVariants("ll.tree.round", 3, { w: 60, h: 60, density: 2.5 }, (p, { rng, index }) => {
   const [base, light] = index === 2 ? [hex("#7a5aa0"), hex("#c7a5e6")] : index === 1 ? [hex("#3c6b4a"), hex("#8fbf6e")] : [hex("#2f5d4c"), hex("#79ab72")];
   canopy(p, rng, base, light);
-});
-defineSprite("ll.shrub", { w: 20, h: 20, density: 3 }, (p, { rng }) => {
-  const v = pen(p);
-  for (let i = 0; i < 5; i++) {
-    const x = 10 + rng.range(-4, 4),
-      y = 10 + rng.range(-4, 4),
-      r = rng.range(3.5, 5.5);
-    v.circle(x, y, r, radial(x - 1.5, y - 1.5, r * 1.4, [[0, "#7fae6a"], [0.6, "#3f6c4a"], [1, "#24432f"]]));
-  }
-  p.bevel({ size: 1, strength: 0.3 });
 });
 defineSprite("ll.planter", { w: 26, h: 26, density: 3 }, (p) => {
   raised(p, (v) => {
@@ -717,21 +479,13 @@ defineSprite("ll.park", { w: 336, h: 336, density: 2, origin: [0, 0] }, (p) => {
 
 // --- Buildings: rooftops and their shadows -------------------------------------------------
 
-export interface RoofLight {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  color: number;
-  kind: "panel" | "dot" | "blink" | "neon";
-}
 interface RoofDesign {
   w: number;
   h: number;
   parapet: string;
   surface: "gravel" | "membrane" | "concrete" | "metal" | "deck";
   tint: string;
-  draw: (v: Pen, p: Painter, lights: RoofLight[]) => void;
+  draw: (v: Pen, p: Painter) => void;
 }
 
 function acUnit(v: Pen, x: number, y: number, w: number, h: number) {
@@ -810,7 +564,7 @@ const ROOFS: Record<string, RoofDesign> = {
   // Warm gravel roof: water tower, AC stack, skylights.
   "ll.roof.a": {
     w: 190, h: 280, parapet: "#9b6a5c", surface: "gravel", tint: "#686460",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         acUnit(s, 22, 26, 30, 20);
         acUnit(s, 22, 52, 30, 20);
@@ -820,19 +574,17 @@ const ROOFS: Record<string, RoofDesign> = {
         for (let i = 0; i < 3; i++) skylight(s, 32 + i * 34, 104, 24, 46, i !== 1);
         skylight(s, 32, 162, 92, 18, false);
       });
-      for (let i = 0; i < 3; i++) if (i !== 1) L.push({ x: 33 + i * 34, y: 105, w: 22, h: 44, color: 0xffc070, kind: "panel" });
       raised(p, (s) => {
         bulkhead(s, 120, 196, 46, 56, "#a69c90");
         s.roundRect(126, 246, 14, 4, 1, "#3a3f47");
       }, 6, 4.6, 3, 0.5);
       raised(p, (s) => waterTower(s, 146, 58, 22), 11, 8, 4, 0.5);
-      L.push({ x: 140, y: 234, w: 4, h: 4, color: 0xff4040, kind: "blink" });
     },
   },
   // Slate membrane roof: solar field, garden, long lit skylight.
   "ll.roof.b": {
     w: 190, h: 280, parapet: "#8a94a8", surface: "membrane", tint: "#676a74",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         solar(s, 22, 22, 5, 4, 27, 16);
         skylight(s, 24, 112, 142, 22, true);
@@ -842,13 +594,12 @@ const ROOFS: Record<string, RoofDesign> = {
         vent(s, 160, 158, 4.5);
         pipe(s, [[104, 166], [104, 186], [125, 186]]);
       });
-      L.push({ x: 25, y: 113, w: 140, h: 20, color: 0xffd090, kind: "panel" });
     },
   },
   // Concrete deck with a raised tower and a helipad.
   "ll.roof.c": {
     w: 190, h: 280, parapet: "#a59a8a", surface: "concrete", tint: "#7d7a76",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         for (let i = 0; i < 4; i++) acUnit(s, 22 + i * 38, 236, 30, 22);
         for (const [x, y] of [[26, 210], [168, 210]]) vent(s, x, y, 4);
@@ -866,17 +617,12 @@ const ROOFS: Record<string, RoofDesign> = {
         skylight(s, 40, 160, 26, 22, true);
         skylight(s, 124, 160, 26, 22, false);
       }, 12, 9, 5, 0.55);
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        L.push({ x: 95 + Math.cos(a) * 47 - 2, y: 102 + Math.sin(a) * 47 - 2, w: 4, h: 4, color: 0xffd27a, kind: "dot" });
-      }
-      L.push({ x: 41, y: 161, w: 24, h: 20, color: 0xffc070, kind: "panel" });
     },
   },
   // Teal standing-seam metal: neon billboard on the roof, exhaust fans, skylight grid.
   "ll.roof.d": {
     w: 190, h: 280, parapet: "#4f7d82", surface: "metal", tint: "#5f8a8c",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) skylight(s, 30 + c * 74, 110 + r * 40, 56, 28, (r + c) % 2 === 0);
         for (const [x, y] of [[40, 240], [80, 240], [120, 240]]) {
@@ -889,19 +635,17 @@ const ROOFS: Record<string, RoofDesign> = {
         }
         vent(s, 160, 244, 5);
       });
-      for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) if ((r + c) % 2 === 0) L.push({ x: 31 + c * 74, y: 111 + r * 40, w: 54, h: 26, color: 0xffc887, kind: "panel" });
       // The billboard: a dark steel frame on legs, lit from inside at night.
       raised(p, (s) => {
         s.roundRect(18, 26, 154, 30, 2, "#1d2028");
         s.roundRect(21, 29, 148, 24, 1.5, linear(21, 29, 169, 53, [[0, "#ff5aa5"], [1, "#b2307a"]]));
         for (let i = 0; i < 6; i++) s.roundRect(28 + i * 24, 34, 14, 14, 3, "#ffd6ea", { opacity: 0.8 });
       }, 9, 7, 3.5, 0.55);
-      L.push({ x: 21, y: 29, w: 148, h: 24, color: 0xff4fa0, kind: "neon" });
     },
   },
   "ll.roof.s0": {
     w: 90, h: 244, parapet: "#8a7a72", surface: "gravel", tint: "#6a6662",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         acUnit(s, 16, 20, 30, 20);
         acUnit(s, 16, 46, 30, 20);
@@ -910,13 +654,12 @@ const ROOFS: Record<string, RoofDesign> = {
         skylight(s, 20, 128, 50, 30, false);
         pipe(s, [[46, 30], [70, 30], [70, 80]]);
       });
-      L.push({ x: 21, y: 91, w: 48, h: 28, color: 0xffbf6e, kind: "panel" });
       raised(p, (s) => bulkhead(s, 22, 168, 40, 22, "#9b9184"), 5, 4, 2.5, 0.5);
     },
   },
   "ll.roof.s1": {
     w: 90, h: 244, parapet: "#8790a6", surface: "membrane", tint: "#6a6c74",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         skylight(s, 32, 20, 26, 150, true);
         for (const [x, y] of [[18, 30], [72, 30], [18, 70], [72, 70]]) vent(s, x, y, 3.5);
@@ -924,13 +667,11 @@ const ROOFS: Record<string, RoofDesign> = {
         acUnit(s, 48, 186, 28, 20);
         solar(s, 18, 212, 3, 1, 17, 14);
       });
-      L.push({ x: 33, y: 21, w: 24, h: 148, color: 0xffd3a0, kind: "panel" });
-      L.push({ x: 70, y: 214, w: 3, h: 3, color: 0xff4040, kind: "blink" });
     },
   },
   "ll.roof.s2": {
     w: 90, h: 244, parapet: "#8f8a7c", surface: "deck", tint: "#7b5a42",
-    draw: (v, p, L) => {
+    draw: (v, p) => {
       raised(p, (s) => {
         garden(s, 14, 14, 62, 18);
         garden(s, 14, 210, 62, 18);
@@ -951,19 +692,58 @@ const ROOFS: Record<string, RoofDesign> = {
           const x = 30 + i * 7.5,
             y = y0 + Math.sin((i / 6) * Math.PI) * 6;
           v.circle(x, y, 1.1, "#fff0c0");
-          L.push({ x: x - 1.6, y: y - 1.6, w: 3.2, h: 3.2, color: 0xffd78a, kind: "dot" });
         }
       }
     },
   },
+  // Tower tops: a pool terrace, a plant room with cooling towers, a lit glass lantern.
+  "ll.roof.t0": {
+    w: 140, h: 150, parapet: "#a9a196", surface: "deck", tint: "#7c6450",
+    draw: (v, p) => {
+      raised(p, (s) => {
+        s.roundRect(18, 20, 62, 104, 10, "#e6e0d2");
+        s.roundRect(22, 24, 54, 96, 8, linear(22, 24, 76, 120, [[0, "#8df0ff"], [0.5, "#2fb4d6"], [1, "#157197"]]));
+        for (let i = 0; i < 9; i++) s.ellipse(34 + hash(i, 1) * 30, 34 + i * 9.4, 7, 1.2, "#e6ffff", { opacity: 0.4 });
+        for (let i = 0; i < 5; i++) s.roundRect(90, 24 + i * 15, 18, 8, 2, i % 2 ? "#f3ede0" : "#ff9a6b");
+        garden(s, 90, 106, 38, 30);
+        s.circle(119, 36, 8, "#e94f64");
+        s.circle(119, 56, 8, "#f3ede0");
+      }, 2, 1.6, 1.4, 0.5);
+    },
+  },
+  "ll.roof.t1": {
+    w: 140, h: 150, parapet: "#7d879c", surface: "membrane", tint: "#5d626e",
+    draw: (v, p) => {
+      raised(p, (s) => {
+        for (const [x, y] of [[20, 20], [66, 20], [20, 64]]) {
+          s.roundRect(x, y, 40, 38, 2, "#98a2b0");
+          s.circle(x + 20, y + 19, 16, "#2a3039");
+          for (let i = 0; i < 6; i++) s.line(x + 20, y + 19, x + 20 + Math.cos(i * 1.047 + x) * 15, y + 19 + Math.sin(i * 1.047 + x) * 15, 2.6, "#5b6673");
+          s.circle(x + 20, y + 19, 4, "#a8b3c0");
+        }
+        solar(s, 70, 70, 2, 3, 26, 16);
+        pipe(s, [[40, 102], [40, 132], [96, 132]]);
+        vent(s, 118, 24, 5);
+      }, 4, 3, 2, 0.55);
+      raised(p, (s) => bulkhead(s, 100, 122, 30, 20, "#a7adb6"), 5, 4, 2, 0.5);
+    },
+  },
+  "ll.roof.t2": {
+    w: 140, h: 150, parapet: "#b39a78", surface: "concrete", tint: "#6f6a66",
+    draw: (v, p) => {
+      raised(p, (s) => {
+        const q: [number, number][] = [[22, 24], [118, 24], [118, 126], [22, 126]];
+        const tone = ["#ffe9b0", "#f0a95a", "#a8672f", "#ffcf86"];
+        q.forEach((a, i) => s.fill(path().polygon([a, q[(i + 1) % 4], [70, 75]]), tone[i]));
+        for (let k = 1; k < 5; k++) s.stroke(path().rect(22 + k * 9.6, 24 + k * 10.2, 96 - k * 19.2, 102 - k * 20.4), 0.8, "#5a3c22", { opacity: 0.8 });
+        for (const a of q) s.line(a[0], a[1], 70, 75, 1.6, "#4a3420");
+      }, 6, 4.5, 3, 0.5);
+    },
+  },
 };
-export const ROOF_LIGHTS: Record<string, RoofLight[]> = {};
-
 for (const [name, d] of Object.entries(ROOFS)) {
-  ROOF_LIGHTS[name] = [];
   defineSprite(name, { w: d.w, h: d.h, density: 2, origin: [0, 0] }, (p) => {
     const v = pen(p);
-    const lights: RoofLight[] = [];
     const g = fbmG(4, 171),
       f = fbmG(16, 172, 3);
     // Parapet: a raised lip around the whole roof.
@@ -1026,171 +806,24 @@ for (const [name, d] of Object.entries(ROOFS)) {
       out[2] = 20;
       out[3] = n > 0.25 ? (n - 0.25) * 140 : 0;
     }));
-    d.draw(v, p, lights);
+    d.draw(v, p);
     edgeLight(p, 1.6, 0.45);
-    if (ROOF_LIGHTS[name].length === 0) ROOF_LIGHTS[name].push(...lights);
   });
 }
-export const BIG_ROOFS = ["ll.roof.a", "ll.roof.b", "ll.roof.c", "ll.roof.d"],
-  SMALL_ROOFS = ["ll.roof.s0", "ll.roof.s1", "ll.roof.s2"];
-
 /** Long soft building shadows, cast toward the bottom right, at half resolution. */
-export function shadowName(w: number, h: number, len: number) {
-  return `ll.shadow.${w}x${h}x${len}`;
-}
-const SHADOW_PAD = 14;
-export function defineShadow(w: number, h: number, len: number) {
+for (const [w, h, len] of SHADOWS) {
   const dx = LIGHT.x * len,
     dy = LIGHT.y * len,
-    W = w + dx + SHADOW_PAD * 2,
-    H = h + dy + SHADOW_PAD * 2;
-  defineSprite(shadowName(w, h, len), { w: W, h: H, density: 0.5, smooth: true, origin: [SHADOW_PAD / W, SHADOW_PAD / H] }, (p) => {
+    pad = 14,
+    W = w + dx + pad * 2,
+    H = h + dy + pad * 2;
+  defineSprite(shadowName(w, h, len), { w: W, h: H, density: 0.5, smooth: true, origin: [pad / W, pad / H] }, (p) => {
     const v = pen(p);
-    v.translate(SHADOW_PAD, SHADOW_PAD);
+    v.translate(pad, pad);
     v.fill(path().polygon([[0, 0], [w, 0], [w + dx, dy], [w + dx, h + dy], [dx, h + dy], [0, h]]), "#000000");
     p.blur(5);
   });
 }
-export const SHADOWS = [
-  [190, 280, 70],
-  [190, 280, 105],
-  [190, 280, 140],
-  [90, 244, 50],
-  [90, 244, 80],
-] as const;
-for (const [w, h, l] of SHADOWS) defineShadow(w, h, l);
-
-// --- Vehicles -----------------------------------------------------------------------------
-
-/** Car bodies are 58 x 30, facing +x. `paint` is greyscale and tinted with the car colour. */
-interface CarShape {
-  body: [number, number, number, number]; // half length, half width, front radius, rear radius
-  roof: [number, number, number, number]; // x0, x1, half width, radius
-  shield: [number, number]; // windshield x0, x1
-  rear: [number, number]; // rear window x0, x1
-}
-const SHAPES: Record<string, CarShape> = {
-  sedan: { body: [29, 14.5, 8, 6], roof: [-13, 7, 11, 4], shield: [7, 15], rear: [-19, -13] },
-  coupe: { body: [29, 14, 9, 7], roof: [-10, 5, 10.5, 5], shield: [5, 14], rear: [-17, -10] },
-  van: { body: [29, 14.8, 5, 2.5], roof: [-27, 15, 12.8, 2.5], shield: [15, 21], rear: [-28.4, -27.2] },
-};
-function bodyPath(s: CarShape) {
-  const [hl, hw, fr, rr] = s.body;
-  return path().roundRect(-hl, -hw, hl * 2, hw * 2, [rr, fr, fr, rr]);
-}
-function paintBody(p: Painter, s: CarShape, police = false) {
-  const v = pen(p);
-  v.translate(32, 18);
-  const [hl, hw] = s.body;
-  const body = bodyPath(s);
-  v.fill(body, linear(0, -hw, 0, hw, [[0, "#9c9c9c"], [0.18, "#f4f4f4"], [0.5, "#e2e2e2"], [0.82, "#bdbdbd"], [1, "#6c6c6c"]]));
-  // Hood and trunk shading: the panels slope away from the cabin.
-  v.fill(body, linear(-hl, 0, hl, 0, [[0, "#00000055"], [0.12, "#00000000"], [0.85, "#00000000"], [1, "#00000040"]]));
-  const [r0, r1, rw, rr] = s.roof;
-  v.roundRect(r0, -rw, r1 - r0, rw * 2, rr, linear(r0, -rw, r1, rw, [[0, "#ffffff"], [1, "#d0d0d0"]]));
-  if (police) {
-    v.fill(body, "#1a1d24", { blend: "inside" });
-    v.fill(path().rect(-12, -hw - 1, 22, hw * 2 + 2), "#eef0f2", { blend: "inside" });
-    v.roundRect(r0, -rw, r1 - r0, rw * 2, rr, linear(r0, -rw, r1, rw, [[0, "#ffffff"], [1, "#cfd3d8"]]));
-  }
-  p.bevel({ size: 2.6, strength: 0.65 });
-}
-function paintTrim(p: Painter, s: CarShape, kind: string) {
-  const v = pen(p);
-  v.translate(32, 18);
-  const [hl, hw] = s.body;
-  const [r0, r1, rw] = s.roof;
-  const glass = (x0: number, x1: number, wn: number, wf: number, front: boolean) => {
-    const pts: [number, number][] = front
-      ? [[x0, -wn], [x1, -wf], [x1, wf], [x0, wn]]
-      : [[x0, -wf], [x1, -wn], [x1, wn], [x0, wf]];
-    v.fill(path().smoothPolygon(pts, 0.25), linear(x0, -wn, x1, wn, [[0, "#3c5878"], [0.45, "#141d2c"], [1, "#0a0f18"]]));
-    v.fill(path().polygon([[x0 + (x1 - x0) * 0.15, -wn * 0.9], [x0 + (x1 - x0) * 0.55, -wn * 0.9], [x0 + (x1 - x0) * 0.2, wn * 0.4], [x0 + (x1 - x0) * 0.05, wn * 0.4]]), "#cfe4ff", { opacity: 0.22 });
-  };
-  glass(s.shield[0], s.shield[1], rw - 0.5, rw - 2.6, true);
-  glass(s.rear[0], s.rear[1], rw - 2.2, rw - 0.6, false);
-  // Side windows along the cabin.
-  v.roundRect(r0 + 1, -rw - 1.4, r1 - r0 - 2, 1.5, 0.7, "#121a26");
-  v.roundRect(r0 + 1, rw - 0.1, r1 - r0 - 2, 1.5, 0.7, "#121a26");
-  // Panel gaps.
-  v.line(s.shield[1] + 0.6, -hw + 2, s.shield[1] + 0.6, hw - 2, 0.35, "#000000", { opacity: 0.35 });
-  v.line(s.rear[0] - 0.6, -hw + 2, s.rear[0] - 0.6, hw - 2, 0.35, "#000000", { opacity: 0.35 });
-  // Lamps.
-  v.roundRect(hl - 3.2, -hw + 2, 2.8, 5, 1.2, "#fff6d6");
-  v.roundRect(hl - 3.2, hw - 7, 2.8, 5, 1.2, "#fff6d6");
-  v.roundRect(-hl + 0.3, -hw + 1.6, 2.2, 5.5, 0.9, "#c4202f");
-  v.roundRect(-hl + 0.3, hw - 7.1, 2.2, 5.5, 0.9, "#c4202f");
-  // Mirrors.
-  v.roundRect(s.shield[0] - 1.5, -hw - 1.6, 3, 2.2, 0.8, "#1c2129");
-  v.roundRect(s.shield[0] - 1.5, hw - 0.6, 3, 2.2, 0.8, "#1c2129");
-  // Specular sweep: the clear coat catching the light from the top left.
-  v.stroke(path().moveTo(-hl + 5, -hw + 2.6).lineTo(hl - 6, -hw + 2.6), 1.1, "#ffffff", { opacity: 0.55 });
-  v.stroke(path().moveTo(r0 + 2, -rw + 2).lineTo(r1 - 3, -rw + 2), 1.4, "#ffffff", { opacity: 0.45 });
-  v.ellipse(hl - 9, -4, 4, 1.2, "#ffffff", { opacity: 0.25 });
-  if (kind === "coupe") {
-    for (const y of [-2.6, 1.2]) {
-      v.rect(s.shield[1] + 1, y, hl - s.shield[1] - 2, 1.4, "#111318", { opacity: 0.75 });
-      v.rect(r0 + 1, y, r1 - r0 - 2, 1.4, "#111318", { opacity: 0.75 });
-      v.rect(-hl + 2, y, s.rear[0] + hl - 2, 1.4, "#111318", { opacity: 0.75 });
-    }
-  }
-  if (kind === "van") {
-    for (let x = r0 + 6; x < r1 - 2; x += 7) v.line(x, -rw + 1.5, x, rw - 1.5, 0.6, "#000000", { opacity: 0.18 });
-    v.line(r0 + 3, -rw + 1, r1 - 3, -rw + 1, 0.8, "#2a2e36");
-    v.line(r0 + 3, rw - 1, r1 - 3, rw - 1, 0.8, "#2a2e36");
-  }
-  if (kind === "police") {
-    v.roundRect(-4.5, -11, 5, 22, 1.4, "#1b1e25");
-    v.roundRect(-4, -10.4, 4, 10, 1, linear(-4, -10, 0, 0, [[0, "#ff6b6b"], [1, "#b3141e"]]));
-    v.roundRect(-4, 0.4, 4, 10, 1, linear(-4, 0, 0, 10, [[0, "#6bb6ff"], [1, "#1440b3"]]));
-    v.line(-12, -hw + 0.8, 10, -hw + 0.8, 0.8, "#2c6be0");
-    v.line(-12, hw - 0.8, 10, hw - 0.8, 0.8, "#2c6be0");
-  }
-}
-export const CAR_MODELS = ["sedan", "coupe", "van", "police"] as const;
-for (const m of CAR_MODELS) {
-  const shape = SHAPES[m === "police" ? "sedan" : m];
-  defineSprite(`ll.car.${m}.paint`, { w: 64, h: 36, density: 4 }, (p) => paintBody(p, shape, m === "police"));
-  defineSprite(`ll.car.${m}.trim`, { w: 64, h: 36, density: 4 }, (p) => paintTrim(p, shape, m));
-}
-defineSprite("ll.car.shadow", { w: 80, h: 52, density: 1, smooth: true }, (p) => {
-  pen(p).roundRect(10, 10, 60, 32, 9, "#000000");
-  p.blur(4);
-});
-defineSprite("ll.car.wheels", { w: 64, h: 36, density: 2 }, (p) => {
-  const v = pen(p);
-  v.translate(32, 18);
-  for (const x of [-18, 17]) for (const y of [-13.6, 13.6]) v.roundRect(x - 4.2, y - 1.7, 8.4, 3.4, 1.4, "#0d0f13");
-});
-
-// --- People -------------------------------------------------------------------------------
-
-/** Top-down pedestrians facing +x: tinted shoulders, a head with hair, swinging arms and feet. */
-defineSprite("ll.ped.body", { w: 16, h: 16, density: 4 }, (p) => {
-  const v = pen(p);
-  v.translate(8, 8);
-  v.fill(path().roundRect(-3.6, -5.8, 7.2, 11.6, [3, 3.4, 3.4, 3]), linear(0, -6, 0, 6, [[0, "#ffffff"], [0.5, "#e6e6e6"], [1, "#9a9a9a"]]));
-  v.line(-2.8, -4, -2.8, 4, 0.5, "#000000", { opacity: 0.15 });
-  p.bevel({ size: 1, strength: 0.5 });
-});
-defineSprite("ll.ped.arm", { w: 8, h: 4, density: 4 }, (p) => {
-  const v = pen(p);
-  v.roundRect(0.5, 0.6, 6.5, 2.8, 1.4, linear(0, 0, 0, 4, [[0, "#f2f2f2"], [1, "#9a9a9a"]]));
-  v.circle(6.2, 2, 1.1, "#c99a78");
-});
-defineSprite("ll.ped.foot", { w: 6, h: 4, density: 4 }, (p) => {
-  pen(p).roundRect(0.5, 0.8, 5, 2.4, 1.2, "#1a1c22");
-});
-export const HEADS = defineVariants("ll.ped.head", 5, { w: 10, h: 10, density: 4 }, (p, { index }) => {
-  const v = pen(p);
-  const hair = ["#1b1714", "#5a3a26", "#c9a15e", "#9a9aa0", "#c23a3a"][index];
-  v.circle(5, 5, 3.2, "#d5a582");
-  if (index === 4) {
-    v.circle(4.6, 5, 3.3, radial(3.6, 4, 4, [[0, "#ff6b5e"], [1, "#9a1e1e"]]));
-    v.ellipse(8, 5, 1.6, 2.6, "#7a1515");
-  } else v.fill(path().ellipse(4.3, 5, 3.3, 3.3), radial(3.4, 3.8, 4.2, [[0, css(shadeRGB(hex(hair), 1.6))], [1, hair]]));
-  p.bevel({ size: 0.8, strength: 0.4 });
-});
 
 // --- Boats and the pier -------------------------------------------------------------------
 
@@ -1274,18 +907,8 @@ defineSprite("ll.ui.gauge", { w: 132, h: 132, density: 2.5 }, (p) => {
     v.line(c + Math.cos(a) * r0, c + Math.sin(a) * r0, c + Math.cos(a) * 52, c + Math.sin(a) * 52, major ? 1.6 : 0.8, "#ffffff", { opacity: major ? 0.75 : 0.35 });
   }
 });
-defineSprite("ll.ui.arc", { w: 132, h: 132, density: 2.5 }, (p) => {
-  // A full lit arc; the HUD reveals it in steps by drawing segments of `ll.ui.seg`.
-  const v = pen(p);
-  v.stroke(path().arc(66, 66, 56, Math.PI * 0.75, Math.PI * 2.25), 4, "#ffffff");
-});
 defineSprite("ll.ui.seg", { w: 10, h: 6, density: 3 }, (p) => {
   pen(p).roundRect(0.5, 0.5, 9, 5, 1.5, "#ffffff");
-});
-defineSprite("ll.ui.needle", { w: 60, h: 8, density: 3, origin: [6 / 60, 0.5] }, (p) => {
-  const v = pen(p);
-  v.fill(path().polygon([[2, 4], [6, 1.6], [58, 3.6], [58, 4.4], [6, 6.4]]), "#ffffff");
-  v.circle(6, 4, 3.6, "#ffffff");
 });
 
 // A reflection stamp is reused in road space, under the lane paint and moving cars.
@@ -1319,19 +942,6 @@ defineSprite("ll.splash", { w: 26, h: 18, density: 2 }, (p) => {
   v.stroke(path().ellipseArc(13, 10, 11, 6, 0.3, 5.8), 1, "#c0f1ff");
   v.circle(17, 5, 1.1, "#ffffff");
 });
-defineSprite("ll.rain", { w: 8, h: 26 }, (p) =>
-  pen(p).line(
-    1,
-    1,
-    7,
-    25,
-    1.2,
-    linear(1, 1, 7, 25, [
-      [0, "#87bdea00"],
-      [1, "#b6f1ff"],
-    ]),
-  ),
-);
 defineSprite("ll.extractor", { w: 20, h: 20, density: 2 }, (p) => {
   const v = pen(p);
   v.circle(10, 10, 9, "#141d2a");
@@ -1345,38 +955,6 @@ defineSprite("ll.extractor", { w: 20, h: 20, density: 2 }, (p) => {
   v.circle(10, 10, 2, "#f6d29a");
 });
 
-defineSprite("ll.airtaxi", { w: 112, h: 66, density: 3, origin: [0.63, 0.5] }, (p) => {
-  const v = pen(p);
-  for (const y of [15, 51]) {
-    v.roundRect(45, y - 1, 46, 3, 1, "#121c27");
-    v.line(51, y, 86, y, 1, "#a4b9d1");
-  }
-  v.roundRect(12, 20, 6, 26, 2, "#e16432");
-  v.fill(path().moveTo(9, 31).lineTo(64, 26).lineTo(64, 40).lineTo(9, 35).close(), "#dcd5c6");
-  for (const x of [20, 25, 30]) v.line(x, 31, x, 35, 2, "#cf3928");
-  v.roundRect(
-    44,
-    17,
-    60,
-    32,
-    15,
-    linear(0, 17, 0, 49, [
-      [0, "#fff3db"],
-      [0.38, "#c5d8e1"],
-      [0.8, "#ee663b"],
-      [1, "#732a32"],
-    ]),
-  );
-  v.roundRect(73, 20, 28, 26, 12, "#071826");
-  for (const y of [22, 34]) {
-    v.roundRect(83, y, 12, 10, 4, "#255774");
-    v.roundRect(69, y, 10, 10, 2, "#1e374e");
-    v.line(85, y + 1, 92, y + 2, 1.6, "#8ac3e2");
-  }
-  for (let i = 0; i < 6; i++) v.line(49 + i * 2, 27, 49 + i * 2, 39, 1, "#304259");
-  v.circle(70, 33, 7, "#232e40");
-  v.circle(70, 33, 4, "#97b3be");
-});
 defineSprite("ll.rotor", { w: 100, h: 100, density: 2 }, (p) => {
   const v = pen(p);
   v.circle(50, 50, 49, "#a6d9fc18");
@@ -1405,26 +983,4 @@ defineSprite("ll.umbrella", { w: 24, h: 24, density: 3 }, (p) => {
     );
   }
   v.circle(12, 12, 1.1, "#202a3a");
-});
-defineSprite("ll.atrium", { w: 116, h: 60, density: 2 }, (p) => {
-  const v = pen(p);
-  v.roundRect(1, 1, 114, 58, 4, "#071a2a");
-  for (let j = 0; j < 6; j++) {
-    v.rect(
-      5 + j * 18,
-      5,
-      16,
-      48,
-      linear(0, 5, 0, 53, [
-        [0, "#458595"],
-        [0.44, "#203949"],
-        [0.5, "#fdd796"],
-        [1, "#764339"],
-      ]),
-    );
-    v.line(6 + j * 18, 6, 19 + j * 18, 17, 1.6, "#d1fdff68");
-    v.line(7 + j * 18, 33, 16 + j * 18, 33, 2, "#ffedb9");
-    v.line(5 + j * 18, 41, 20 + j * 18, 41, 2, "#34404d");
-  }
-  v.line(2, 27, 113, 27, 4, "#192d3c");
 });

@@ -8,7 +8,7 @@
     "scale": "expand"
   },
   "render": {
-    "scale": 1,
+    "scale": "native",
     "snap": "none"
   },
   "renderer": "webgl2",

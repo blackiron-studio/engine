@@ -43,6 +43,8 @@ export class Endpoint {
   private readonly handlers = new Map<string, (data: unknown) => unknown>();
   private readonly calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: unknown }>();
   private unhook: (() => void) | null = null;
+  /** Longest message accepted, in characters. */
+  protected maxMessageLength = Infinity;
 
   constructor(timers: Timers, time?: () => number) {
     this.timers = timers;
@@ -52,7 +54,9 @@ export class Endpoint {
   protected attach(socket: Socket): void {
     this.socket = socket;
     this.unhook = socket.onMessage((raw) => {
-      if (typeof raw === "string") this.receive(raw);
+      if (typeof raw !== "string") return;
+      if (raw.length > this.maxMessageLength) this.socket?.close(1009, "message too big");
+      else this.receive(raw);
     });
   }
 
@@ -142,8 +146,17 @@ export class Endpoint {
 /** The server's end of one accepted connection. */
 export class Peer extends Endpoint {
   /** `time` is the clock clients synchronise to; the timers' clock by default. */
-  constructor(socket: Socket, opts: { timers?: Timers; time?: () => number } = {}) {
+  constructor(
+    socket: Socket,
+    opts: {
+      timers?: Timers;
+      time?: () => number;
+      /** Longest message a client may send, in characters; a longer one closes the connection. 1 MiB by default. */
+      maxMessageLength?: number;
+    } = {},
+  ) {
     super(opts.timers ?? realTimers, opts.time);
+    this.maxMessageLength = opts.maxMessageLength ?? 1024 * 1024;
     this.attach(socket);
     socket.onClose((e) => {
       this.detach("Connection closed");
@@ -179,6 +192,10 @@ export interface ChannelOptions {
   backoff?: { min?: number; max?: number; factor?: number };
   /** Milliseconds between heartbeats; 0 turns them off. 5 seconds by default. */
   heartbeatMs?: number;
+  /** Milliseconds an attempt may take, `url` included, before it is given up; 0 waits forever. 15 seconds by default. */
+  connectTimeoutMs?: number;
+  /** Longest message accepted from the server, in characters; a longer one drops the connection. No limit by default. */
+  maxMessageLength?: number;
   /** Messages kept while disconnected and sent on reconnect, oldest dropped first. 0 keeps none. */
   queue?: number;
   timers?: Timers;
@@ -203,11 +220,15 @@ export class Channel extends Endpoint {
   private readonly pending: { type: string; data: unknown }[] = [];
   private retry: unknown = null;
   private beat: unknown = null;
+  /** The attempt in progress. */
+  private dialing: Socket | null = null;
+  private patience: unknown = null;
   private generation = 0;
 
   constructor(opts: ChannelOptions) {
     super(opts.timers ?? opts.net.timers ?? realTimers);
     this.opts = opts;
+    this.maxMessageLength = opts.maxMessageLength ?? Infinity;
   }
 
   onStatus(cb: (status: ChannelStatus) => void): () => void {
@@ -230,7 +251,17 @@ export class Channel extends Endpoint {
 
   private async dial(): Promise<void> {
     const gen = ++this.generation;
+    const limit = this.opts.connectTimeoutMs ?? 15000;
+    if (limit > 0)
+      this.patience = this.timers.set(() => {
+        if (gen !== this.generation) return;
+        // Whatever that attempt still does no longer counts.
+        this.generation++;
+        this.hangUp();
+        this.lost();
+      }, limit);
     this.setStatus("connecting");
+    if (gen !== this.generation) return;
     let url: string;
     try {
       url = typeof this.opts.url === "function" ? await this.opts.url() : this.opts.url;
@@ -240,8 +271,11 @@ export class Channel extends Endpoint {
     }
     if (gen !== this.generation) return;
     const socket = this.opts.net.connect(url);
+    this.dialing = socket;
     socket.onOpen(() => {
       if (gen !== this.generation) return socket.close();
+      this.dialing = null;
+      this.timers.clear(this.patience);
       this.attach(socket);
       this.attempts = 0;
       this.setStatus("open");
@@ -255,15 +289,26 @@ export class Channel extends Endpoint {
     });
   }
 
+  /** Let go of an attempt that has not connected. */
+  private hangUp(): void {
+    this.timers.clear(this.patience);
+    const socket = this.dialing;
+    this.dialing = null;
+    socket?.close();
+  }
+
   private lost(): void {
     this.timers.clear(this.beat);
+    this.timers.clear(this.patience);
+    this.dialing = null;
     if (this.opts.reconnect === false) return this.setStatus("closed");
     const b = this.opts.backoff ?? {};
     const base = Math.min(b.max ?? 15000, (b.min ?? 500) * (b.factor ?? 2) ** this.attempts);
     const wait = base * (1 + 0.25 * (this.opts.random ?? Math.random)());
     this.attempts++;
-    this.setStatus("waiting");
+    // Before the status: a listener may answer "waiting" with close(), which must cancel this.
     this.retry = this.timers.set(() => void this.dial(), wait);
+    this.setStatus("waiting");
   }
 
   private heartbeat(gen: number): void {
@@ -304,6 +349,7 @@ export class Channel extends Endpoint {
     this.timers.clear(this.retry);
     this.timers.clear(this.beat);
     this.pending.length = 0;
+    this.hangUp();
     const socket = this.socket;
     this.detach("Channel closed");
     socket?.close();
@@ -323,7 +369,11 @@ export class ClockSync {
 
   sample(sentAt: number, remoteTime: number, receivedAt: number): void {
     const rtt = Math.max(0, receivedAt - sentAt);
-    this.samples.push({ rtt, offset: remoteTime - (sentAt + rtt / 2) });
+    const offset = remoteTime - (sentAt + rtt / 2);
+    // Each sample is right to within half its round trip. One that cannot agree with this one
+    // was taken against another clock: the server restarted, or this device's time was set.
+    for (let i = this.samples.length - 1; i >= 0; i--) if (Math.abs(this.samples[i]!.offset - offset) > (this.samples[i]!.rtt + rtt) / 2 + 2) this.samples.splice(i, 1);
+    this.samples.push({ rtt, offset });
     while (this.samples.length > this.keep) this.samples.shift();
     let best = this.samples[0]!;
     for (const s of this.samples) if (s.rtt < best.rtt) best = s;

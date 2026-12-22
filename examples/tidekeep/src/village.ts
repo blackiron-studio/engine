@@ -7,8 +7,8 @@ const wood = 0x533733,
   timber = 0x362322,
   sand = 0x96714d,
   gold = 0xc79654;
-const slate = [0x292831, 0x373642, 0x24232e, 0x41404b, 0x2d2b37];
-const basalt = [0x54515b, 0x47474e, 0x626066, 0x66636e, 0x797178, 0x534e53];
+const slate = [0x5a5c69, 0x696b79, 0x51525f, 0x747582, 0x605d6a];
+const basalt = [0x67646f, 0x595963, 0x75737b, 0x7a7783, 0x8c858c, 0x66616a];
 const glass = (s: number) => (s === 2 ? frost : fire);
 
 function tower(b: Masonry, x: number, z: number, h: number, r: number, s: number) {
@@ -148,7 +148,7 @@ function roofHouse(b: Masonry, x: number, z: number, w: number, d: number, h: nu
           c.x,
           c.y + 0.03,
           c.z + dir * 0.043,
-          (span / 14) * 0.982,
+          (span / 14) * 1.004,
           0.062,
           Math.hypot(rz, ry) * 0.111,
           0,
@@ -194,6 +194,7 @@ function barrel(b: Masonry, x: number, z: number, r = 0.207) {
 }
 export function structure(kind: Kind, s: number) {
   const b = new Masonry();
+  b.bevelFrom = 0.27;
   if (kind === "keep") {
     b.block(iron, 0, 0.16, 0, 3.54, 0.324, 2.733);
     b.block(stone, 0, 0.88, 0, 3.22, 1.331, 2.39);
@@ -333,8 +334,10 @@ export function figure(kind: Kind, s: number) {
   const b = new Masonry(),
     guard = kind === "guard",
     sage = kind === "sage",
-    cloth = colors[s],
-    lining = fold[s];
+    // Settlers wear homespun under a crimson hood. Only soldiers carry full colours.
+    plain = kind === "worker",
+    cloth = plain ? 0x74543f : colors[s],
+    lining = plain ? 0x4a332e : fold[s];
   const tags = regionTags(b);
   const rim = s === 1 ? 0xd9a46c : 0xd9e6f4;
   // Pleats flare away from the back and break into separate tails at the hem.
@@ -433,8 +436,8 @@ export function figure(kind: Kind, s: number) {
       );
     }
     tags.finish("Lower body");
-    b.dot(lining, 0, 1.415, -0.045, 0.216, 0.263, 0.222);
-    b.round(cloth, 0, 1.615, -0.052, 0.179, 0.213, 0.023, 10);
+    b.dot(plain ? colors[s] : lining, 0, 1.415, -0.045, 0.216, 0.263, 0.222);
+    b.round(plain ? colors[s] : cloth, 0, 1.615, -0.052, 0.179, 0.213, 0.023, 10);
     b.dot(black, 0, 1.399, 0.103, 0.155, 0.196, 0.134);
     for (const dir of [-1, 1]) {
       b.beam(sage ? rim : wood, v(0, 1.63, 0.151), v(dir * 0.18, 1.355, 0.159), 0.029);

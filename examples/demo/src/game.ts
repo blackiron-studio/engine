@@ -3,17 +3,15 @@
 
 import { Rng, clamp } from "@blackiron-studio/engine/core";
 
-export const WORLD = { cols: 80, rows: 45, tile: 32 } as const;
-export const WORLD_W = WORLD.cols * WORLD.tile;
-export const WORLD_H = WORLD.rows * WORLD.tile;
+import { LAMPS, PLACES, RING_CAPS, SHRINE, SOLIDS, WORLD, WORLD_H, WORLD_W, pathDistance, placeAt, waterAt } from "./places.ts";
+export { SHRINE, WORLD, WORLD_H, WORLD_W };
 
-export const SHRINE = { x: WORLD_W / 2, y: WORLD_H / 2 - 100 } as const;
 export const RULES = {
   playerSpeed: 210,
   playerRadius: 10,
   lives: 3,
   invulnerable: 1.3,
-  emberCount: 6,
+  emberCount: 8,
   emberRadius: 18,
   wispStart: 2,
   wispMax: 8,
@@ -22,11 +20,19 @@ export const RULES = {
   wispSpeedPerEmber: 1.4,
   wispRadius: 14,
   knockback: 300,
+  /** Share of the walking speed kept while wading. */
+  wading: 0.7,
+  /** Wisps near the keeper gather themselves (the tell), then lunge along a line fixed before it. */
+  lungeRange: 140,
+  lungeWind: 0.65,
+  lungeAim: 0.25,
+  lungeTime: 0.4,
+  lungeSpeed: 260,
+  lungeRest: 1.3,
 } as const;
 
-/** Ground tile ids. 0-3 grass, 4 dark grass (autotiled), 6-7 flowers, 8 path (autotiled). */
-export const GROUND = ["grass.0", "grass.1", "grass.2", "grass.3", "", "", "flowers.0", "flowers.1"] as const;
-export const DARK_ID = 4;
+/** Ground tile ids: grass, two kinds of flowers, and the paths. */
+export const FLOWER_ID = 6;
 export const PATH_ID = 8;
 
 export interface Obstacle {
@@ -51,6 +57,13 @@ export interface Wisp {
   vx: number;
   vy: number;
   phase: number;
+  /** Drifting after the keeper, gathering for a lunge, lunging, or spent. */
+  mode: "drift" | "wind" | "lunge" | "rest";
+  /** Seconds left in a mode other than drifting. */
+  left: number;
+  /** The direction of the lunge. */
+  ax: number;
+  ay: number;
 }
 
 export interface Player {
@@ -60,6 +73,7 @@ export interface Player {
   vy: number;
   facing: 1 | -1;
   moving: boolean;
+  wading: boolean;
   /** Seconds of invulnerability remaining. */
   hurt: number;
   lives: number;
@@ -67,7 +81,13 @@ export interface Player {
 
 export type GameEvent =
   | { type: "blessing"; x: number; y: number }
-  | { type: "collect"; x: number; y: number; score: number }
+  /** A place wakes: once for every three embers brought back, six times in all. */
+  | { type: "wake"; place: number; count: number }
+  /** Every place is awake. */
+  | { type: "dawn"; score: number }
+  | { type: "collect"; x: number; y: number; score: number; lamp: number }
+  | { type: "wind"; x: number; y: number; id: number }
+  | { type: "lunge"; x: number; y: number; id: number }
   | { type: "hurt"; x: number; y: number; lives: number }
   | { type: "wispSpawn"; x: number; y: number; id: number }
   | { type: "emberSpawn"; x: number; y: number; id: number }
@@ -83,6 +103,12 @@ export interface GameState {
   wisps: Wisp[];
   score: number;
   offerings: number;
+  /** Places awake, in the order they woke. */
+  woken: number[];
+  /** Lamps along the paths, lit one by one by the embers gathered. */
+  lamps: boolean[];
+  /** Where the last ember was found: the sleeping place nearest to it wakes next. */
+  found: { x: number; y: number };
   blessing: number;
   time: number;
   nextId: number;
@@ -97,74 +123,66 @@ export interface GameInput {
 }
 
 function buildTiles(rng: Rng): Uint8Array {
-  const { cols, rows } = WORLD;
+  const { cols, rows, tile } = WORLD;
   const t = new Uint8Array(cols * rows);
-  for (let i = 0; i < t.length; i++) t[i] = rng.int(0, 3);
-  // Dark patches.
-  for (let n = 0; n < 26; n++) {
-    const cx = rng.int(0, cols - 1);
-    const cy = rng.int(0, rows - 1);
-    const r = rng.int(2, 5);
-    for (let y = cy - r; y <= cy + r; y++) {
-      for (let x = cx - r; x <= cx + r; x++) {
-        if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
-        if ((x - cx) ** 2 + (y - cy) ** 2 * 1.6 <= r * r * rng.range(0.6, 1)) t[y * cols + x] = DARK_ID;
-      }
-    }
-  }
-  // Flowers.
-  for (let n = 0; n < 140; n++) t[rng.int(0, rows - 1) * cols + rng.int(0, cols - 1)] = 6 + rng.int(0, 1);
-  // A winding path across the middle, two tiles wide in places.
-  let py = Math.floor(rows / 2);
-  for (let x = 0; x < cols; x++) {
-    py = clamp(py + rng.int(-1, 1), 4, rows - 5);
-    t[py * cols + x] = PATH_ID;
-    if (rng.chance(0.5)) t[(py + 1) * cols + x] = PATH_ID;
+  for (let i = 0; i < t.length; i++) {
+    const path = pathDistance(((i % cols) + 0.5) * tile, (Math.floor(i / cols) + 0.5) * tile) < 26;
+    t[i] = path ? PATH_ID : rng.chance(0.05) ? FLOWER_ID + rng.int(0, 1) : rng.int(0, 3);
   }
   return t;
 }
 
-function buildObstacles(rng: Rng, tiles: Uint8Array): Obstacle[] {
-  const out: Obstacle[] = [];
-  const tryPlace = (sprite: string, r: number, count: number) => {
+/** Trees that suit each place's side of the wood: see `TREES` in art.ts. */
+const WOODS = [[2, 2, 6, 0], [4, 4, 0, 3], [5, 1, 1, 4], [7, 1, 7, 3], [0, 2, 3, 0], [6, 5, 6, 1]];
+
+function buildObstacles(rng: Rng): Obstacle[] {
+  const out: Obstacle[] = SOLIDS.map(([x, y, r]) => ({ x, y, r, sprite: "" }));
+  for (const [x, y] of RING_CAPS) out.push({ x, y, r: 15, sprite: "" });
+  for (const [x, y] of LAMPS) out.push({ x, y, r: 5, sprite: "" });
+  const place = (sprite: string, r: number, count: number, clear: number) => {
     for (let n = 0; n < count; n++) {
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const x = rng.range(48, WORLD_W - 48);
-        const y = rng.range(48, WORLD_H - 16);
-        const col = Math.floor(x / WORLD.tile);
-        const row = Math.floor(y / WORLD.tile);
-        if (tiles[row * WORLD.cols + col] === PATH_ID) continue;
-        if (Math.hypot(x - WORLD_W / 2, y - WORLD_H / 2) < 140) continue;
-        if (out.some((o) => Math.hypot(o.x - x, o.y - y) < o.r + r + 12)) continue;
-        out.push({ x, y, r, sprite });
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const x = rng.range(70, WORLD_W - 70);
+        const y = rng.range(110, WORLD_H - 40);
+        // A canopy reaches far up the screen: nothing worth seeing may lie under it.
+        if (sprite === "tree" && [60, 115, 170].some((up) => pathDistance(x, y - up) < 62 || placeAt(x, y - up) >= 0)) continue;
+        if (pathDistance(x, y) < clear || placeAt(x, y) >= 0 || waterAt(x, y) > 0) continue;
+        if (((x - SHRINE.x) / 470) ** 2 + ((y - SHRINE.y - 10) / 210) ** 2 < 1) continue;
+        if (out.some((o) => Math.hypot(o.x - x, o.y - y) < o.r + r + (sprite === "tree" ? 34 : 12))) continue;
+        let name = `${sprite}.${rng.int(0, 2)}`;
+        if (sprite === "tree") {
+          const near = PLACES.reduce((b, p, i) => (Math.hypot(p.x - x, p.y - y) < Math.hypot(PLACES[b].x - x, PLACES[b].y - y) ? i : b), 0);
+          name = `tree.${rng.chance(0.8) ? rng.pick(WOODS[near]) : rng.int(0, 7)}`;
+        }
+        out.push({ x, y, r, sprite: name });
         break;
       }
     }
   };
-  tryPlace("tree.0", 18, 34);
-  tryPlace("tree.1", 18, 30);
-  tryPlace("bush.0", 16, 22);
-  tryPlace("bush.1", 16, 18);
-  tryPlace("rock.0", 10, 16);
-  tryPlace("rock.1", 11, 12);
-  tryPlace("rock.2", 12, 10);
-  tryPlace("mushroom", 0, 24);
+  place("tree", 16, 150, 58);
+  place("bush", 15, 46, 44);
+  place("rock", 11, 34, 40);
+  place("log", 13, 16, 60);
+  place("mushroom", 0, 44, 34);
   return out;
 }
 
 export function createGame(seed: string | number = "hollow"): GameState {
   const rng = new Rng(seed);
   const tiles = buildTiles(rng.fork("tiles"));
-  const obstacles = buildObstacles(rng.fork("obstacles"), tiles);
+  const obstacles = buildObstacles(rng.fork("obstacles"));
   const s: GameState = {
     seed: String(seed),
     tiles,
     obstacles,
-    player: { x: WORLD_W / 2, y: WORLD_H / 2, vx: 0, vy: 0, facing: 1, moving: false, hurt: 0, lives: RULES.lives },
+    player: { x: WORLD_W / 2, y: WORLD_H / 2, vx: 0, vy: 0, facing: 1, moving: false, wading: false, hurt: 0, lives: RULES.lives },
     embers: [],
     wisps: [],
     score: 0,
     offerings: 0,
+    woken: [],
+    lamps: LAMPS.map(() => false),
+    found: { ...SHRINE },
     blessing: 0,
     time: 0,
     nextId: 1,
@@ -176,37 +194,55 @@ export function createGame(seed: string | number = "hollow"): GameState {
   return s;
 }
 
-function freeSpot(s: GameState, minFromPlayer: number, margin = 40): [number, number] {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const x = s.rng.range(margin, WORLD_W - margin);
-    const y = s.rng.range(margin, WORLD_H - margin);
-    if (Math.hypot(x - s.player.x, y - s.player.y) < minFromPlayer) continue;
-    if (s.obstacles.some((o) => o.r > 0 && Math.hypot(o.x - x, o.y - y) < o.r + 16)) continue;
-    return [x, y];
-  }
-  return [s.rng.range(margin, WORLD_W - margin), s.rng.range(margin, WORLD_H - margin)];
-}
-
+/** Embers settle around the places, most often the sleeping ones, and beside the paths. */
 function spawnEmber(s: GameState): Ember {
-  const [x, y] = freeSpot(s, 140);
+  let x = 0, y = 0;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (s.rng.chance(0.62)) {
+      const p = PLACES[s.rng.int(0, PLACES.length - 1)];
+      if (s.woken.includes(PLACES.indexOf(p)) && s.rng.chance(0.6)) continue;
+      const a = s.rng.range(0, Math.PI * 2), d = s.rng.range(70, p.r + 50);
+      x = p.x + Math.cos(a) * d;
+      y = p.y + Math.sin(a) * d * 0.72;
+    } else {
+      x = s.rng.range(120, WORLD_W - 120);
+      y = s.rng.range(150, WORLD_H - 90);
+      if (pathDistance(x, y) > 130) continue;
+    }
+    if (Math.hypot(x - s.player.x, y - s.player.y) < 190 || Math.hypot(x - SHRINE.x, y - SHRINE.y) < 260) continue;
+    if (x < 110 || y < 140 || x > WORLD_W - 110 || y > WORLD_H - 80) continue;
+    if (s.embers.some((e) => Math.hypot(e.x - x, e.y - y) < 150)) continue;
+    // Never behind a trunk or a wall: the space just in front of an ember must be open.
+    if (s.obstacles.some((o) => o.r > 0 && Math.hypot(o.x - x, (o.y - y) * 0.8) < o.r + 34)) continue;
+    break;
+  }
   const e: Ember = { id: s.nextId++, x, y, phase: s.rng.range(0, Math.PI * 2) };
   s.embers.push(e);
   return e;
 }
 
+/** Wisps rise in the dark, just out of the keeper's sight. */
 function spawnWisp(s: GameState): Wisp {
-  // Wisps rise from the edges, away from the player.
-  const side = s.rng.int(0, 3);
-  let x = 0;
-  let y = 0;
-  for (let attempt = 0; attempt < 10; attempt++) {
-    x = side === 0 ? 24 : side === 1 ? WORLD_W - 24 : s.rng.range(24, WORLD_W - 24);
-    y = side === 2 ? 24 : side === 3 ? WORLD_H - 24 : s.rng.range(24, WORLD_H - 24);
-    if (Math.hypot(x - s.player.x, y - s.player.y) > 320) break;
+  let x = 0, y = 0;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const a = s.rng.range(0, Math.PI * 2), d = s.rng.range(650, 840);
+    x = clamp(s.player.x + Math.cos(a) * d, 30, WORLD_W - 30);
+    y = clamp(s.player.y + Math.sin(a) * d, 30, WORLD_H - 30);
+    if (Math.hypot(x - s.player.x, y - s.player.y) > 560) break;
   }
-  const w: Wisp = { id: s.nextId++, x, y, vx: 0, vy: 0, phase: s.rng.range(0, Math.PI * 2) };
+  const w: Wisp = { id: s.nextId++, x, y, vx: 0, vy: 0, phase: s.rng.range(0, Math.PI * 2), mode: "drift", left: 0, ax: 0, ay: 0 };
   s.wisps.push(w);
   return w;
+}
+
+/** The place an offering would wake now: the sleeping one nearest to the last ember found, or -1. */
+export function nextToWake(s: GameState): number {
+  let best = -1, d = Infinity;
+  PLACES.forEach((p, i) => {
+    const q = Math.hypot(p.x - s.found.x, p.y - s.found.y);
+    if (q < d && !s.woken.includes(i)) [best, d] = [i, q];
+  });
+  return best;
 }
 
 export function wispSpeed(s: GameState): number {
@@ -235,9 +271,11 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
   }
   p.moving = il > 0.05 && p.hurt < RULES.invulnerable - 0.25;
   const knock = p.hurt > RULES.invulnerable - 0.25;
+  p.wading = waterAt(p.x, p.y) > 0.3;
   if (!knock) {
-    p.vx = ix * RULES.playerSpeed;
-    p.vy = iy * RULES.playerSpeed;
+    const pace = RULES.playerSpeed * (p.wading ? RULES.wading : 1);
+    p.vx = ix * pace;
+    p.vy = iy * pace;
   } else {
     p.vx *= 1 - 6 * dt;
     p.vy *= 1 - 6 * dt;
@@ -257,8 +295,8 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
       p.y += (dy / 1.6 / d) * (min - d);
     }
   }
-  p.x = clamp(p.x, 16, WORLD_W - 16);
-  p.y = clamp(p.y, 24, WORLD_H - 8);
+  p.x = clamp(p.x, 70, WORLD_W - 70);
+  p.y = clamp(p.y, 110, WORLD_H - 40);
   if (p.hurt > 0) p.hurt = Math.max(0, p.hurt - dt);
 
   // Embers.
@@ -267,7 +305,13 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
     if (Math.hypot(e.x - p.x, e.y - (p.y - 12)) < RULES.emberRadius + RULES.playerRadius) {
       s.embers.splice(i, 1);
       s.score++;
-      events.push({ type: "collect", x: e.x, y: e.y, score: s.score });
+      s.found = { x: e.x, y: e.y };
+      let lamp = -1;
+      LAMPS.forEach(([x, y], k) => {
+        if (!s.lamps[k] && (lamp < 0 || Math.hypot(x - e.x, y - e.y) < Math.hypot(LAMPS[lamp][0] - e.x, LAMPS[lamp][1] - e.y))) lamp = k;
+      });
+      if (lamp >= 0) s.lamps[lamp] = true;
+      events.push({ type: "collect", x: e.x, y: e.y, score: s.score, lamp });
     }
   }
   // Once per three embers. Keep the score (and difficulty) intact.
@@ -276,13 +320,19 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
     p.lives = Math.min(RULES.lives, p.lives + 1);
     s.blessing = 3;
     events.push({ type: "blessing", ...SHRINE });
+    const place = nextToWake(s);
+    if (place >= 0) {
+      s.woken.push(place);
+      events.push({ type: "wake", place, count: s.woken.length });
+      if (s.woken.length === PLACES.length) events.push({ type: "dawn", score: s.score });
+    }
   }
   while (s.embers.length < RULES.emberCount) {
     const e = spawnEmber(s);
     events.push({ type: "emberSpawn", x: e.x, y: e.y, id: e.id });
   }
 
-  // Wisps chase with a wobble.
+  // Wisps chase with a wobble, lunge when close, and shrink back from the shrine's blessing.
   const speed = wispSpeed(s);
   while (s.wisps.length < targetWispCount(s.score)) {
     const w = spawnWisp(s);
@@ -295,8 +345,26 @@ export function tick(s: GameState, input: GameInput, dt: number): GameEvent[] {
     const wobble = Math.sin(s.time * 2.3 + w.phase) * 0.6;
     const tx = dx / d - (dy / d) * wobble;
     const ty = dy / d + (dx / d) * wobble;
-    w.vx += (tx * speed - w.vx) * Math.min(1, 3 * dt);
-    w.vy += (ty * speed - w.vy) * Math.min(1, 3 * dt);
+    if (w.mode === "drift") {
+      if (d < RULES.lungeRange && s.blessing <= 0 && p.hurt <= 0) {
+        w.mode = "wind";
+        w.left = RULES.lungeWind;
+        events.push({ type: "wind", x: w.x, y: w.y, id: w.id });
+      }
+    } else if ((w.left -= dt) <= 0) {
+      w.mode = w.mode === "wind" ? "lunge" : w.mode === "lunge" ? "rest" : "drift";
+      w.left = w.mode === "lunge" ? RULES.lungeTime : w.mode === "rest" ? RULES.lungeRest : 0;
+      if (w.mode === "lunge") events.push({ type: "lunge", x: w.x, y: w.y, id: w.id });
+    }
+    if (s.blessing > 0) w.mode = "drift";
+    // The aim holds still for the last part of the tell, so a step aside is enough.
+    if (w.mode === "wind" && (w.left > RULES.lungeAim || (w.ax === 0 && w.ay === 0))) [w.ax, w.ay] = [dx / d, dy / d];
+    if (w.mode === "lunge") [w.vx, w.vy] = [w.ax * RULES.lungeSpeed, w.ay * RULES.lungeSpeed];
+    else {
+      const k = s.blessing > 0 ? (d < 420 ? -1.6 : 0) : w.mode === "wind" ? -0.12 : w.mode === "rest" ? 0.15 : s.woken.includes(placeAt(w.x, w.y)) ? 0.6 : 1;
+      w.vx += (tx * speed * k - w.vx) * Math.min(1, 4 * dt);
+      w.vy += (ty * speed * k - w.vy) * Math.min(1, 4 * dt);
+    }
     w.x += w.vx * dt;
     w.y += w.vy * dt;
     // Wisps keep a little distance from each other.

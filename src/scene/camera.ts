@@ -1,6 +1,7 @@
 import { type Rect, clamp, damp } from "../core/math.ts";
 import type { ProjectionMatrix } from "../kernel/protocol.ts";
 import { type Mat, matIdentity } from "../render/types.ts";
+import { type Pose, StepTrack } from "./interpolate.ts";
 
 export interface FollowTarget {
   x: number;
@@ -41,11 +42,65 @@ export class Camera2D {
   private t = 0;
   shakeX = 0;
   shakeY = 0;
+  private _track: StepTrack | null = null;
+  private _trackShake: StepTrack | null = null;
 
   constructor(
     public width: number,
     public height: number,
   ) {}
+
+  /** After a cut: draw the view where it is now rather than sweeping there (see `render.interpolate`). */
+  resetInterpolation(): void {
+    this._track?.reset();
+    this._trackShake?.reset();
+  }
+
+  /** @internal Remember the view before (or after) a fixed step. */
+  _trackStep(step: number, end: boolean): void {
+    const view = (this._track ??= new StepTrack());
+    const shake = (this._trackShake ??= new StepTrack());
+    if (end) {
+      view.end(step, this.viewPose());
+      shake.end(step, this.shakePose());
+    } else {
+      view.begin(step, this.viewPose());
+      shake.begin(step, this.shakePose());
+    }
+  }
+
+  private viewPose(): Pose {
+    return { x: this.x, y: this.y, z: this.z, rotation: 0, scaleX: this.zoom, scaleY: this.zoom };
+  }
+
+  private shakePose(): Pose {
+    return { x: this.shakeX, y: this.shakeY, z: 0, rotation: 0, scaleX: 1, scaleY: 1 };
+  }
+
+  /**
+   * @internal Take the view to draw between steps while `draw` runs, so all that asks the camera
+   * meanwhile agrees with the picture, then put the real one back.
+   */
+  _drawBetween(draw: () => void): void {
+    if (!this._track || !this._trackShake) return draw();
+    const real = this.viewPose();
+    const realShake = this.shakePose();
+    const v = this._track.drawn(real);
+    const s = this._trackShake.drawn(realShake);
+    const [x, y, z, zoom, sx, sy] = [v.x, v.y, v.z, v.scaleX, s.x, s.y];
+    [this.x, this.y, this.z, this.zoom, this.shakeX, this.shakeY] = [x, y, z, zoom, sx, sy];
+    try {
+      draw();
+    } finally {
+      // A value the drawing code set itself stays.
+      if (this.x === x) this.x = real.x;
+      if (this.y === y) this.y = real.y;
+      if (this.z === z) this.z = real.z;
+      if (this.zoom === zoom) this.zoom = real.scaleX;
+      if (this.shakeX === sx) this.shakeX = realShake.x;
+      if (this.shakeY === sy) this.shakeY = realShake.y;
+    }
+  }
 
   follow(target: FollowTarget | null, rate = this.followRate): void {
     this.target = target;
@@ -75,7 +130,7 @@ export class Camera2D {
         this.x = damp(this.x, this.target.x, this.followRate, dt);
         this.y = damp(this.y, this.target.y, this.followRate, dt);
       }
-      const tz = (this.target as { worldZ?: number; z?: number }).worldZ ?? (this.target as { z?: number }).z;
+      const tz = this.targetZ() ?? (this.target as { z?: number }).z;
       if (typeof tz === "number") this.z = this.followRate <= 0 ? tz : damp(this.z, tz, this.followRate, dt);
     }
     this.clampToBounds();
@@ -90,6 +145,16 @@ export class Camera2D {
         this.shakeY = 0;
       }
     }
+  }
+
+  /** Height of a followed node including its parents'; as last drawn, unless that was between steps. */
+  private targetZ(): number | undefined {
+    type Placed = { worldZ?: number; z?: number; parent?: Placed | null };
+    const target = this.target as Placed;
+    if (!this._track || target.worldZ === undefined) return target.worldZ;
+    let z = 0;
+    for (let n: Placed | null | undefined = target; n; n = n.parent) z += n.z ?? 0;
+    return z;
   }
 
   clampToBounds(): void {

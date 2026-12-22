@@ -5,6 +5,7 @@
 
 import type { DrawContext } from "@blackiron-studio/engine/scene";
 import type { BreachScene } from "./main.ts";
+import { bearing, drawDamage, drawReticle } from "./overlay.ts";
 import { P } from "./presentation.ts";
 import { RELAYS } from "./level.ts";
 
@@ -128,38 +129,21 @@ export function renderTouchHud(ctx: DrawContext, g: BreachScene): void {
   if (s.phase === "title") {
     const c = l.card,
       x0 = c.x + 24;
-    for (let k = 0; k < 8; k++) ctx.rect(0, 0, ((520 + k * 40) * W) / 1280, H, P.black, 0.07);
-    ctx.rect(c.x, c.y, c.w, c.h, P.black, 0.86);
-    ctx.rect(c.x, c.y, c.w, 96, 0x15212b, 0.5);
-    ctx.frame(c.x, c.y, c.w, c.h, 0x8fa6b3, 0.18);
-    ctx.rect(c.x, c.y, 4, c.h, P.cyan);
-    ctx.rect(c.x + 4, c.y, 10, c.h, P.cyan, 0.08, true);
+    // The left side darkens towards the edge; the station fills the rest.
+    for (let k = 0; k < 40; k++) ctx.rect(0, 0, c.x + c.w * (0.45 + k * 0.025), H, P.black, 0.032);
     ctx.rect(x0, c.y + 25, 28, 4, P.cyan);
-    text("RELAY 07   /   OFFSHORE ARRAY", x0 + 40, c.y + 19, F, P.cyan);
-    text("SIGNAL", x0 - 2, c.y + 46, 64, 0x000000, "left", 800, 0.5);
-    text("SIGNAL", x0 - 4, c.y + 44, 64, 0xf3efe2, "left", 800);
-    text("BREACH", x0 - 2, c.y + 104, 64, 0x000000, "left", 800, 0.5);
-    text("BREACH", x0 - 4, c.y + 102, 64, 0xf3efe2, "left", 800);
-    ctx.rect(x0, c.y + 176, 64, 3, P.orange);
-    ctx.rect(x0 + 68, c.y + 176, 18, 3, P.orange, 0.5);
-    ctx.rect(x0 + 90, c.y + 176, 6, 3, P.orange, 0.3);
-    text("THE STATION IS NO LONGER OURS.", x0, c.y + 190, F, P.orange);
-    text("Cut through security. Reboot three relays.", x0, c.y + 216, 15, 0xb9c8cc, "left", 400);
-    text("Two weapons. Three response waves.", x0, c.y + 237, 15, 0xb9c8cc, "left", 400);
-    text("One way to bring the signal back.", x0, c.y + 258, 15, 0xb9c8cc, "left", 400);
+    text("OFFSHORE ARRAY  /  RELAY 07", x0 + 40, c.y + 19, F, P.cyan, "left", 700);
+    text("SIGNAL", x0 - 2, c.y + 49, 68, 0x000000, "left", 800, 0.6);
+    text("SIGNAL", x0 - 4, c.y + 46, 68, 0xf5f1e6, "left", 800);
+    text("BREACH", x0 - 2, c.y + 110, 68, 0x000000, "left", 800, 0.6);
+    text("BREACH", x0 - 4, c.y + 107, 68, 0xf5f1e6, "left", 800);
+    ctx.rect(x0, c.y + 188, 64, 3, P.orange);
+    text("The station is no longer ours.", x0, c.y + 204, 17, 0xf0b98f, "left", 700);
+    text("Cut through security. Reboot three relays.", x0, c.y + 232, 15, 0xc3d0d4, "left", 400);
     if (!g.settingsOpen) {
       button("Enter the station", "ENTER THE STATION   →", l.start);
       button("Control settings", "CONTROL SETTINGS", l.titleSettings, false);
     }
-    // Right column: status chips over the scene.
-    panel({ x: R - 270, y: top, w: 270, h: 34 }, P.red, 0.7);
-    ctx.rect(R - 256, top + 13, 8, 8, P.red, blink ? 1 : 0.3);
-    text("SECURITY OVERRIDE REQUIRED", R - 12, top + 9, F, P.chalk, "right");
-    text("STORM ADVISORY  ·  WIND 41 KN  ·  SEA STATE 6", R - 6, top + 46, F, P.steel, "right");
-    text("07", R - 3, B - 115, 84, 0x000000, "right", 800, 0.45);
-    text("07", R - 6, B - 118, 84, P.chalk, "right", 800, 0.92);
-    ctx.rect(R - 128, B - 30, 122, 2, P.cyan);
-    text("THE RELAY STATION", R - 6, B - 20, F, P.chalk, "right");
   } else {
     // Relays brought back.
     const st = l.status;
@@ -185,8 +169,14 @@ export function renderTouchHud(ctx: DrawContext, g: BreachScene): void {
       ctx.rect(x, card ? top + 20 : top + 23, 1, card ? 10 : 7, P.chalk, 0.6 * fade);
       if (card) text(["N", "E", "S", "W"][n / 90], x, top + 2, F, n === 0 ? P.orange : P.chalk, "center", 700, fade);
     }
-    ctx.rect(cx - 1, top + 30, 2, 6, P.cyan);
-    text(`${Math.round(heading).toString().padStart(3, "0")}°`, cx, top + 38, F, P.cyan, "center");
+    // Relays in amber and contacts in red ride under the tape, held at its ends when off to a side.
+    const pip = (x: number, z: number, color: number, r: number) => {
+      const at = cx + Math.max(-116, Math.min(116, bearing(g, x, z) * 1.3));
+      ctx.quad([at, top + 31, at + r, top + 31 + r, at, top + 31 + r * 2, at - r, top + 31 + r], color);
+    };
+    for (const [i, r] of RELAYS.entries()) if (!s.relays[i]) pip(r.x, r.z, P.amber, 4);
+    for (const e of g.enemies) if (e.health > 0) pip(e.position.x, e.position.z, P.red, 5);
+    ctx.rect(cx - 1, top + 26, 2, 5, 0xffffff);
     // Response wave, clock and contacts.
     const rp = l.response;
     panel(rp);
@@ -214,25 +204,8 @@ export function renderTouchHud(ctx: DrawContext, g: BreachScene): void {
         ctx.rect(mx + e.position.x * kx - 4, my + e.position.z * kz - 4, 8, 8, P.red, blink ? 0.3 : 0.1, true);
       }
     ctx.rect(mx + g.player.position.x * kx - 3, my + g.player.position.z * kz - 3, 6, 6, 0xffffff);
-    // Crosshair.
-    const gap = 5 + g.recoil * 40,
-      color = s.hitMarker > 0 ? P.orange : P.cyan,
-      cy = H / 2;
-    ctx.rect(cx - gap - 9, cy - 2, 9, 4, P.black, 0.35);
-    ctx.rect(cx + gap, cy - 2, 9, 4, P.black, 0.35);
-    ctx.rect(cx - gap - 8, cy - 1, 7, 2, color);
-    ctx.rect(cx + gap + 1, cy - 1, 7, 2, color);
-    ctx.rect(cx - 1, cy - gap - 8, 2, 7, color);
-    ctx.rect(cx - 1, cy + gap + 1, 2, 7, color);
-    ctx.rect(cx - 1, cy - 1, 2, 2, 0xffffff);
-    if (s.hitMarker > 0)
-      for (const [x, y] of [
-        [-12, -12],
-        [9, 9],
-        [-12, 9],
-        [9, -12],
-      ])
-        ctx.rect(cx + x, cy + y, 4, 4, P.orange);
+    drawReticle(ctx, g, cx, H / 2);
+    drawDamage(ctx, g, cx, H / 2, W, H);
     // Integrity.
     const low = s.health < 30,
       hp = l.integrity,
@@ -284,17 +257,6 @@ export function renderTouchHud(ctx: DrawContext, g: BreachScene): void {
       ctx.rect(n.x, n.y, 3, n.h, P.cyan, a);
       ctx.rect(n.x + n.w - 3, n.y, 3, n.h, P.cyan, a);
       label(s.notice, n, F, P.cyan, 700, a);
-    }
-    if (s.damageFlash > 0) {
-      const a = s.damageFlash * 2;
-      for (let k = 0; k < 4; k++) {
-        const t = 8 + k * 14,
-          al = a * (0.5 - k * 0.11);
-        ctx.rect(0, 0, W, t, P.red, al);
-        ctx.rect(0, H - t, W, t, P.red, al);
-        ctx.rect(0, 0, t, H, P.red, al);
-        ctx.rect(W - t, 0, t, H, P.red, al);
-      }
     }
   }
   if ((s.phase === "paused" || s.phase === "won" || s.phase === "lost") && !g.settingsOpen) {

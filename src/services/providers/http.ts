@@ -37,6 +37,17 @@ export async function serviceRequest(net: Net, req: HttpRequest, accept: number[
   throw new ServiceError("rejected", message);
 }
 
+/**
+ * The list under `field`. A 200 without one is not the backend answering (a proxy or a sign-in
+ * page): taking it for "no saves" would delete the device's copies.
+ */
+export function listIn<T>(res: HttpResponse, field: string): T[] {
+  const list = res.json<Record<string, unknown>>()?.[field];
+  if (list === null) return [];
+  if (!Array.isArray(list)) throw new ServiceError("rejected", "The backend's answer was not a list of saves");
+  return list as T[];
+}
+
 interface WireSession {
   player: { id: string; name: string; anonymous: boolean; providers: SignInProvider[] };
   token: string;
@@ -106,7 +117,7 @@ export class HttpProvider implements ServiceProvider {
 
   async listSaves(session: Session): Promise<SaveDoc[]> {
     const res = await serviceRequest(this.net, { url: `${this.base}/v1/saves`, headers: this.auth(session) });
-    return (res.json<{ saves?: WireSave[] }>()?.saves ?? []).map(toSave);
+    return listIn<WireSave>(res, "saves").map(toSave);
   }
 
   async pushSave(session: Session, key: string, data: string, baseRev: number): Promise<PushResult> {

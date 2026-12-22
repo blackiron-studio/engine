@@ -24,3 +24,9 @@ export function touchFirst(scene: Scene): boolean {
   const app = scene.app;
   return scene.screenInfo.touch || app.input.lastDevice === "touch" || app.pointer.type === "touch";
 }
+
+/** Size of each kind of tree in art-places.ts, its foot 12 units above the bottom edge. */
+export const TREE_BOX = [
+  { w: 168, h: 206 }, { w: 168, h: 206 }, { w: 128, h: 238 }, { w: 84, h: 214 },
+  { w: 122, h: 212 }, { w: 196, h: 200 }, { w: 176, h: 200 }, { w: 240, h: 214 },
+] as const;

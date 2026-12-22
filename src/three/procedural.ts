@@ -448,7 +448,7 @@ export class SkyDome3D extends Mesh3D {
   override prepareRender3D(): void {
     super.prepareRender3D();
     const r = this.camera.far * 0.9;
-    this.position.set(this.camera.position.x, this.camera.position.y, this.camera.position.z);
+    this.camera.getWorldPosition(this.position);
     this.scale.set(r, r, r);
   }
 }

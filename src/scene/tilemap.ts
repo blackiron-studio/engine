@@ -8,8 +8,9 @@ import { autotileMode } from "../art/sprites.ts";
 import type { PhysicsWorld } from "../physics/world.ts";
 import { BATCH_STRIDE, type Kernel } from "../kernel/protocol.ts";
 import type { DrawContext } from "./draw.ts";
-import { LightLayer, type Occluding, pointIn } from "./light.ts";
+import { LightLayer, type Occluding, dropOccluder, pointIn } from "./light.ts";
 import { Node2D } from "./node.ts";
+import { viewIn } from "./place.ts";
 
 export type TileEntry =
   | string
@@ -253,6 +254,7 @@ export class TileMap extends Node2D implements Occluding {
   }
 
   override exit(): void {
+    dropOccluder(this);
     this.releaseBatches();
   }
 
@@ -274,13 +276,12 @@ export class TileMap extends Node2D implements Occluding {
       this.renderBatched(ctx, k);
       return;
     }
-    const v = ctx.view;
-    const [ox, oy] = this.positionIn(this.scene?.world ?? this);
+    const v = viewIn(ctx, this, this.scene?.world ?? this);
     const T = this.tileSize;
-    const c0 = Math.max(0, Math.floor((v.x - ox) / T) - this.overscan);
-    const c1 = Math.min(this.cols - 1, Math.ceil((v.x + v.w - ox) / T) + this.overscan);
-    const r0 = Math.max(0, Math.floor((v.y - oy) / T) - this.overscan);
-    const r1 = Math.min(this.rows - 1, Math.ceil((v.y + v.h - oy) / T) + this.overscan);
+    const c0 = Math.max(0, Math.floor(v.x / T) - this.overscan);
+    const c1 = Math.min(this.cols - 1, Math.ceil((v.x + v.w) / T) + this.overscan);
+    const r0 = Math.max(0, Math.floor(v.y / T) - this.overscan);
+    const r1 = Math.min(this.rows - 1, Math.ceil((v.y + v.h) / T) + this.overscan);
     const prevCull = ctx.cull;
     ctx.cull = false;
     for (let r = r0; r <= r1; r++) {
@@ -300,10 +301,9 @@ export class TileMap extends Node2D implements Occluding {
     }
     if (this.dirty) this.rebuild(ctx, k);
     else if (this.animCells.length > 0 && this.frameKey() !== this.animKey) this.rebuildAnimated(ctx, k);
-    const v = ctx.view;
-    const [ox, oy] = this.positionIn(this.scene?.world ?? this);
+    const v = viewIn(ctx, this, this.scene?.world ?? this);
     const pad = this.overscan * this.tileSize;
-    const cull = { x: v.x - ox - pad, y: v.y - oy - pad, w: v.w + pad * 2, h: v.h + pad * 2 };
+    const cull = { x: v.x - pad, y: v.y - pad, w: v.w + pad * 2, h: v.h + pad * 2 };
     const smooth = { smooth: this.smooth ?? this.highRes(ctx) };
     ctx.batch(this.staticBatch, cull, smooth);
     if (this.animBatch >= 0) ctx.batch(this.animBatch, cull, smooth);

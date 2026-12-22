@@ -4,10 +4,11 @@
 
 import { measureText as measurePixel } from "../art/font.ts";
 import type { FontSpec, Mat } from "../render/types.ts";
-import { matCompose, matMul } from "../render/types.ts";
+import { matApply, matCompose, matInvert, matMul } from "../render/types.ts";
 import type { DrawContext } from "./draw.ts";
+import { safeCut } from "./fit.ts";
 import { type LayoutBox, layoutBox, textBox } from "./layout.ts";
-import { Node, Node2D } from "./node.ts";
+import { Node, Node2D, layerMatrix } from "./node.ts";
 import type { Theme } from "./theme.ts";
 import { defaultTheme } from "./theme.ts";
 import { Control } from "./ui.ts";
@@ -94,8 +95,27 @@ export class TextInput extends Control {
     this.focused = false;
   }
 
+  /** A field taken off the screen gives the keyboard back. */
+  override exit(): void {
+    this.blur();
+  }
+
+  /** Where the character before (or after) the caret starts (or ends), counting an emoji as one. */
+  private _step(dir: -1 | 1): number {
+    if (dir < 0) return safeCut(this.value, Math.max(0, this.caret - 1));
+    let end = Math.min(this.value.length, this.caret + 1);
+    while (end < this.value.length && safeCut(this.value, end) !== end) end++;
+    return end;
+  }
+
+  /** The value may have been set from code since the caret last moved. */
+  private _clampCaret(): void {
+    this.caret = Math.max(0, Math.min(this.value.length, this.caret));
+  }
+
   /** Insert typed text at the caret. */
   type(text: string): void {
+    this._clampCaret();
     let clean = "";
     for (const ch of text) {
       const code = ch.charCodeAt(0);
@@ -103,7 +123,7 @@ export class TextInput extends Control {
     }
     if (!clean) return;
     const room = Math.max(0, this.maxLength - this.value.length);
-    clean = [...clean].slice(0, room).join("");
+    clean = clean.slice(0, safeCut(clean, room));
     if (!clean) return;
     this.value = this.value.slice(0, this.caret) + clean + this.value.slice(this.caret);
     this.caret += clean.length;
@@ -114,25 +134,27 @@ export class TextInput extends Control {
   /** Handle a key while focused; returns true when consumed. */
   key(code: string, down: boolean): boolean {
     if (!down) return EDIT_KEYS.includes(code) || isTypingKey(code);
+    this._clampCaret();
     switch (code) {
       case "Backspace":
         if (this.caret > 0) {
-          this.value = this.value.slice(0, this.caret - 1) + this.value.slice(this.caret);
-          this.caret--;
+          const at = this._step(-1);
+          this.value = this.value.slice(0, at) + this.value.slice(this.caret);
+          this.caret = at;
           this.onChange?.(this.value);
         }
         break;
       case "Delete":
         if (this.caret < this.value.length) {
-          this.value = this.value.slice(0, this.caret) + this.value.slice(this.caret + 1);
+          this.value = this.value.slice(0, this.caret) + this.value.slice(this._step(1));
           this.onChange?.(this.value);
         }
         break;
       case "ArrowLeft":
-        this.caret = Math.max(0, this.caret - 1);
+        this.caret = this._step(-1);
         break;
       case "ArrowRight":
-        this.caret = Math.min(this.value.length, this.caret + 1);
+        this.caret = this._step(1);
         break;
       case "Home":
         this.caret = 0;
@@ -217,6 +239,9 @@ export class ScrollContainer extends Control {
   private dragX = 0;
   private dragY = 0;
   private dragging = false;
+  /** How far this drag has gone, and whether it has become a scroll rather than a press. */
+  private _dragged = 0;
+  private _scrolling = false;
   private velocityY = 0;
   private velocityX = 0;
 
@@ -269,14 +294,52 @@ export class ScrollContainer extends Control {
     this.content.y = -Math.round(this.scrollY);
   }
 
+  /** Scroll just enough to show a control somewhere inside `content`; one larger than the box shows its start. */
+  scrollToControl(control: Node2D & { w?: number; h?: number }): void {
+    const m = matMul([1, 0, 0, 1, 0, 0], matInvert(layerMatrix(this.content).m), layerMatrix(control).m);
+    const w = control.w ?? 0;
+    const h = control.h ?? 0;
+    const p = [matApply(m, 0, 0), matApply(m, w, 0), matApply(m, 0, h), matApply(m, w, h)];
+    const into = (scroll: number, room: number, axis: 0 | 1): number => {
+      const lo = Math.min(...p.map((q) => q[axis]));
+      const hi = Math.max(...p.map((q) => q[axis]));
+      return lo < scroll || hi - lo > room ? lo : hi > scroll + room ? hi - room : scroll;
+    };
+    // A fling still running would carry it away again.
+    this.velocityX = this.velocityY = 0;
+    this.scrollTo(this.direction === "vertical" ? this.scrollX : into(this.scrollX, this.w, 0), this.direction === "horizontal" ? this.scrollY : into(this.scrollY, this.h, 1));
+  }
+
   override onDown(): void {
     const p = this.scene?.attachedApp?.pointer;
     if (!p) return;
+    this._startDrag(p.x, p.y);
+  }
+
+  private _startDrag(x: number, y: number): void {
     this.dragging = true;
-    this.dragX = p.x;
-    this.dragY = p.y;
+    this.dragX = x;
+    this.dragY = y;
+    this._dragged = 0;
+    this._scrolling = false;
     this.velocityX = 0;
     this.velocityY = 0;
+  }
+
+  /** Whether this container and everything above it is shown. */
+  private _shown(): boolean {
+    for (let n: Node | null = this; n; n = n.parent) if (!n.visible) return false;
+    return true;
+  }
+
+  /** Once a drag clearly scrolls, take the press back from the row it began on. Sliders keep theirs. */
+  private _releaseRows(): void {
+    this._scrolling = true;
+    for (const c of this.content.findAll(Control)) {
+      if (!c.pressed || c instanceof Slider || c instanceof ScrollContainer) continue;
+      c.pressed = false;
+      c.onUp(false);
+    }
   }
 
   override onUp(): void {
@@ -290,23 +353,24 @@ export class ScrollContainer extends Control {
     const vertical = this.direction !== "horizontal";
     const horizontal = this.direction !== "vertical";
     // The pointer counts as over the box even when a child control has the hover.
-    const inside = this.containsScreenPoint(p.x, p.y);
+    const inside = this.containsScreenPoint(p.x, p.y) && this._shown();
     if (inside && p.wheel !== 0) {
       if (vertical) this.scrollY += p.wheel * this.wheelSpeed;
       else this.scrollX += p.wheel * this.wheelSpeed;
     }
     if (p.justPressed && inside && !this.dragging) {
-      this.dragging = true;
-      this.dragX = p.x;
-      this.dragY = p.y;
-      this.velocityX = 0;
-      this.velocityY = 0;
+      this._startDrag(p.x, p.y);
     }
     if (this.dragging && p.down) {
-      const dx = p.x - this.dragX;
-      const dy = p.y - this.dragY;
+      // In local units, so the content stays under the finger when the UI is scaled.
+      const [x0, y0] = this.localPointNow(this.dragX, this.dragY);
+      const [x1, y1] = this.localPointNow(p.x, p.y);
+      const dx = Number.isFinite(x1 - x0) ? x1 - x0 : 0;
+      const dy = Number.isFinite(y1 - y0) ? y1 - y0 : 0;
       this.dragX = p.x;
       this.dragY = p.y;
+      this._dragged += (horizontal && this.maxScrollX > 0 ? dx : 0) + (vertical && this.maxScrollY > 0 ? dy : 0);
+      if (!this._scrolling && Math.abs(this._dragged) > 8) this._releaseRows();
       if (horizontal) this.scrollX -= dx;
       if (vertical) this.scrollY -= dy;
       if (dt > 0) {
@@ -332,7 +396,8 @@ export class ScrollContainer extends Control {
     const parentA = ctx.alpha;
     const saved: Mat = [parentT[0], parentT[1], parentT[2], parentT[3], parentT[4], parentT[5]];
     const local: Mat = [1, 0, 0, 1, 0, 0];
-    matCompose(local, this.x, this.y, this.scaleX, this.scaleY, this.rotation);
+    const pose = this._pose();
+    matCompose(local, pose.x, pose.y, pose.scaleX, pose.scaleY, pose.rotation);
     matMul(this.world, parentT, local);
     this.worldAlpha = parentA * this.alpha;
     ctx.setTransform(this.world, this.worldAlpha);
@@ -406,6 +471,7 @@ export class RichText extends Node2D {
   private lines: Line[] = [];
   private lineH = 9;
   private dirty = true;
+  private _laidOut: { font: FontSpec | "pixel"; color: number; wrap: number; text: number } | null = null;
 
   constructor(markup: string, x = 0, y = 0, opts: RichTextOptions = {}) {
     super(x, y);
@@ -462,8 +528,11 @@ export class RichText extends Node2D {
 
   /** Parse markup into styled words, then wrap them into lines. */
   private layout(): void {
-    if (!this.dirty) return;
+    const o = this._laidOut;
+    const text = this.scene?.attachedApp?.renderer.textVersion ?? 0;
+    if (!this.dirty && o && o.font === this.font && o.color === this.color && o.wrap === this.wrap && o.text === text) return;
     this.dirty = false;
+    this._laidOut = { font: this.font, color: this.color, wrap: this.wrap, text };
     this.lineH = lineHeightOf(this, this.font);
     const tokens = this._markup.split(/(\[\/?[a-z]+(?:=[^\]]+)?\]|\n)/g);
     const colors: number[] = [];
@@ -477,7 +546,8 @@ export class RichText extends Node2D {
         continue;
       }
       const tag = /^\[(\/?)([a-z]+)(?:=([^\]]+))?\]$/.exec(tok);
-      if (tag) {
+      // Anything else in brackets, such as a key name, is text.
+      if (tag && TAGS.has(tag[2])) {
         const [, close, name, arg] = tag;
         if (name === "color") {
           if (close) colors.pop();
@@ -537,6 +607,8 @@ export class RichText extends Node2D {
     }
   }
 }
+
+const TAGS = new Set(["color", "b", "i", "icon"]);
 
 function parseColor(v: string, fallback: number): number {
   const m = /^#?([0-9a-f]{6})$/i.exec(v.trim());
@@ -633,6 +705,11 @@ export class Tooltip extends Node2D {
 
   override update(dt: number): void {
     const t = this.target;
+    if (t.scene !== this.scene) {
+      this.timer = 0;
+      this.shown = false;
+      return;
+    }
     if ((t.hovered && !t.pressed) || (t.pressed && this.scene?.attachedApp?.pointer.type === "touch")) this.timer += dt;
     else this.timer = 0;
     this.shown = this.timer >= this.delay && t.visible;
@@ -728,7 +805,7 @@ export class Slider extends Control {
   private setValue(v: number): void {
     v = Math.max(this.min, Math.min(this.max, v));
     if (this.step > 0) v = this.min + Math.round((v - this.min) / this.step) * this.step;
-    v = Math.round(v * 1e6) / 1e6;
+    v = Math.min(this.max, Math.round(v * 1e6) / 1e6);
     if (v === this.value) return;
     this.value = v;
     this.onChange?.(v);

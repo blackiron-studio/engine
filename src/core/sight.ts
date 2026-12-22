@@ -271,7 +271,16 @@ export class FogOfWar {
     this.next.fill(0);
     for (const v of viewers) {
       visibilityField(this.grid, v.x, v.y, v.radius, { eye: v.eye, facing: v.facing, fov: v.fov, out: this.scratch });
-      for (let i = 0; i < this.scratch.length; i++) if (this.scratch[i]) this.next[i] = 1;
+      // Only the square the viewer can reach; the rest of the field is empty.
+      const { cols, rows, cell = 1 } = this.grid;
+      const reach = Math.ceil(Math.max(0, v.radius / cell || 0));
+      const oc = Math.floor(v.x / cell);
+      const or = Math.floor(v.y / cell);
+      const c1 = Math.min(cols - 1, oc + reach);
+      const r1 = Math.min(rows - 1, or + reach);
+      for (let r = Math.max(0, or - reach); r <= r1; r++) {
+        for (let i = r * cols + Math.max(0, oc - reach); i <= r * cols + c1; i++) if (this.scratch[i]) this.next[i] = 1;
+      }
     }
     const changed: number[] = [];
     for (let i = 0; i < this.next.length; i++) {

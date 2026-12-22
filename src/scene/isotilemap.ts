@@ -67,6 +67,8 @@ export class IsoTileMap extends Node2D {
   private kernel: Kernel | null = null;
   private batch = -1;
   private instances: Instance[] = [];
+  /** Whether any tile drawn is a smooth, high-resolution sprite. */
+  private smoothTiles = false;
   private cellStart = new Int32Array(0);
   private cellCount = new Uint8Array(0);
   private dirty = true;
@@ -242,6 +244,7 @@ export class IsoTileMap extends Node2D {
       }
     }
     this.instances = out;
+    this.smoothTiles = out.some((i) => !!i.region.smooth);
   }
 
   private writeInstance(d: Float32Array, n: number, inst: Instance): void {
@@ -298,7 +301,7 @@ export class IsoTileMap extends Node2D {
         k.setBatch3Count(this.batch, this.instances.length);
         this.tintsDirty = false;
       }
-      ctx.batch3(this.batch, { smooth: this.smooth ?? this.instances.some((i) => i.region.smooth) });
+      ctx.batch3(this.batch, { smooth: this.smooth ?? this.smoothTiles });
       return;
     }
     // No kernel renderer: draw the instances one by one, projected by the context.

@@ -45,9 +45,11 @@ export class Node3D extends Node {
   set z(v: number) {
     this.position.z = v;
   }
-  /** Recompute world transform, including ancestors, even before the first frame. */
-  updateWorldMatrix(): Mat4 {
+  /** Recompute world transform, including ancestors, even before the first frame.
+   * Callers that have just refreshed the parent can pass its world matrix to skip the ancestors. */
+  updateWorldMatrix(parentWorld?: Mat4): Mat4 {
     this.composeLocal();
+    if (parentWorld) return mat4Multiply(this.worldMatrix, parentWorld, this.localMatrix);
     let parent = this.parent;
     while (parent && !(parent instanceof Node3D)) parent = parent.parent;
     if (parent instanceof Node3D)

@@ -143,6 +143,7 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   begin(clearColor: number): void {
+    this.dropClips();
     this.frameStart = performance.now();
     this.stats.drawCalls = 0;
     this.stats.sprites = 0;
@@ -164,6 +165,7 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   setPass(pass: Pass, clear = 0): void {
+    this.dropClips();
     if (pass === "light") {
       if (!this.lightUsed) {
         const l = this.light.ctx;
@@ -318,7 +320,13 @@ export class Canvas2DRenderer implements Renderer {
     this.stats.drawCalls++;
   }
 
-  private clipped = 0;
+  /** The targets clips are open on, innermost last. */
+  private readonly clipped: CanvasRenderingContext2D[] = [];
+
+  /** Like the other renderers, a clip ends with its pass. */
+  private dropClips(): void {
+    while (this.clipped.length) this.unclip();
+  }
 
   clip(x: number, y: number, w: number, h: number): void {
     const m = this.m;
@@ -329,14 +337,11 @@ export class Canvas2DRenderer implements Renderer {
     c.beginPath();
     c.rect(x, y, w, h);
     c.clip();
-    this.clipped++;
+    this.clipped.push(c);
   }
 
   unclip(): void {
-    if (this.clipped > 0) {
-      this.cur.ctx.restore();
-      this.clipped--;
-    }
+    this.clipped.pop()?.restore();
   }
 
   rect(x: number, y: number, w: number, h: number, color: number, alpha = 1, additive = false): void {

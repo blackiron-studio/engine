@@ -70,6 +70,13 @@ export const thickets = [
   [11, 8, 2.18],
   [5.3, 9, 2.3],
 ];
+/** Yards and props that a new building must not cover. Units walk past them freely. */
+export const yards = [
+  [-12.75, 1.25, 0.5],
+  [-8.2, 5.45, 0.7],
+  [-13.05, 3.7, 0.7],
+  [-13.4, -5.9, 1.25],
+];
 export const woods = (x: number, z: number, r = 0) =>
   thickets.some(([a, b, c]) => (x - a) ** 2 + (z - b) ** 2 < (c + r) ** 2);
 export class Piece {
@@ -77,6 +84,8 @@ export class Piece {
   max: number;
   r: number;
   moving = false;
+  /** Closing on a foe at a run. */
+  charging = false;
   angle = 0;
   cool = 0;
   attacks = 0;
@@ -204,6 +213,8 @@ export class Realm {
   gold = 175;
   wood = 120;
   winner = 0;
+  /** Soldiers and settlers lost, by side. */
+  losses = [0, 0, 0];
   wave = 0;
   nextRaid = 38;
   effects: Effect[] = [];
@@ -336,7 +347,7 @@ export class Realm {
       return;
     }
     const d = distance(p, next),
-      step = (p.kind === "worker" ? 1.94 : p.kind === "sage" ? 1.68 : 1.85) * dt;
+      step = (p.kind === "worker" ? 1.94 : p.kind === "sage" ? 1.68 : p.charging ? 2.4 : 1.85) * dt;
     p.angle = Math.atan2(next.x - p.x, next.z - p.z);
     p.moving = true;
     const k = Math.min(1, step / (d || 1));
@@ -391,6 +402,7 @@ export class Realm {
       x > -20 + r &&
       Math.abs(z) < 10 - r &&
       !woods(x, z, r + 0.23) &&
+      !yards.some(([a, b, c]) => (x - a) ** 2 + (z - b) ** 2 < (c + r) ** 2) &&
       !this.pieces.some((p) => distance({ x, z }, p) < p.r + r + (p.unit ? 0.03 : 0.57))
     );
   }
@@ -514,6 +526,7 @@ export class Realm {
           p.route = this.path(p, victim);
           p.rethink = 0.52;
         }
+        p.charging = melee && victim.unit && distance(p, victim) < 4.6;
         this.move(p, dt);
       }
       return true;
@@ -559,7 +572,7 @@ export class Realm {
       this.nextRaid = this.time + Math.max(23, 39 - this.wave * 2);
     }
     for (const p of this.pieces) {
-      p.moving = false;
+      p.moving = p.charging = false;
       p.cool -= dt;
 
       p.rethink -= dt;
@@ -619,6 +632,7 @@ export class Realm {
         push(b, -1);
       }
     if (this.pieces.some((p) => p.hp <= 0)) {
+      for (const p of this.pieces) if (p.hp <= 0 && p.unit) this.losses[p.side]++;
       this.pieces = this.pieces.filter((p) => p.hp > 0);
       this.rebuild();
       if (this.blue.hp <= 0) this.winner = 2;

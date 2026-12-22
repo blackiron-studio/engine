@@ -2,7 +2,8 @@
 // simple row and column containers, and keyboard focus for menus.
 
 import type { DrawContext } from "./draw.ts";
-import { Node, Node2D } from "./node.ts";
+import { matApply } from "../render/types.ts";
+import { Node, Node2D, layerMatrix } from "./node.ts";
 import { Control } from "./ui.ts";
 
 export type AnchorX = "left" | "center" | "right" | "stretch";
@@ -167,6 +168,19 @@ export interface StackOptions {
   lineGap?: number;
 }
 
+/** True while a stack lays itself out to draw: the stacks inside it are laid out with it. */
+let drawing = false;
+
+function layoutToDraw(n: { layout(): unknown }): void {
+  const outer = drawing;
+  drawing = true;
+  try {
+    n.layout();
+  } finally {
+    drawing = outer;
+  }
+}
+
 function fraction(o: Origin): number {
   return o === "start" ? 0 : o === "end" ? 1 : 0.5;
 }
@@ -184,6 +198,8 @@ abstract class Stack extends Node2D {
   lines = 1;
   w = 0;
   h = 0;
+  /** Laid out for this draw by the stack around it. */
+  private _placed = false;
 
   constructor(opts: StackOptions, x: number, y: number) {
     super(x, y);
@@ -200,6 +216,7 @@ abstract class Stack extends Node2D {
 
   /** Place every child. Called for you each frame unless `auto` is false. */
   layout(): this {
+    this._placed = drawing;
     const boxes = this.children.map((c) => layoutBox(c));
     const cross = this.main === "x" ? "h" : "w";
     const along = this.main === "x" ? "w" : "h";
@@ -280,7 +297,8 @@ abstract class Stack extends Node2D {
   }
 
   override drawTree(ctx: DrawContext): void {
-    if (this.auto) this.layout();
+    if (this.auto && !this._placed) layoutToDraw(this);
+    this._placed = false;
     super.drawTree(ctx);
   }
 }
@@ -303,9 +321,28 @@ export class Column extends Stack {
   }
 }
 
+export type FocusDirection = "up" | "down" | "left" | "right";
+
+export interface FocusOptions {
+  /** "up", "down", "left" and "right" go to the nearest control that way, for grids; by default "up" and "down" step through the list. */
+  directional?: boolean;
+  /** Scroll lists so a control reached with the keys is in view; true by default. */
+  followScroll?: boolean;
+}
+
+/** A control's box on screen: left, top, right, bottom. */
+function boxOf(c: Control): [number, number, number, number] {
+  const { m } = layerMatrix(c);
+  const p = [matApply(m, 0, 0), matApply(m, c.w, 0), matApply(m, 0, c.h), matApply(m, c.w, c.h)];
+  const xs = p.map((q) => q[0]);
+  const ys = p.map((q) => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
 /**
  * Keyboard and gamepad focus for a list of controls. Feed it the scene's actions:
- * `focus.onAction(name, pressed)` with "up", "down" and "confirm".
+ * `focus.onAction(name, pressed)` with "up", "down" and "confirm". For a grid, pass
+ * `{ directional: true }` and feed it "left" and "right" too.
  */
 export class FocusGroup {
   index = -1;
@@ -313,7 +350,14 @@ export class FocusGroup {
   constructor(
     public items: Control[] = [],
     public wrap = true,
-  ) {}
+    options: FocusOptions = {},
+  ) {
+    this.directional = options.directional ?? false;
+    this.followScroll = options.followScroll ?? true;
+  }
+
+  directional: boolean;
+  followScroll: boolean;
 
   get current(): Control | null {
     const control = this.items[this.index];
@@ -356,13 +400,70 @@ export class FocusGroup {
         if (!this.wrap) return;
         i = (i + this.items.length) % this.items.length;
       }
-      if (this.usable(this.items[i])) { this.set(i); return; }
+      if (this.usable(this.items[i])) { this.set(i); this.reveal(); return; }
     }
+  }
+
+  /**
+   * Focus the nearest usable control in a direction, by where the controls are on screen. When
+   * there is none, `wrap` comes in from the far side of the same row or column. True when it moved.
+   */
+  moveToward(dir: FocusDirection, wrap = this.wrap): boolean {
+    const from = this.index;
+    const start = this.current ?? this.items[from];
+    if (!start) {
+      this.move(dir === "down" || dir === "right" ? 1 : -1);
+      return this.index !== from;
+    }
+    const sideways = dir === "left" || dir === "right";
+    const sign = dir === "right" || dir === "down" ? 1 : -1;
+    // Each box as [near, far] along the direction and [low, high] across it.
+    const span = (c: Control): [number, number, number, number] => {
+      const [x0, y0, x1, y1] = boxOf(c);
+      const [a0, a1, c0, c1] = sideways ? [x0, x1, y0, y1] : [y0, y1, x0, x1];
+      return sign > 0 ? [a0, a1, c0, c1] : [-a1, -a0, c0, c1];
+    };
+    const [near, far, low, high] = span(start);
+    let best = -1;
+    let bestScore = Number.POSITIVE_INFINITY;
+    let opposite = -1;
+    let oppositeAt = near;
+    this.items.forEach((c, i) => {
+      if (c === start || !this.usable(c)) return;
+      const [n, f, l, h] = span(c);
+      const across = Math.max(0, l - high, low - h);
+      const level = Math.min(high, h) - Math.max(low, l) > 0;
+      if (level && n < oppositeAt) {
+        oppositeAt = n;
+        opposite = i;
+      }
+      if (!((near < n || far <= n) && far < f)) return;
+      // A little for being off centre, so of two equally close the straighter one wins. Along a
+      // row, anything level comes before anything above or below.
+      const score = Math.max(0, n - far) + across * 3 + Math.abs((l + h - low - high) / 2) * 0.1 + (sideways && !level ? 1e6 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    });
+    if (best < 0 && wrap) best = opposite;
+    if (best < 0) return false;
+    this.set(best);
+    this.reveal();
+    return true;
+  }
+
+  /** Scroll every list around the focused control, innermost first, until it shows. */
+  private reveal(): void {
+    const c = this.current;
+    if (!c || !this.followScroll) return;
+    for (let p = c.parent; p; p = p.parent) (p as { scrollToControl?(c: Node2D): void }).scrollToControl?.(c);
   }
 
   /** Returns true when the action was consumed. */
   onAction(name: string, pressed: boolean): boolean {
     if (!pressed) return false;
+    if (this.directional && (name === "up" || name === "down" || name === "left" || name === "right")) return this.moveToward(name);
     if (name === "down" || name === "next") {
       this.move(1);
       return true;
@@ -423,7 +524,7 @@ export class Margin extends Node2D {
   }
 
   override drawTree(ctx: DrawContext): void {
-    this.layout();
+    layoutToDraw(this);
     super.drawTree(ctx);
   }
 }

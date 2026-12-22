@@ -1,5 +1,6 @@
 import type { DrawContext } from "./draw.ts";
 import { Node2D } from "./node.ts";
+import { viewIn } from "./place.ts";
 
 export interface TileLayerOptions {
   cols: number;
@@ -12,8 +13,7 @@ export interface TileLayerOptions {
 
 /**
  * Draws a grid of sprites, culled to the visible view. Tiles are anchored at their
- * top-left corner regardless of the sprite's origin. Assumes the layer is not rotated
- * or scaled relative to its layer root.
+ * top-left corner regardless of the sprite's origin.
  */
 export class TileLayer extends Node2D {
   cols: number;
@@ -42,12 +42,11 @@ export class TileLayer extends Node2D {
   }
 
   override render(ctx: DrawContext): void {
-    const v = ctx.view;
-    const [ox, oy] = this.positionIn(this.scene?.world ?? this);
-    const c0 = Math.max(0, Math.floor((v.x - ox) / this.tileW) - this.overscan);
-    const c1 = Math.min(this.cols - 1, Math.ceil((v.x + v.w - ox) / this.tileW) + this.overscan);
-    const r0 = Math.max(0, Math.floor((v.y - oy) / this.tileH) - this.overscan);
-    const r1 = Math.min(this.rows - 1, Math.ceil((v.y + v.h - oy) / this.tileH) + this.overscan);
+    const v = viewIn(ctx, this, this.scene?.world ?? this);
+    const c0 = Math.max(0, Math.floor(v.x / this.tileW) - this.overscan);
+    const c1 = Math.min(this.cols - 1, Math.ceil((v.x + v.w) / this.tileW) + this.overscan);
+    const r0 = Math.max(0, Math.floor(v.y / this.tileH) - this.overscan);
+    const r1 = Math.min(this.rows - 1, Math.ceil((v.y + v.h) / this.tileH) + this.overscan);
     const prevCull = ctx.cull;
     ctx.cull = false;
     for (let r = r0; r <= r1; r++) {

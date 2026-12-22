@@ -138,6 +138,8 @@ export class AnimationPlayer3D extends Node3D {
   clip: AnimationClip3D | null = null;
   onFinished: (() => void) | null = null;
   private fade?: { elapsed: number; duration: number; blend: (t: number) => void };
+  /** The clip has ended but its crossfade has not (a held pose, or a clip shorter than the fade). */
+  private settling = false;
   /** Capture the current pose, including any interrupted blend. */
   transition(clip: AnimationClip3D, duration = 0.22, loop = true) {
     if (!Number.isFinite(duration) || duration < 0) throw RangeError("Invalid transition duration");
@@ -165,6 +167,7 @@ export class AnimationPlayer3D extends Node3D {
   }
   play(clip: AnimationClip3D, loop = true): void {
     this.fade = undefined;
+    this.settling = false;
     this.clip = clip;
     this.time = 0;
     this.loop = loop;
@@ -173,9 +176,10 @@ export class AnimationPlayer3D extends Node3D {
   }
   override update(dt: number): void {
     const c = this.clip;
-    if (!c || !this.playing) return;
+    if (!c || !(this.playing || this.settling)) return;
     if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(this.speed) || this.speed < 0)
       throw new RangeError("Invalid animation step");
+    const ended = !this.playing;
     this.time += dt * this.speed;
     if (this.loop && c.duration > 0) this.time %= c.duration;
     else if (this.time >= c.duration) {
@@ -186,12 +190,14 @@ export class AnimationPlayer3D extends Node3D {
     if (this.fade) {
       const f = this.fade;
       f.elapsed += dt;
-      if (f.elapsed >= f.duration || !this.playing) this.fade = undefined;
+      if (f.elapsed >= f.duration) this.fade = undefined;
       else f.blend(f.elapsed / f.duration);
     }
-    if (!this.playing) this.onFinished?.();
+    this.settling = !this.playing && !!this.fade;
+    if (!this.playing && !ended) this.onFinished?.();
   }
 }
+const identity = mat4Identity();
 /** Four influences per vertex. WebGL2 consumes changed palette rows, CPU hosts receive deformed vertices. */
 export class Skin3D {
   private readonly inverse = mat4Identity();
@@ -200,6 +206,8 @@ export class Skin3D {
   private readonly basePositions: Float32Array;
   private readonly baseNormals: Float32Array;
   private readonly matrices: Mat4[];
+  /** Index of each joint's parent when it comes earlier in the list, else -1. */
+  private readonly parents: number[];
   private readonly normals: Mat4[];
   constructor(
     readonly mesh: Mesh3D,
@@ -230,6 +238,12 @@ export class Skin3D {
     mesh.geometry.skin = { indices, weights, palette: new Float32Array(joints.length * 32), enabled: false, revision: 0 };
     mesh.frustumCulled = false;
     this.matrices = joints.map(() => mat4Identity());
+    const at = new Map<unknown, number>();
+    this.parents = joints.map((joint, i) => {
+      const parent = at.get(joint.parent) ?? -1;
+      at.set(joint, i);
+      return parent;
+    });
     this.normals = joints.map(() => mat4Identity());
   }
   setBindPose(g: Geometry3D) {
@@ -239,13 +253,17 @@ export class Skin3D {
   }
   update(gpu = false): void {
     const inv = this.inverse;
-    if (!mat4Invert(inv, this.mesh.updateWorldMatrix(), this.scratch)) throw new Error("Singular skin transform");
+    // Scaled to nothing (a pop-in tween, say): there is nothing to draw or deform this frame.
+    if (!mat4Invert(inv, this.mesh.updateWorldMatrix(), this.scratch)) return;
     const skin = this.mesh.geometry.skin!;
     const useGPU = gpu && this.joints.length <= 2048;
     let first = this.joints.length, end = 0;
     for (let i = 0; i < this.joints.length; i++) {
       const m = this.matrices[i];
-      mat4Multiply(this.combined, this.joints[i].updateWorldMatrix(), this.inverseBind[i]);
+      const joint = this.joints[i],
+        parent = this.joints[this.parents[i]];
+      const world = joint.updateWorldMatrix(parent && joint.parent === parent ? parent.worldMatrix : undefined);
+      mat4Multiply(this.combined, world, this.inverseBind[i]);
       mat4Multiply(m, inv, this.combined);
       const offset = i * 32;
       if (useGPU && skin.enabled) {
@@ -253,7 +271,8 @@ export class Skin3D {
         while (c < 16 && skin.palette[offset+c] === m[c]) c++;
         if (c === 16) continue;
       }
-      if (!mat4Invert(this.normals[i], m, this.scratch)) throw new Error("Singular joint transform");
+      // A joint scaled to zero hides its vertices, whose normals then no longer matter.
+      if (!mat4Invert(this.normals[i], m, this.scratch)) this.normals[i].set(identity);
       if (useGPU) {
         first = Math.min(first, i);
         end = i+1;

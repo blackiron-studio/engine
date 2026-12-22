@@ -92,6 +92,7 @@ export class Native3DEncoder {
       shadow: boolean; viewmodel: boolean; depth: number; instances?: number[];
     };
     const meshes: Entry[] = [];
+    const view = frame.camera.viewMatrix;
     let previous: (typeof frame.meshes)[number] | undefined;
     for (const mesh of frame.meshes) {
       const viewmodel = mesh.renderLayer === "viewmodel";
@@ -244,7 +245,11 @@ export class Native3DEncoder {
         blend,
         shadow: mesh.castShadow && !blend && !viewmodel,
         viewmodel,
-        depth: Math.hypot(mm[12] - eye.x, mm[13] - eye.y, mm[14] - eye.z),
+        // Parallel views order see-through meshes along the view direction, like the WebGL stage.
+        depth:
+          frame.camera.projection === "orthographic"
+            ? -(mm[12] * view[2] + mm[13] * view[6] + mm[14] * view[10])
+            : Math.hypot(mm[12] - eye.x, mm[13] - eye.y, mm[14] - eye.z),
       });
     }
     for (const g of this.geometryVersions.keys())

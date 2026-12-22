@@ -39,6 +39,11 @@ export interface ServeOptions {
   title?: string;
 }
 
+/** Files that change without the game changing: build output, and Git's own bookkeeping. */
+export function ignoredChange(name: string): boolean {
+  return /(^|\/)(node_modules|dist|atlas|screenshots|\.blackiron|\.git)(\/|$)/.test(name) || name.endsWith(".DS_Store");
+}
+
 interface Live {
   entry: ServeEntry;
   cached: Promise<{ js: string }> | null;
@@ -82,7 +87,7 @@ export async function serve(entries: ServeEntry[], opts: ServeOptions): Promise<
   let timer: ReturnType<typeof setTimeout> | null = null;
   const invalidate = (targets: Live[]) => (_: unknown, filename: string | Buffer | null) => {
     const name = String(filename ?? "");
-    if (/(^|\/)(node_modules|dist|atlas|screenshots|\.blackiron)(\/|$)/.test(name)) return;
+    if (ignoredChange(name)) return;
     for (const l of targets) l.cached = null;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
@@ -161,6 +166,9 @@ export async function serve(entries: ServeEntry[], opts: ServeOptions): Promise<
         return new Response(encodePNG(atlas.width, atlas.height, atlas.data), { headers: { "content-type": MIME[".png"] } });
       }
       if (req.method === "POST" && sub === "/dev/screenshot") {
+        // Browsers name the page a POST comes from; any site the developer visits could send one.
+        const origin = req.headers.get("origin");
+        if (origin !== null && origin !== url.origin) return new Response("Same-origin screenshots required", { status: 403 });
         const name = (url.searchParams.get("name") ?? "shot").replace(/[^a-z0-9_-]/gi, "");
         const dataUrl = await req.text();
         const base64 = dataUrl.split(",")[1] ?? dataUrl;

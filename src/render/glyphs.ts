@@ -26,6 +26,9 @@ interface FontInfo {
   descent: number;
 }
 
+/** Measured strings kept before starting over; counters and timers make new ones all the time. */
+const MAX_SIZES = 2048;
+
 export class GlyphCache {
   readonly canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -33,6 +36,9 @@ export class GlyphCache {
   readonly dirtyPages = new Set<number>();
   private glyphs = new Map<string, Glyph>();
   private fonts = new Map<string, FontInfo>();
+  /** Sizes of strings already measured, by font: the same labels are measured every frame. */
+  private sizes = new Map<string, Map<string, TextSize>>();
+  private sizeCount = 0;
   private shelfX = 1;
   private shelfY = 1;
   private shelfH = 0;
@@ -63,7 +69,18 @@ export class GlyphCache {
     this.reset();
   }
 
-  private reset(): void {
+  /**
+   * Start over once the page budget is used up. Call between frames, when no queued draw points
+   * at a page; the glyphs still in use are drawn again as they come up.
+   */
+  recycle(): void {
+    if (this.pages.length >= this.maxPages && this.maxPages > 1) this.reset();
+  }
+
+  /** Forget every glyph and measurement: the fonts behind them changed. */
+  reset(): void {
+    this.sizes.clear();
+    this.sizeCount = 0;
     this.pages.length = 1;
     this.ctx = this.canvas.getContext("2d") as CanvasRenderingContext2D;
     this.dirtyPages.clear();
@@ -173,11 +190,22 @@ export class GlyphCache {
 
   measure(text: string, f: FontSpec): TextSize {
     const info = this.font(f);
+    let known = this.sizes.get(info.css);
+    const hit = known?.get(text);
+    if (hit) return hit;
     this.ctx.font = info.css;
     let width = 0;
     for (const line of text.split("\n")) width = Math.max(width, this.ctx.measureText(line).width);
     const lines = text.split("\n").length;
-    return { width: width / this.pixelRatio, height: ((info.ascent + info.descent) * lines) / this.pixelRatio, ascent: info.ascent / this.pixelRatio };
+    const size = { width: width / this.pixelRatio, height: ((info.ascent + info.descent) * lines) / this.pixelRatio, ascent: info.ascent / this.pixelRatio };
+    if (++this.sizeCount > MAX_SIZES) {
+      this.sizes.clear();
+      this.sizeCount = 1;
+      known = undefined;
+    }
+    if (!known) this.sizes.set(info.css, (known = new Map()));
+    known.set(text, size);
+    return size;
   }
 }
 

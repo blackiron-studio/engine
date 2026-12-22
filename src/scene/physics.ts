@@ -18,6 +18,9 @@ export interface PhysicsNodeOptions extends Omit<BodyOptions, "x" | "y" | "rotat
   sensor?: boolean;
 }
 
+/** The areas each body is inside, so a body that goes away can be taken out of them. */
+const areasOf = new WeakMap<PhysicsBody2D, Set<Area2D>>();
+
 /** A node backed by a body in the physics world. */
 export class PhysicsBody2D extends Node2D {
   body = -1;
@@ -78,6 +81,8 @@ export class PhysicsBody2D extends Node2D {
   }
 
   detach(): void {
+    for (const area of areasOf.get(this) ?? []) area._forget(this);
+    areasOf.delete(this);
     if (this.physicsWorld && this.body >= 0) {
       for (const c of this.colliders) this.physicsWorld.owners.delete(c);
       this.physicsWorld.nodes.delete(this.body);
@@ -171,6 +176,7 @@ export class PhysicsBody2D extends Node2D {
 
   /** Move the body somewhere else, clearing any physics momentum. */
   teleport(x: number, y: number, rotation = this.rotation): void {
+    this.resetInterpolation();
     this.x = x;
     this.y = y;
     this.rotation = rotation;
@@ -214,12 +220,29 @@ export class Area2D extends PhysicsBody2D {
     super({ ...options, sensor: true }, x, y, options.kind ?? "static");
     this.onCollide = (other) => {
       this.inside.add(other);
+      if (other) {
+        const areas = areasOf.get(other) ?? new Set();
+        areasOf.set(other, areas.add(this));
+      }
       this.onEnter?.(other);
     };
     this.onSeparate = (other) => {
-      this.inside.delete(other);
+      if (other) this._forget(other);
+      else this.inside.delete(null);
       this.onExit?.(other);
     };
+  }
+
+  /** @internal The body left, or went away while inside. */
+  _forget(body: PhysicsBody2D): void {
+    this.inside.delete(body);
+    areasOf.get(body)?.delete(this);
+  }
+
+  override detach(): void {
+    for (const b of [...this.inside]) if (b) this._forget(b);
+    this.inside.clear();
+    super.detach();
   }
 
   /** Bodies currently overlapping. */

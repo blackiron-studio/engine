@@ -28,6 +28,7 @@ export class Pointer {
   private activeId: number | null = null;
   private routingPressed = false;
   private routingReleased = false;
+  private cancelled = false;
 
   handleMove(x: number, y: number, type: Pointer["type"] = "mouse", id = 0): void {
     if (this.activeId === null || this.activeId === id) {
@@ -48,6 +49,8 @@ export class Pointer {
     this.type = type;
     this.inside = true;
     if (this.down && this.activeId !== null && this.activeId !== id) return;
+    // A new press in the same frame as a cancelled one must not inherit its release.
+    if (this.cancelled) this.routingReleased = false;
     this.activeId = id;
     this.x = x;
     this.y = y;
@@ -69,6 +72,12 @@ export class Pointer {
     this.activeId = null;
   }
 
+  /** The system took this contact away (a notification, a gesture): released, but not a click. */
+  handleCancel(id = 0): void {
+    if (this.down && (this.activeId === null || this.activeId === id)) this.cancelled = true;
+    this.handleUp(this.x, this.y, id);
+  }
+
   handleLeave(): void {
     this.inside = false;
   }
@@ -79,10 +88,17 @@ export class Pointer {
 
   /** Force-release, for focus loss. */
   cancel(): void {
-    if (this.down) this.justReleased = this.routingReleased = true;
+    if (this.down) this.justReleased = this.routingReleased = this.cancelled = true;
     this.down = false;
     this.activeId = null;
     this.touches.clear();
+  }
+
+  /** @internal Whether the press was cancelled since the last frame. */
+  consumeCancel(): boolean {
+    const was = this.cancelled;
+    this.cancelled = false;
+    return was;
   }
 
   endFrame(): void {

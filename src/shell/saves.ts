@@ -46,8 +46,30 @@ export class SaveSlots<T> {
     for (let i = 0; i < this.count; i++) {
       this.stores.push(createStore<T>({ key: `${opts.key}.slot${i}`, version: opts.version, initial: opts.initial, migrate: opts.migrate, validate: opts.validate, backend: opts.backend }));
     }
-    this.index = createStore<IndexData>({ key: `${opts.key}.slots`, version: 1, initial: () => ({ current: 0, slots: {} }), backend: opts.backend });
+    this.index = createStore<IndexData>({ key: `${opts.key}.slots`, version: 1, initial: () => ({ current: 0, slots: {} }), validate: (d) => { const s = (d as IndexData | null)?.slots; return typeof s === "object" && s !== null && !Array.isArray(s); }, backend: opts.backend });
     this.meta = this.index.load();
+    this.recover();
+    this.meta.current = this.clamp(this.meta.current);
+  }
+
+  /** A game may have shipped more slots before, and the saved number may be damaged. */
+  private clamp(i: number): number {
+    return Number.isInteger(i) ? Math.max(0, Math.min(this.count - 1, i)) : 0;
+  }
+
+  /** List saves whose index entry was lost: a damaged index, or a full disk that took the save but not the index. */
+  private recover(): void {
+    const found: { i: number; at: number; data: T }[] = [];
+    this.stores.forEach((store, i) => {
+      if (this.has(i) || !store.has()) return;
+      const { data, status } = store.loadResult();
+      if (status === "loaded" || status === "migrated") found.push({ i, at: store.savedAt()?.getTime() || 0, data });
+    });
+    for (const { i, at, data } of found.sort((a, b) => a.at - b.at)) {
+      this.meta.seq = (this.meta.seq ?? 0) + 1;
+      this.meta.slots[String(i)] = { summary: this.summarize(data), savedAt: at, seq: this.meta.seq };
+      this.meta.current = i;
+    }
   }
 
   /** The slot `autosave` writes; `load` sets it. */
@@ -56,7 +78,7 @@ export class SaveSlots<T> {
   }
 
   set current(i: number) {
-    this.meta.current = Math.max(0, Math.min(this.count - 1, i));
+    this.meta.current = this.clamp(i);
     this.index.save(this.meta);
   }
 
@@ -78,6 +100,7 @@ export class SaveSlots<T> {
     let best = -1;
     let at = -1;
     for (const [k, m] of Object.entries(this.meta.slots)) {
+      if (Number(k) >= this.count) continue;
       const order = m.seq ?? m.savedAt;
       if (order > at) {
         at = order;

@@ -11,6 +11,7 @@ import { Tweens } from "../core/tween.ts";
 import { type Mat, type PostSettings, defaultPost, matIdentity } from "../render/types.ts";
 import { Camera2D } from "./camera.ts";
 import type { DrawContext } from "./draw.ts";
+import { drawnFrame } from "./interpolate.ts";
 import { Node, Node2D } from "./node.ts";
 import { Control, type PointerSnapshot, routePointer } from "./ui.ts";
 
@@ -38,6 +39,9 @@ class FitBackdrop extends Node2D {
     ctx.rect(-16000, -16000, 32000, 32000, this.ink, this.opacity);
   }
 }
+
+/** Scenes whose world, not a control, took the current press; kept here so no name is added to Scene. */
+const worldPress = new WeakSet<Scene>();
 
 /** A tap target a game draws itself, in `ui` units; see `Scene.reportTarget`. */
 export interface ReportedTarget {
@@ -286,7 +290,9 @@ export class Scene extends Node {
   onAction(_name: string, _pressed: boolean): void {}
   /** Raw key codes before the action map sees them; return true to consume. Text inputs use this. */
   onKey(code: string, down: boolean): boolean {
-    return this.activeInput?.key(code, down) ?? false;
+    const took = this.activeInput?.key(code, down) ?? false;
+    // Releases always go on to the action map, so a key held when a field took focus is not stuck down.
+    return down && took;
   }
   /** Typed characters, delivered while a text input has focus. */
   onText(text: string): void {
@@ -320,7 +326,11 @@ export class Scene extends Node {
     this.isStarted = false;
     this.enterTree(this);
     this.readyTree();
+    // `ready` may have moved on to another scene already.
+    if (this._app !== app) return;
     this.isStarted = true;
+    // Nodes that `ready` hooks added to a branch already walked.
+    this.readyTree();
   }
 
   /** @internal */
@@ -385,16 +395,22 @@ export class Scene extends Node {
     this.camera.update(dt);
   }
 
+  /** @internal */
+  override _trackStep(step: number, end: boolean): void {
+    this.camera._trackStep(step, end);
+    super._trackStep(step, end);
+  }
+
   override drawTree(ctx: DrawContext): void {
-    this.reportedCount = 0;
+    if (!drawnFrame.on) return drawScene(this, ctx);
+    this.camera._drawBetween(() => drawScene(this, ctx));
+    // For game code, the matrix goes with the real camera like everything else.
     this.camera.matrix(this.cameraMatrix);
-    ctx.beginPass("world");
-    ctx.beginLayer(this.cameraMatrix, this.camera.visibleRect(), true, this.camera.projectionMatrix());
-    this.world.drawTree(ctx);
-    ctx.beginPass("overlay");
-    ctx.beginLayer([1, 0, 0, 1, 0, 0], this.screenRect, true);
-    for (const c of this.children) if (c !== this.world && c !== this.ui) c.drawTree(ctx);
-    this.ui.drawTree(ctx);
+  }
+
+  /** @internal */
+  _startReport(): void {
+    this.reportedCount = 0;
   }
 
   /** @internal Called by the App once per frame after input is sampled. */
@@ -402,9 +418,15 @@ export class Scene extends Node {
     this.hoveredControl = routePointer(this.ui, p, this.controls());
     if (p.justPressed && this.activeInput && (this.hoveredControl as unknown) !== this.activeInput) this.activeInput.blur();
     if (!this.hoveredControl) {
-      if (p.justPressed) this.onPointerDown(p.x, p.y);
+      if (p.justPressed) {
+        worldPress.add(this);
+        this.onPointerDown(p.x, p.y);
+      }
       if (p.justReleased) this.onPointerUp(p.x, p.y);
-    }
+    } else if (p.justPressed) worldPress.delete(this);
+    // A press the world took ends in the world, even when it is let go over a control.
+    else if (p.justReleased && worldPress.has(this)) this.onPointerUp(p.x, p.y);
+    if (p.justReleased) worldPress.delete(this);
     this.onPointerMove(p.x, p.y);
   }
 
@@ -429,4 +451,16 @@ export class Scene extends Node {
   worldToScreen(wx: number, wy: number): [number, number] {
     return this.camera.worldToScreen(wx, wy);
   }
+}
+
+function drawScene(scene: Scene, ctx: DrawContext): void {
+  scene._startReport();
+  scene.camera.matrix(scene.cameraMatrix);
+  ctx.beginPass("world");
+  ctx.beginLayer(scene.cameraMatrix, scene.camera.visibleRect(), true, scene.camera.projectionMatrix());
+  scene.world.drawTree(ctx);
+  ctx.beginPass("overlay");
+  ctx.beginLayer([1, 0, 0, 1, 0, 0], scene.screenRect, true);
+  for (const c of scene.children) if (c !== scene.world && c !== scene.ui) c.drawTree(ctx);
+  scene.ui.drawTree(ctx);
 }

@@ -7,6 +7,11 @@ import { slug } from "../project.ts";
 const TEMPLATES_DIR = resolve(import.meta.dir, "..", "..", "templates");
 const ENGINE_ROOT = resolve(import.meta.dir, "..", "..");
 
+/** Whether a template's file (relative to the template) belongs in a new project. */
+export function templateFile(path: string): boolean {
+  return !/(^|[\\/])(node_modules|dist|atlas|screenshots|\.blackiron|\.kiln)([\\/]|$)/.test(path);
+}
+
 export interface TemplateInfo {
   name: string;
   description: string;
@@ -48,10 +53,8 @@ export async function scaffold(args: Args): Promise<void> {
   }
   const dest = resolve(process.cwd(), target);
   if (existsSync(dest)) throw new Error(`${dest} already exists`);
-  await cp(join(TEMPLATES_DIR, template), dest, {
-    recursive: true,
-    filter: (src) => !/\/(node_modules|dist|atlas|screenshots|\.blackiron|\.kiln)(\/|$)/.test(src),
-  });
+  const from = join(TEMPLATES_DIR, template);
+  await cp(from, dest, { recursive: true, filter: (src) => templateFile(relative(from, src)) });
 
   const name = slug(target.split("/").pop() ?? target);
   const title = name.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");

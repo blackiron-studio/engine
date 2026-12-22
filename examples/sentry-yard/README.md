@@ -20,7 +20,7 @@ and aiming modules in one small game.
 | Weapons | 1 rifle, 2 shotgun, Q swap | Y or RB |
 | Restart / pause | T / Esc | Select / Start |
 
-Sentries sweep a cone, shown as a tint on the ground. Step into the cone where they can see
+Sentries sweep a cone of light across the ground: amber while they search, red once they see you. Step into the cone where they can see
 you and they turn and fire slow bolts at you. Low cover stops the bolts. You see only what
 your operative sees, and the yard you have explored stays dimmed on the map. To hit a turret
 up on a pad, aim at the pad, not at the floor in front of it. The reticle snaps up onto the
@@ -31,7 +31,9 @@ title, and Continue resumes from that save.
 
 | Engine piece | Where in the game |
 |---|---|
-| `FogOfWar`, `visibilityField` (core) | The player's sight and explored yard; each sentry's cone |
+| `FogOfWar`, `visibilityField` (core) | The player's sight and explored yard, drawn as one smooth veil over the light |
+| `LightLayer`, `Light2D`, normal maps | A baked map of the floodlights' pools, sight cones as real light, and lamps, shots and fires that shade every wall and figure |
+| `ctx.mesh` | The fog, each sentry's cone and the operative's lamp: soft fans and veils, one draw each |
 | `canSee` with heights | Sentries see over crates but not over brick walls; pads lift their eyes |
 | `CombatWorld2D`, `Health`, `gridWalls` | Teams, armour, knockback, hits stopped by tiles of any height |
 | `Weapon2D`, `hitscanShot` | Rifle (automatic, bloom) and shotgun (8 pellets, knockback) |
@@ -42,9 +44,9 @@ title, and Continue resumes from that save.
 | `Thrown2D`, `predictThrow`, `launchVelocity` | The grenade arc drawn while aiming is the path it takes |
 | `Beams` | Rifle and shotgun tracers that travel from the barrel to the hit |
 | `SpritePool` `align` and `stretch`, `Trails` | Sentry bolts and sparks point where they fly; bolts leave a red trail |
-| `LightPool` | Muzzle and explosion flashes; each bolt carries a moving glow |
+| `LightPool` | Muzzle and explosion flashes; bolts, fires and the sentries' eyes carry a moving glow |
 | `Decals`, `IsoTileMap.surfaceAt` | Bullet holes and scorch on wall faces, crates and the ground; a broken tile takes its marks |
-| `defineDirections`, `Heading`, `AnimatedSprite` turning | The operative and sentries turn through their eight painted views, with a short blend at each change |
+| `defineDirections`, `Heading`, `AnimatedSprite` turning | The operative turns through 16 views and the sentries through 32, with a short blend at each change; the legs walk the way the body moves while the torso aims |
 | `definePoints`, `pointInWorld` | The muzzle flash and tracer leave the painted barrel of whichever view is showing |
 
 `src/yard.ts` is the whole game rule set with no rendering. It runs headless in
@@ -54,13 +56,29 @@ simulation never loads the art.
 
 ## Art
 
-Every sprite is painted in code in `src/art.ts`. That covers the slabs, walls, crates,
-barrels, the eight-way sentries and operative, and the effects, including the spark and bolt
-streaks, the bullet hole and the scorch mark. Nothing is imported, and there is no generated art.
+Everything is made in code when the atlas bakes. There are no image files and no generated art.
+
+- `src/art/kit.ts` is a small model renderer. Soldiers, turrets, walls, crates and buildings are
+  built from balls, limbs, cylinders and chamfered blocks in ground units. It shades them through
+  the game's isometric view with occlusion, a cast shadow, worn edges and metal, and writes a
+  normal map from the same surfaces so the scene's lights shade them as it plays.
+- `src/art/soldier.ts`, `turret.ts` and `world.ts` hold the models.
+- `src/art/ground.ts` paints the yard's floor as one picture cut into chunks, so no slab repeats.
+  Puddles are transparent: mirrored walls, lamps and figures drawn under the floor show through
+  as reflections. It also paints the land outside and traces the floodlights' light map.
+- `src/art/fx.ts` computes fire, smoke, marks, rain and the HUD's icons.
+- `src/art/layout.ts` says where the scenery stands, for both the painting and the scenes.
+
+`src/scenes/set.ts` builds the stage that the title and the game share, `actors.ts` the figures,
+`effects.ts` the shots and blasts, and `hud.ts` the interface. With reduced motion on, the rain
+thins out, the camera stops leaning and drifting, and shock rings, steam and flicker are off.
+
+`blackiron build` bakes the atlas once (4088 pixels wide, about 10 MB packed). `dev` paints it at
+each load, which takes a few seconds.
 
 ## Validation
 
-`bun test` here runs 19 tests:
+`bun test` here runs 29 tests:
 
 - The simulation: spotting, cover, barrel chains, raised targets, grenade prediction, saves.
 - The scenes headless: the art, the title, retiling, the grenade arc, fog writes, the end card.
@@ -71,5 +89,4 @@ streaks, the bullet hole and the scorch mark. Nothing is imported, and there is 
 
 ## Not included
 
-There is one yard and one enemy type. Sentries do not move, flank or hear you; perception,
-AI movement and an encounter director are the next engine batch. There are no touch controls.
+There is one yard and one enemy type. Sentries do not move, flank or hear you.

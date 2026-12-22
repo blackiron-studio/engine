@@ -3,40 +3,10 @@
 // and ember accents. This module only defines art, so `blackiron atlas` can import it
 // headlessly to export PNGs.
 
+import { FOLIAGE, TAU, blade, crown, h01, leaf, lumpy, mix, polyline, rgb, shadeInside, ss, type RGB } from "./brush.ts";
+import { paintPlaces } from "./art-places.ts";
 import { BUTTON_SKINS, GROUND_GRID, GROUND_TILE } from "./look.ts";
 import { defineAnimation, defineRig, defineSprite, defineSpriteSet, defineVariants, linear, noise, path, pen, radial, type Painter, type Path, type Pen } from "@blackiron-studio/engine/art";
-
-type RGB = [number, number, number];
-const TAU = Math.PI * 2;
-const rgb = (hex: string): RGB => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
-const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const h01 = noise.hash01;
-const ss = noise.smoothstep;
-
-/** A lumpy closed blob: leaves, clumps, stones. */
-function lumpy(cx: number, cy: number, rx: number, ry: number, n: number, seed: number, amount = 0.18): Path {
-  const pts: [number, number][] = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * TAU + (h01(i, seed, 3) - 0.5) * 0.4;
-    const k = 1 + (h01(i, seed, 5) - 0.5) * 2 * amount;
-    pts.push([cx + Math.cos(a) * rx * k, cy + Math.sin(a) * ry * k]);
-  }
-  return path().smoothPolygon(pts);
-}
-
-/** Run `fn` on texels that already have paint, in logical units; return [r,g,b,a] or null. */
-function shadeInside(p: Painter, fn: (x: number, y: number) => readonly [number, number, number, number] | null, mode: "normal" | "multiply" | "screen" | "overlay" | "soft-light" = "normal"): void {
-  const d = p.data;
-  const k = 1 / p.density;
-  p.shade((x, y) => (d[(y * p.width + x) * 4 + 3] === 0 ? null : fn((x + 0.5) * k, (y + 0.5) * k)), { mode });
-}
-
-/** A small leaf, a dab of paint, rotated. */
-function leaf(v: Pen, x: number, y: number, len: number, wid: number, a: number, paint: string, opacity = 1): void {
-  v.save().translate(x, y).rotate(a);
-  v.fill(path().moveTo(-len, 0).quadTo(0, -wid * 1.6, len, 0).quadTo(0, wid * 1.6, -len, 0).close(), paint, { opacity });
-  v.restore();
-}
 
 // --- Palette --------------------------------------------------------------------------
 
@@ -45,22 +15,6 @@ const GROUND_MOSS = rgb("#3d6a4e");
 const GROUND_LIGHT = rgb("#6a9a62");
 const GROUND_SOIL = rgb("#4a4434");
 const GROUND_LITTER = rgb("#6e5a3a");
-
-interface Foliage {
-  deep: string;
-  dark: string;
-  mid: string;
-  light: string;
-  tip: string;
-  rim: string;
-}
-
-const FOLIAGE: Foliage[] = [
-  { deep: "#0b1f22", dark: "#143633", mid: "#23574a", light: "#3f8462", tip: "#7cbf8a", rim: "#b8f0c8" },
-  { deep: "#0b1f24", dark: "#15363a", mid: "#245a52", light: "#3e8a6c", tip: "#7cc4a0", rim: "#b8f0e0" },
-  { deep: "#0d2020", dark: "#173a2f", mid: "#2b5e40", light: "#4c8a52", tip: "#8fc282", rim: "#d0f0b0" },
-  { deep: "#0c1d22", dark: "#173638", mid: "#2a544c", light: "#47806a", tip: "#8cbca0", rim: "#c8eee0" },
-];
 
 // --- Ground -------------------------------------------------------------------------------
 
@@ -93,7 +47,7 @@ export const GROUND = defineVariants("wh.ground", GROUND_GRID * GROUND_GRID, { w
 });
 
 /** Soft ground patches that break up the tiling: dark moss hollows, lit moss, leaf litter. */
-export const PATCHES = defineVariants("wh.patch", 6, { w: 200, h: 130, density: 0.5 }, (p, { index }) => {
+export const PATCHES = defineVariants("wh.patch", 6, { w: 200, h: 130, density: 0.5, smooth: true }, (p, { index }) => {
   const tones = ["#0f2526", "#0f2526", "#3f6e50", "#3f6e50", "#3e3426", "#2a3a2c"];
   const c = rgb(tones[index]);
   const alpha = [0.55, 0.55, 0.3, 0.3, 0.45, 0.4][index];
@@ -110,7 +64,7 @@ export const PATCHES = defineVariants("wh.patch", 6, { w: 200, h: 130, density: 
 });
 
 /** Path stamps laid along the trail: a worn, darker edge, then packed earth on top. */
-export const PATH_EDGE = defineVariants("wh.path.edge", 3, { w: 84, h: 64, density: 0.75 }, (p, { index }) => {
+export const PATH_EDGE = defineVariants("wh.path.edge", 3, { w: 84, h: 64, density: 0.75, smooth: true }, (p, { index }) => {
   p.shade((x, y, u, v) => {
     const dx = (u - 0.5) * 2;
     const dy = (v - 0.5) * 2;
@@ -122,25 +76,19 @@ export const PATH_EDGE = defineVariants("wh.path.edge", 3, { w: 84, h: 64, densi
   });
 });
 
-export const PATH_DIRT = defineVariants("wh.path.dirt", 4, { w: 64, h: 50, density: 1.25 }, (p, { index }) => {
-  const dark = rgb("#776650");
-  const lite = rgb("#b09a76");
-  const pale = rgb("#d4c29c");
+export const PATH_DIRT = defineVariants("wh.path.dirt", 4, { w: 64, h: 50, density: 1.75 }, (p, { index }) => {
+  const dark = rgb("#8a7258"), lite = rgb("#b3946c"), stone = rgb("#c9bea2");
   p.shade((x, y, u, v) => {
-    const lx = u * 64;
-    const ly = v * 50;
-    const dx = (u - 0.5) * 2;
-    const dy = (v - 0.5) * 2;
-    const n = noise.fbm(u * 3.5, v * 3, { seed: 80 + index, octaves: 4 });
-    const r = Math.hypot(dx, dy) + n * 0.4;
-    const a = ss(0.95, 0.4, r);
+    const lx = u * 64, ly = v * 50;
+    const r = Math.hypot(u - 0.5, v - 0.5) * 2 + noise.fbm(u * 4, v * 3.4, { seed: 80 + index, octaves: 3 }) * 0.3;
+    const a = ss(0.86, 0.6, r);
     if (a <= 0.004) return null;
-    const t = noise.fbm(lx / 9, ly / 9, { seed: 90 + index, octaves: 3 });
-    const grit = noise.worley(lx / 2.2, ly / 2.2, 95 + index);
-    let c = mix(dark, lite, ss(-0.5, 0.45, t));
-    c = mix(c, pale, ss(0.25, 0.7, t) * 0.5);
-    const g = 0.88 + (1 - Math.min(1, grit.f1)) * 0.16 + (grit.id - 0.5) * 0.06;
-    return [c[0] * g, c[1] * g, c[2] * g, a * 0.9 * 255];
+    // Trodden earth with flat stones worn into it, and a fine grit over both.
+    let c = mix(dark, lite, ss(-0.5, 0.5, noise.fbm(lx / 16, ly / 12, { seed: 90 + index, octaves: 2 })));
+    const cell = noise.worley(lx / 8.5, ly / 6, 95 + index);
+    if (cell.id > 0.66) c = mix(c, mix(stone, dark, cell.f1 * 0.9), ss(0.05, 0.16, cell.f2 - cell.f1) * 0.75);
+    const g = 0.95 + (h01(x, y, 97) - 0.5) * 0.14 - (cell.id > 0.66 ? ss(0.16, 0.05, cell.f2 - cell.f1) * 0.2 : 0);
+    return [c[0] * g, c[1] * g, c[2] * g, a * 255];
   });
 });
 
@@ -157,11 +105,11 @@ export const PEBBLES = defineVariants("wh.pebbles", 3, { w: 26, h: 16, density: 
 });
 
 /** Contact and canopy shadows: soft, cool, never black. */
-export const SHADOW = defineSprite("wh.shadow.soft", { w: 64, h: 32, density: 0.75 }, (p) => {
+export const SHADOW = defineSprite("wh.shadow.soft", { w: 64, h: 32, density: 0.75, smooth: true }, (p) => {
   pen(p).ellipse(32, 16, 31, 15, radial(32, 16, 31, [[0, "#06121acc"], [0.55, "#06121a88"], [1, "#06121a00"]], 15));
 });
 
-export const CANOPY = defineVariants("wh.shadow.canopy", 2, { w: 220, h: 120, density: 0.4 }, (p, { index }) => {
+export const CANOPY = defineVariants("wh.shadow.canopy", 2, { w: 220, h: 120, density: 0.4, smooth: true }, (p, { index }) => {
   p.shade((x, y, u, v) => {
     const dx = (u - 0.5) * 2;
     const dy = (v - 0.5) * 2;
@@ -177,19 +125,6 @@ export const CANOPY = defineVariants("wh.shadow.canopy", 2, { w: 220, h: 120, de
 });
 
 // --- Undergrowth ---------------------------------------------------------------------------
-
-function blade(v: Pen, x: number, y: number, h: number, lean: number, w: number, base: string, tip: string): void {
-  const tx = x + lean;
-  const ty = y - h;
-  v.fill(
-    path()
-      .moveTo(x - w, y)
-      .quadTo(x - w * 0.5 + lean * 0.4, y - h * 0.55, tx, ty)
-      .quadTo(x + w * 0.6 + lean * 0.45, y - h * 0.5, x + w, y)
-      .close(),
-    linear(x, y, tx, ty, [[0, base], [1, tip]]),
-  );
-}
 
 export const TUFTS = defineVariants("tuft", 5, { w: 34, h: 26, origin: [0.5, 0.9], density: 2 }, (p, { rng, index }) => {
   const v = pen(p);
@@ -245,138 +180,6 @@ export const FERNS = defineVariants("fern", 2, { w: 56, h: 38, origin: [0.5, 0.8
   }
   p.bevel({ size: 1, strength: 0.35, highlight: pal.rim, shadow: "#020a10" });
   p.dropShadow({ dx: 0.6, dy: 1, blur: 1, color: "#030a0e", opacity: 0.5 });
-});
-
-function polyline(pts: ReadonlyArray<readonly [number, number]>): Path {
-  const pa = path();
-  pts.forEach(([x, y], i) => (i === 0 ? pa.moveTo(x, y) : pa.lineTo(x, y)));
-  return pa;
-}
-
-// --- Foliage masses: trees and bushes ---------------------------------------------------------
-
-interface CrownSpec {
-  cx: number;
-  cy: number;
-  rx: number;
-  ry: number;
-  clumps: number;
-  seed: number;
-  pal: Foliage;
-  leaves?: number;
-}
-
-/** A volumetric crown: a dark mass, overlapping lit clumps, painted leaves, rim light. */
-function crown(p: Painter, s: CrownSpec): void {
-  const { cx, cy, rx, ry, pal } = s;
-  p.layer((l) => {
-    const v = pen(l);
-    v.fill(lumpy(cx, cy + ry * 0.05, rx * 0.8, ry * 0.8, 16, s.seed, 0.1), pal.deep);
-    const clumps: { x: number; y: number; r: number; k: number }[] = [];
-    for (let i = 0; i < s.clumps; i++) {
-      const a = h01(i, s.seed, 11) * TAU;
-      const rf = 0.34 + h01(i, s.seed, 13) * 0.14;
-      const d = Math.sqrt(h01(i, s.seed, 12)) * (0.9 - rf);
-      const r = rx * rf;
-      clumps.push({ x: cx + Math.cos(a) * rx * d, y: cy + Math.sin(a) * ry * d * 0.95, r, k: i });
-    }
-    // A ring of clumps around the rim so the whole silhouette reads as foliage.
-    const ring = 9;
-    for (let i = 0; i < ring; i++) {
-      const a = (i / ring) * TAU + h01(i, s.seed, 14) * 0.4;
-      const rr = rx * (0.3 + h01(i, s.seed, 15) * 0.08);
-      clumps.push({ x: cx + Math.cos(a) * (rx - rr * 1.15), y: cy + Math.sin(a) * (ry - rr * 1.05), r: rr, k: 100 + i });
-    }
-    clumps.sort((a, b) => a.y - b.y);
-    for (const c of clumps) {
-      const sh = lumpy(c.x + c.r * 0.08, c.y + c.r * 0.22, c.r * 1.02, c.r * 0.86, 10, s.seed + c.k * 7, 0.16);
-      v.fill(sh, pal.deep, { opacity: 0.7 });
-      const body = lumpy(c.x, c.y, c.r, c.r * 0.84, 10, s.seed + c.k * 7, 0.16);
-      v.fill(body, radial(c.x - c.r * 0.42, c.y - c.r * 0.5, c.r * 1.55, [[0, pal.tip], [0.22, pal.light], [0.5, pal.mid], [0.8, pal.dark], [1, pal.deep]]));
-      // Painted leaves: brighter dabs toward the light, darker toward the shade.
-      const n = s.leaves ?? 9;
-      for (let j = 0; j < n; j++) {
-        const a = h01(j, c.k, s.seed + 1) * TAU;
-        const d = Math.sqrt(h01(j, c.k, s.seed + 2)) * c.r * 0.85;
-        const x = c.x + Math.cos(a) * d;
-        const y = c.y + Math.sin(a) * d * 0.84;
-        const lit = (x - c.x) * -0.6 + (y - c.y) * -0.8;
-        if (lit < -c.r * 0.15) continue;
-        const col = lit > c.r * 0.3 ? pal.tip : pal.light;
-        leaf(v, x, y, c.r * 0.17, c.r * 0.085, a + 0.6, col, lit > c.r * 0.3 ? 0.7 : 0.4);
-      }
-    }
-    // Overall light falloff: brighter top left, cool shadow bottom right.
-    shadeInside(l, (x, y) => {
-      const t = ((x - cx) * 0.62 + (y - cy) * 0.78) / rx;
-      if (t > 0) return [18, 40, 70, Math.min(1, t) * 0.55 * 255];
-      return null;
-    }, "multiply");
-    l.innerShadow({ dx: -2, dy: -3, blur: 5, color: "#020b12", opacity: 0.5 });
-    l.bevel({ size: 3, lx: -0.62, ly: -0.78, highlight: pal.rim, shadow: "#020a10", strength: 0.7 });
-    // Moonlit glints on the outer upper-left leaves.
-    for (let j = 0; j < 26; j++) {
-      const a = Math.PI * (1.0 + h01(j, s.seed, 31) * 0.75);
-      const d = 0.72 + h01(j, s.seed, 32) * 0.22;
-      const x = cx + Math.cos(a) * rx * d;
-      const y = cy + Math.sin(a) * ry * d;
-      if (l.get(Math.floor(x * l.density), Math.floor(y * l.density))?.a) leaf(v, x, y, 1.8, 0.7, a + 1.3, pal.rim, 0.55);
-    }
-  });
-}
-
-const TREE_W = 168;
-const TREE_H = 206;
-const TREE_BASE = 194;
-
-export const TREES = defineVariants("tree", 4, { w: TREE_W, h: TREE_H, origin: [0.5, TREE_BASE / TREE_H], density: 2, normal: "bevel" }, (p, { index, rng }) => {
-  const pal = FOLIAGE[index];
-  const cx = TREE_W / 2;
-  const v = pen(p);
-  // Contact shadow where roots meet the ground.
-  v.ellipse(cx + 3, TREE_BASE - 1, 26, 7, radial(cx + 3, TREE_BASE - 1, 26, [[0, "#040c12dd"], [0.6, "#040c1277"], [1, "#040c1200"]], 7));
-  // Trunk with root flare, bark grooves and moonlit left edge.
-  const tw = index === 3 ? 10 : 12.5;
-  const top = 110;
-  p.layer((l) => {
-    const t = pen(l);
-    const lean = rng.range(-4, 4);
-    const tr = path()
-      .moveTo(cx - tw * 0.55 + lean, top)
-      .cubicTo(cx - tw * 0.5 + lean * 0.5, top + 50, cx - tw * 0.7, TREE_BASE - 14, cx - tw * 2.1, TREE_BASE)
-      .quadTo(cx - tw * 0.9, TREE_BASE - 3.5, cx - tw * 0.3, TREE_BASE + 1)
-      .quadTo(cx + tw * 0.1, TREE_BASE - 4, cx + tw * 0.5, TREE_BASE + 1.5)
-      .quadTo(cx + tw * 1.0, TREE_BASE - 2, cx + tw * 2.0, TREE_BASE)
-      .cubicTo(cx + tw * 0.75, TREE_BASE - 14, cx + tw * 0.5 + lean * 0.5, top + 50, cx + tw * 0.55 + lean, top)
-      .close();
-    const bark = index === 3 ? ["#8d8a8e", "#5d5966", "#2a2632"] : ["#6e5a58", "#45363c", "#1d1720"];
-    t.fill(tr, linear(cx - tw * 1.2, 0, cx + tw * 1.2, 0, [[0, bark[0]], [0.42, bark[1]], [1, bark[2]]]));
-    // Branches reaching into the crown.
-    t.stroke(path().moveTo(cx + lean * 0.6, top + 24).quadTo(cx - 14, top + 6, cx - 30, top - 14), 4, bark[1]);
-    t.stroke(path().moveTo(cx + lean * 0.6, top + 16).quadTo(cx + 16, top + 4, cx + 26, top - 18), 3.4, bark[2]);
-    shadeInside(l, (x, y) => {
-      const g = noise.perlin(x * 0.7, y * 0.06, 300 + index);
-      const groove = ss(0.25, 0.55, Math.abs(g));
-      const k = 0.72 + groove * 0.34;
-      return [255 * k, 255 * k, 255 * k, 255];
-    }, "multiply");
-    if (index === 3) {
-      // Birch-like dark marks on the pale trunk.
-      for (let i = 0; i < 9; i++) t.ellipse(cx + rng.range(-tw * 0.6, tw * 0.5), rng.range(top + 30, TREE_BASE - 8), rng.range(1.5, 3.2), 0.7, "#2a2530", { opacity: 0.8 });
-    }
-    // Occlusion under the crown.
-    shadeInside(l, (_x, y) => (y < top + 40 ? [6, 14, 24, ss(top + 40, top + 6, y) * 0.85 * 255] : null));
-    l.bevel({ size: 2, lx: -0.7, ly: -0.5, highlight: "#a9d2d6", shadow: "#05080e", strength: 0.5 });
-  });
-  // Moss collar around the root flare.
-  for (let i = 0; i < 10; i++) leaf(v, cx + rng.range(-tw * 1.6, tw * 1.6), TREE_BASE - rng.range(0, 3), rng.range(1.6, 3), 0.8, rng.range(-0.4, 0.4), i % 2 ? pal.mid : pal.light, 0.9);
-  const crownSpec: CrownSpec[] = [
-    { cx, cy: 84, rx: 70, ry: 64, clumps: 10, seed: 11, pal },
-    { cx, cy: 82, rx: 64, ry: 68, clumps: 9, seed: 23, pal },
-    { cx, cy: 88, rx: 74, ry: 60, clumps: 11, seed: 37, pal },
-    { cx, cy: 84, rx: 58, ry: 66, clumps: 9, seed: 53, pal },
-  ];
-  crown(p, crownSpec[index]);
 });
 
 export const BUSHES = defineVariants("bush", 3, { w: 76, h: 56, origin: [0.5, 0.9], density: 2, normal: "bevel" }, (p, { index, rng }) => {
@@ -539,7 +342,7 @@ export const SHRINE_DAIS = defineSprite("shrine.dais", { w: 240, h: 120, density
 });
 
 /** Runes carved around the dais, drawn emissive and pulsing. */
-export const SHRINE_RUNES = defineSprite("shrine.runes", { w: 240, h: 120, density: 1 }, (p) => {
+export const SHRINE_RUNES = defineSprite("shrine.runes", { w: 240, h: 120, density: 1, smooth: true }, (p) => {
   const v = pen(p);
   const cx = 120;
   const cy = 56;
@@ -647,65 +450,75 @@ const KEEPER_W = 48;
 const KEEPER_H = 62;
 const KEEPER_FEET = 60;
 
-/** Hooded cloak, scarf and face. Faces right; the scene mirrors it. */
-function paintKeeperBody(p: Painter, ox = 0, oy = 0): void {
-  p.layer((l) => {
-    const v = pen(l);
-    v.translate(ox, oy);
-    // Scarf tail streaming behind.
-    v.fill(path().moveTo(20, 30).cubicTo(12, 32, 8, 38, 5, 44).quadTo(9, 44, 11, 41).quadTo(10, 46, 13, 47).cubicTo(15, 40, 19, 36, 24, 33).close(), linear(6, 30, 20, 46, [[0, "#f08a4a"], [1, "#9e3424"]]));
-    // Cloak: a bell that flares at the hem.
-    const cloak = path()
-      .moveTo(16, 28)
-      .cubicTo(12, 36, 9, 46, 7, 56)
-      .quadTo(12, 58.5, 17, 56.5)
-      .quadTo(22, 59, 27, 56.8)
-      .quadTo(33, 59, 39, 56)
-      .cubicTo(37, 46, 35, 36, 33, 28)
-      .close();
-    v.fill(cloak, linear(9, 28, 38, 56, [[0, "#4d6aa0"], [0.45, "#2c3f6c"], [1, "#151d3c"]]));
-    // Folds.
-    v.stroke(path().moveTo(20, 36).quadTo(18, 46, 17, 56), 1.1, "#121a36", { opacity: 0.55 });
-    v.stroke(path().moveTo(28, 36).quadTo(29, 46, 27, 56), 1.1, "#121a36", { opacity: 0.45 });
-    v.stroke(path().moveTo(13, 44).quadTo(12, 50, 11, 55), 0.8, "#8aa6d8", { opacity: 0.35 });
-    // Hem trim.
-    v.stroke(path().moveTo(7.5, 55.5).quadTo(12, 58, 17, 56).quadTo(22, 58.5, 27, 56.3).quadTo(33, 58.5, 38.6, 55.5), 1.2, "#c99a52", { opacity: 0.85 });
-    // Arm reaching forward to hold the lantern.
-    v.fill(path().moveTo(29, 33).quadTo(36, 34, 40, 40).quadTo(39, 43.5, 36.5, 42.5).quadTo(33, 39, 28, 39).close(), linear(28, 33, 40, 43, [[0, "#3f5a8e"], [1, "#1c2648"]]));
-    v.circle(39.6, 41.6, 2.2, radial(39, 41, 2.6, [[0, "#f6d2ae"], [1, "#c88a66"]]));
-    // Scarf wrap at the neck.
-    v.fill(path().moveTo(14.5, 27).quadTo(24, 32.5, 34, 27).quadTo(34.5, 31, 33, 33).quadTo(24, 37, 15.5, 32.5).quadTo(14, 30, 14.5, 27).close(), linear(14, 27, 34, 34, [[0, "#ffa060"], [0.5, "#e0603a"], [1, "#9e3424"]]));
-    v.circle(30, 32, 1.4, radial(29.6, 31.5, 1.6, [[0, "#fff2c0"], [1, "#c89030"]]));
-    // Hood with a long tip falling back.
-    const hood = path()
-      .moveTo(13, 28)
-      .cubicTo(9, 20, 11, 9, 20, 5.5)
-      .cubicTo(16, 4, 9, 6, 3, 13)
-      .cubicTo(9, 8, 15, 6.5, 20, 6)
-      .cubicTo(29, 3, 37, 9, 37.5, 18)
-      .cubicTo(38, 23, 36, 27, 34, 29)
-      .quadTo(24, 32, 13, 28)
-      .close();
-    v.fill(hood, radial(17, 9, 30, [[0, "#6f8fc4"], [0.4, "#3d5690"], [1, "#1a2448"]]));
-    // Face opening.
-    v.ellipse(28, 19.5, 8.4, 8, radial(29, 21, 9, [[0, "#121830"], [1, "#070a18"]]));
-    // Face: warm skin lit by the lantern from below.
-    v.ellipse(29, 21, 6.4, 6, linear(29, 15, 31, 27, [[0, "#c79072"], [0.55, "#f2c6a0"], [1, "#ffd8ae"]]));
-    // Hood brim shadow over the brow.
-    v.fill(path().ellipse(28, 14.2, 8.6, 4.2), "#0a0e20", { opacity: 0.75, blend: "inside" });
-    // Eyes and cheeks.
-    v.ellipse(27, 21.2, 1.25, 1.75, "#1a1424");
-    v.ellipse(32.2, 21.2, 1.15, 1.65, "#1a1424");
-    v.circle(27.4, 20.5, 0.5, "#ffffff");
-    v.circle(32.6, 20.5, 0.45, "#ffffff");
-    v.ellipse(25.5, 24, 1.5, 0.9, "#ff8c80", { opacity: 0.5 });
-    v.ellipse(33.8, 24, 1.2, 0.8, "#ff8c80", { opacity: 0.45 });
-    // Hood seam and stitched trim.
-    v.stroke(path().moveTo(19.5, 11).cubicTo(20.5, 14, 19.5, 22, 18.5, 27), 0.8, "#1a2448", { opacity: 0.6 });
-    v.stroke(path().ellipseArc(28, 19.5, 8.6, 8.2, Math.PI * 0.95, Math.PI * 2.05), 0.9, "#c99a52", { opacity: 0.7 });
-    l.bevel({ size: 1.4, lx: -0.6, ly: -0.8, highlight: "#c4dcff", shadow: "#05081a", strength: 0.45 });
-    l.bevel({ size: 1.2, lx: 0.9, ly: 0.4, highlight: "#ffb36a", shadow: "#000000", strength: 0.3 });
-  });
+type Mood = 0 | 1 | 2 | 3;
+
+/** The scarf's tail, streaming behind from the neck. */
+function paintTail(v: Pen): void {
+  v.fill(path().moveTo(20, 30).cubicTo(11, 30, 6, 37, 1, 44).quadTo(6, 45, 9, 42).quadTo(8, 47, 11, 49).cubicTo(14, 41, 19, 37, 24, 33).close(), linear(2, 30, 20, 48, [[0, "#ffa050"], [1, "#a83424"]]));
+  v.stroke(path().moveTo(18, 33).cubicTo(12, 34, 8, 39, 5, 43), 0.8, "#ffd08a", { opacity: 0.6 });
+}
+
+/** A bell of heavy cloth whose hem swings by `sway`; the back view carries the moon on its cape. */
+function paintCloak(v: Pen, sway: number, back: boolean): void {
+  const hem = (x: number) => x + sway;
+  const lift = Math.abs(sway) * 0.4;
+  v.fill(
+    path().moveTo(16, 28).cubicTo(12, 36, hem(8), 45, hem(5.5), 56 - lift).quadTo(hem(11), 59, hem(16.5), 56.8).quadTo(hem(22), 59.4, hem(28), 57).quadTo(hem(34), 59, hem(40), 55.5 - lift).cubicTo(hem(38), 45, 36, 36, 33, 28).close(),
+    linear(8, 28, 40, 56, [[0, "#5b7cb8"], [0.45, "#30467a"], [1, "#161f42"]]),
+  );
+  for (const [x0, x1, w, c, o] of [[20, 16.5, 1.2, "#121a36", 0.6], [28, 27.5, 1.2, "#121a36", 0.5], [32, 34, 1, "#121a36", 0.4], [14, 10, 1, "#a8c4f0", 0.45], [24, 22, 0.8, "#6f8fc8", 0.4]] as const) v.stroke(path().moveTo(x0, 35).quadTo((x0 + hem(x1)) / 2 - 1, 46, hem(x1), 56), w, c, { opacity: o });
+  v.stroke(path().moveTo(hem(6), 55.5 - lift).quadTo(hem(11), 58.4, hem(16.5), 56.2).quadTo(hem(22), 58.8, hem(28), 56.4).quadTo(hem(34), 58.4, hem(39.5), 55 - lift), 1.4, "#e0b060", { opacity: 0.95 });
+  if (back) {
+    v.fill(path().moveTo(13, 28).quadTo(9, 38, 13 + sway * 0.4, 45).quadTo(24, 50, 36 + sway * 0.4, 45).quadTo(39, 38, 35, 28).close(), linear(12, 28, 36, 48, [[0, "#6888c4"], [1, "#22305c"]]));
+    v.circle(24 + sway * 0.2, 38, 4, "#f4dc9a");
+    v.circle(25.8 + sway * 0.2, 36.8, 3.4, "#3c5590");
+  }
+  // The scarf's wrap at the neck.
+  v.fill(path().moveTo(14, 27).quadTo(24, 32.5, 34.5, 27).quadTo(35, 31, 33, 33.4).quadTo(24, 37.4, 15, 33).quadTo(13.6, 30, 14, 27).close(), linear(14, 27, 34, 34, [[0, "#ffb070"], [0.5, "#e8643a"], [1, "#a83424"]]));
+  if (!back) v.circle(30, 32.2, 1.7, radial(29.6, 31.5, 1.8, [[0, "#fff6d0"], [1, "#d89830"]]));
+}
+
+function paintArm(v: Pen): void {
+  v.fill(path().moveTo(27, 32.5).quadTo(36, 33.5, 40.6, 40).quadTo(39.6, 44, 36.5, 43).quadTo(32, 40.5, 26.5, 40).close(), linear(28, 33, 40, 43, [[0, "#6484c0"], [1, "#243260"]]));
+  v.stroke(path().moveTo(40, 39.8).quadTo(39.4, 43, 36.8, 42.4), 1.3, "#e0b060");
+  v.circle(40.2, 42, 2.4, radial(39.4, 41, 2.8, [[0, "#ffe0bc"], [1, "#c88a66"]]));
+}
+
+function paintHood(v: Pen, back: boolean): void {
+  const hood = path().moveTo(12, 28).cubicTo(8, 20, 10, 8, 20, 4.8).cubicTo(15, 3, 8, 5, 1.5, 13).cubicTo(8, 7, 14, 5.6, 20, 5.2).cubicTo(30, 1.6, 38, 8, 38.4, 18).cubicTo(39, 23, 37, 27, 34.5, 29).quadTo(24, 32, 12, 28).close();
+  v.fill(hood, radial(17, 8, 31, [[0, "#86a8dc"], [0.4, "#4664a4"], [1, "#1c2850"]]));
+  if (back) {
+    v.stroke(path().moveTo(23, 5).quadTo(27, 16, 24, 29), 1, "#1c2850", { opacity: 0.7 });
+    v.stroke(path().moveTo(17, 9).quadTo(14, 17, 16, 26), 1, "#a8c8f4", { opacity: 0.35 });
+    return;
+  }
+  v.ellipse(28, 19.5, 9, 8.6, radial(29, 21, 9.6, [[0, "#141a34"], [1, "#070a18"]]));
+  v.stroke(path().moveTo(19, 10.5).cubicTo(20, 14, 19, 22, 18, 27), 0.8, "#1a2448", { opacity: 0.6 });
+  v.stroke(path().ellipseArc(28, 19.5, 9.2, 8.8, Math.PI * 0.9, Math.PI * 2.08), 1.2, "#e0b060", { opacity: 0.9 });
+}
+
+/** The face in the hood: 0 calm, 1 blinking, 2 hurt, 3 glad. Lit from below by the lantern. */
+function paintFace(v: Pen, mood: Mood): void {
+  v.ellipse(29, 21, 7, 6.6, linear(29, 14, 31, 28, [[0, "#c79072"], [0.55, "#f6cca6"], [1, "#ffe0b6"]]));
+  v.fill(path().moveTo(21.5, 17).quadTo(25, 12, 30, 13).quadTo(35, 13, 36.5, 18).quadTo(32, 15.6, 28.5, 16.8).quadTo(24, 16, 21.5, 17).close(), "#4a2c2c", { blend: "inside" });
+  for (const [x, w] of [[26.8, 1], [32.8, 0.92]] as const) {
+    if (mood === 0) {
+      v.ellipse(x, 21.2, 1.6 * w, 2.3, "#1a1424");
+      v.circle(x + 0.5, 20.3, 0.75, "#ffffff");
+      v.circle(x - 0.4, 22.4, 0.4, "#ffd08a");
+    } else if (mood === 2) v.stroke(path().moveTo(x - 1.6, 19.8).lineTo(x + 1.4, 21.3).lineTo(x - 1.6, 22.8), 0.95, "#1a1424");
+    else v.stroke(mood === 1 ? path().moveTo(x - 1.7, 21.4).quadTo(x, 22.6, x + 1.7, 21.4) : path().moveTo(x - 1.8, 22).quadTo(x, 19.2, x + 1.8, 22), 1, "#1a1424");
+  }
+  for (const [x, w] of [[24.8, 1.8], [34.4, 1.4]]) v.ellipse(x, 24.2, w, 1.1, "#ff8078", { opacity: mood === 3 ? 0.75 : 0.5 });
+  if (mood === 3) v.fill(path().moveTo(28, 23.9).quadTo(30, 27.6, 32, 23.9).close(), "#8a2c30");
+  else if (mood === 2) v.ellipse(30, 25.2, 1.2, 1, "#6a2028");
+  else v.stroke(path().moveTo(28.8, 24.8).quadTo(30, 25.6, 31.2, 24.8), 0.7, "#8a4038");
+}
+
+/** Moonlight on one edge of the cloth, the lantern's warmth on the other. */
+function rimKeeper(l: Painter): void {
+  l.bevel({ size: 1.4, lx: -0.6, ly: -0.8, highlight: "#d4e6ff", shadow: "#05081a", strength: 0.5 });
+  l.bevel({ size: 1.2, lx: 0.9, ly: 0.4, highlight: "#ffb36a", shadow: "#000000", strength: 0.35 });
 }
 
 function paintBoots(v: Pen, lx: number, ly: number, rx: number, ry: number): void {
@@ -715,31 +528,37 @@ function paintBoots(v: Pen, lx: number, ly: number, rx: number, ry: number): voi
   }
 }
 
-export const KEEPER_BODY = defineSprite("keeper.body", { w: KEEPER_W, h: KEEPER_H, origin: [0.5, KEEPER_FEET / KEEPER_H], density: 3 }, (p) => {
-  paintKeeperBody(p);
-  p.glowOutside("#04060e", 0.8, 0.6, 0.2);
-});
+const KEEPER = { w: KEEPER_W, h: KEEPER_H, origin: [0.5, KEEPER_FEET / KEEPER_H] as [number, number], density: 3 };
+/** One layer of the keeper, drawn over the others at the same origin. */
+const keeperPart = (paint: (v: Pen, i: number) => void, glow = true) => (p: Painter, c: { index: number }): void => {
+  p.layer((l) => {
+    paint(pen(l), c.index);
+    rimKeeper(l);
+  });
+  if (glow) p.glowOutside("#04060e", 0.8, 0.6, 0.2);
+};
+defineSprite("keeper.tail", KEEPER, keeperPart(paintTail));
+defineVariants("keeper.cloak", 3, KEEPER, keeperPart((v, i) => paintCloak(v, (i - 1) * 3.4, false)));
+defineVariants("keeper.cape", 3, KEEPER, keeperPart((v, i) => paintCloak(v, (i - 1) * 3.4, true)));
+defineSprite("keeper.arm", KEEPER, keeperPart(paintArm));
+defineSprite("keeper.hood", KEEPER, keeperPart((v) => paintHood(v, false)));
+defineSprite("keeper.nape", KEEPER, keeperPart((v) => paintHood(v, true)));
+defineVariants("keeper.face", 4, { ...KEEPER, h: 30, origin: [0.5, 2] }, (p, { index }) => paintFace(pen(p), index as Mood));
 
 export const KEEPER_BOOT = defineSprite("keeper.boot", { w: 12, h: 10, origin: [0.4, 0.8], density: 3 }, (p) => {
   const v = pen(p);
-  v.fill(path().roundRect(2, 1, 6, 7, [2, 2, 1.2, 1.2]), linear(2, 0, 8, 0, [[0, "#5a4038"], [1, "#24181a"]]));
+  v.fill(path().roundRect(2, 1, 6, 7, [2, 2, 1.2, 1.2]), linear(2, 0, 8, 0, [[0, "#7a5648"], [1, "#2c1e20"]]));
   v.fill(path().roundRect(1.8, 6, 8.5, 2.4, 1.1), linear(0, 6, 0, 8.4, [[0, "#3a2a26"], [1, "#160e10"]]));
   p.bevel({ size: 0.8, highlight: "#c8b0a0", strength: 0.4 });
 });
 
 function paintLantern(v: Pen, x: number, y: number): void {
-  // Handle ring.
+  // Handle ring, cap, glass, frame and base.
   v.stroke(path().ellipseArc(x, y + 2.2, 2.6, 2.4, Math.PI, TAU), 0.8, "#3a2a1c");
-  // Cap.
   v.fill(path().moveTo(x - 4.6, y + 5.6).lineTo(x - 2.4, y + 2.4).lineTo(x + 2.4, y + 2.4).lineTo(x + 4.6, y + 5.6).close(), linear(x - 4, 0, x + 4, 0, [[0, "#b98a4a"], [1, "#4a3018"]]));
-  // Glass.
   v.fill(path().roundRect(x - 3.8, y + 5.6, 7.6, 9, 1.6), radial(x, y + 10.5, 6, [[0, "#ffffff"], [0.3, "#fff1b8"], [0.7, "#ffbe5a"], [1, "#e07a28"]]));
   v.circle(x, y + 10.8, 1.5, "#ffffff");
-  // Frame bars.
-  v.line(x - 3.8, y + 5.8, x - 3.8, y + 14.4, 0.8, "#4a3018");
-  v.line(x + 3.8, y + 5.8, x + 3.8, y + 14.4, 0.8, "#2a1a10");
-  v.line(x, y + 5.8, x, y + 14.4, 0.45, "#6a4020", { opacity: 0.6 });
-  // Base.
+  for (const [dx, w, c] of [[-3.8, 0.8, "#4a3018"], [3.8, 0.8, "#2a1a10"], [0, 0.45, "#6a4020"]] as const) v.line(x + dx, y + 5.8, x + dx, y + 14.4, w, c);
   v.fill(path().roundRect(x - 4.8, y + 14.2, 9.6, 2.4, 0.9), linear(x - 4, 0, x + 4, 0, [[0, "#c8964e"], [1, "#4a3018"]]));
 }
 
@@ -752,7 +571,15 @@ function paintKeeper(p: Painter, lift: number, step: number, bob: number): void 
   const v = pen(p);
   v.ellipse(24, 60, 13, 3.2, radial(24, 60, 13, [[0, "#040c12aa"], [1, "#040c1200"]], 3.2));
   paintBoots(v, 19, 60 - lift, 29 + step, 60 - (lift ? 0 : 1.2));
-  paintKeeperBody(p, 0, bob);
+  p.layer((l) => {
+    const w = pen(l).translate(0, bob);
+    paintTail(w);
+    paintCloak(w, 0, false);
+    paintArm(w);
+    paintHood(w, false);
+    paintFace(w, 0);
+    rimKeeper(l);
+  });
   paintLantern(pen(p), 40, 41 + bob);
 }
 
@@ -794,42 +621,32 @@ export const EMBER = defineVariants("ember", 2, { w: 24, h: 26, origin: [0.5, 0.
 });
 defineAnimation("ember", EMBER, 4);
 
-export const WISP = defineVariants("wisp", 2, { w: 34, h: 46, origin: [0.5, 0.37], density: 3 }, (p, { index }) => {
-  const cx = 17;
-  const cy = 16;
-  const tail = index === 0 ? -5 : 5;
+/** A cold little ghost in a ragged shroud: 0 and 1 drifting, 2 and 3 roused, burning red. */
+defineVariants("wisp", 4, { w: 52, h: 68, origin: [0.5, 0.36], density: 2.5 }, (p, { index }) => {
+  const cx = 26, cy = 24, roused = index > 1, s = index % 2 ? 1 : -1;
+  const [core, skin, edge, rag] = roused ? ["#fffaf0", "#ff9a7a", "#e0304a", "#3a0618"] : ["#ffffff", "#d8d4ff", "#8a80e8", "#130c30"];
   p.layer((l) => {
-    const w = pen(l);
-    const body = path()
-      .moveTo(cx - 10, cy)
-      .cubicTo(cx - 10, cy - 13, cx + 10, cy - 13, cx + 10, cy)
-      .cubicTo(cx + 10, cy + 8, cx + 6 + tail * 0.4, cy + 12, cx + tail * 0.6 + 2, cy + 17)
-      .quadTo(cx + tail, cy + 22, cx + tail * 1.2, cy + 23)
-      .quadTo(cx + tail * 0.2 - 1, cy + 18, cx - 3 + tail * 0.3, cy + 16)
-      .quadTo(cx - 5 + tail * 0.5, cy + 19, cx - 6 + tail * 0.8, cy + 20)
-      .cubicTo(cx - 9, cy + 12, cx - 10, cy + 7, cx - 10, cy)
-      .close();
-    w.fill(body, radial(cx - 2, cy - 3, 20, [[0, "#f4fffd"], [0.3, "#b8fff0"], [0.65, "#58e0cc"], [1, "#1a8a90"]]));
-    l.layer((g) => {
-      const s = pen(g);
-      s.stroke(path().moveTo(cx - 6, cy + 4).quadTo(cx - 3, cy + 12, cx + tail * 0.5, cy + 16), 1.1, "#ffffff", { opacity: 0.5 });
-    });
-    // Hollow eyes and a small mouth.
-    w.ellipse(cx - 3.6, cy - 1.5, 2, 2.8, "#0b2c36");
-    w.ellipse(cx + 3.6, cy - 1.5, 2, 2.8, "#0b2c36");
-    w.circle(cx - 3.1, cy - 2.6, 0.6, "#d8fff8");
-    w.circle(cx + 4.1, cy - 2.6, 0.6, "#d8fff8");
-    w.ellipse(cx, cy + 3.6, 1.4, 0.9 + index * 0.4, "#0b2c36", { opacity: 0.85 });
+    const v = pen(l);
+    // The shroud, torn into tails.
+    v.fill(path().moveTo(cx - 15, cy + 2).cubicTo(cx - 17, cy - 22, cx + 17, cy - 22, cx + 15, cy + 2).cubicTo(cx + 17, cy + 14, cx + 12 + s * 3, cy + 24, cx + 13 + s * 5, cy + 38).quadTo(cx + 6 + s * 2, cy + 30, cx + 5, cy + 22).quadTo(cx + 4 + s * 3, cy + 34, cx + s * 5, cy + 43).quadTo(cx - 4 + s, cy + 32, cx - 5, cy + 22).quadTo(cx - 8 + s * 2, cy + 30, cx - 13 + s * 4, cy + 35).cubicTo(cx - 11 + s * 2, cy + 22, cx - 17, cy + 14, cx - 15, cy + 2).close(), linear(0, cy - 16, 0, cy + 42, [[0, edge], [0.3, rag], [0.75, `${rag}cc`], [1, `${rag}00`]]));
+    if (roused) for (const k of [-1, 1]) v.fill(path().moveTo(cx + k * 6, cy - 13).quadTo(cx + k * 9, cy - 19, cx + k * 14, cy - 21).quadTo(cx + k * 13, cy - 13, cx + k * 14, cy - 6).close(), edge);
+    v.fill(path().moveTo(cx - 10, cy).cubicTo(cx - 11, cy - 14, cx + 11, cy - 14, cx + 10, cy).cubicTo(cx + 10, cy + 8, cx + 4, cy + 12 + s, cx + s * 2, cy + 18).cubicTo(cx - 4, cy + 12 - s, cx - 10, cy + 8, cx - 10, cy).close(), radial(cx - 2, cy - 4, 19, [[0, core], [0.35, skin], [1, edge]]));
+    for (const k of [-1, 1]) {
+      if (roused) {
+        v.fill(path().moveTo(cx + k * 1.4, cy + 0.6).lineTo(cx + k * 7.4, cy - 4.4).quadTo(cx + k * 7.6, cy + 2, cx + k * 3.4, cy + 2.4).close(), "#2a0410");
+        v.circle(cx + k * 4.6, cy - 0.2, 1.1, "#fff2a0");
+      } else {
+        v.ellipse(cx + k * 4, cy - 1, 2.5, 3.4, "#171038");
+        v.circle(cx + k * 4 + 0.6, cy - 2.2, 0.8, "#c8d8ff");
+      }
+    }
+    if (roused) v.fill(path().polygon([[cx - 5, cy + 5], [cx - 2.5, cy + 7], [cx, cy + 5], [cx + 2.5, cy + 7], [cx + 5, cy + 5], [cx, cy + 11]]), "#2a0410");
+    else v.ellipse(cx, cy + 5.4, 1.5, 1.4 + (s + 1) * 0.5, "#171038");
   });
-  // Translucent tail end.
-  p.shade((x, y) => {
-    const ly = y / p.density;
-    if (ly < cy + 8) return null;
-    return [0, 0, 0, ss(cy + 8, cy + 24, ly) * 255];
-  }, { mode: "erase" });
-  p.glowOutside("#4ff0d8", 3.5, 0.75);
+  p.glowOutside(edge, 3, 0.7);
 });
-defineAnimation("wisp", WISP, 3);
+defineAnimation("wisp", ["wisp.0", "wisp.1"], 3);
+defineAnimation("wisp.roused", ["wisp.2", "wisp.3"], 7);
 
 export const SPARK = defineSprite("spark", { w: 9, h: 9, density: 3 }, (p) => {
   const v = pen(p);
@@ -948,13 +765,13 @@ export const UI_NEEDLE = defineSprite("wh.ui.needle", { w: 64, h: 20, origin: [0
 });
 
 /** A dark radial scrim that keeps title text readable over the scene. */
-export const UI_SCRIM = defineSprite("wh.ui.scrim", { w: 200, h: 100, origin: [0.5, 0.5], density: 0.5 }, (p) => {
+export const UI_SCRIM = defineSprite("wh.ui.scrim", { w: 200, h: 100, origin: [0.5, 0.5], density: 0.5, smooth: true }, (p) => {
   pen(p).ellipse(100, 50, 99, 49, radial(100, 50, 99, [[0, "#050b12f2"], [0.6, "#050b12b8"], [1, "#050b1200"]], 49));
 });
 
 // --- Atmosphere ------------------------------------------------------------------------------
 
-export const FOG = defineVariants("wh.fog", 2, { w: 320, h: 140, density: 0.25 }, (p, { index }) => {
+export const FOG = defineVariants("wh.fog", 2, { w: 320, h: 140, density: 0.25, smooth: true }, (p, { index }) => {
   p.shade((x, y, u, v) => {
     const dx = (u - 0.5) * 2;
     const dy = (v - 0.5) * 2;
@@ -964,7 +781,7 @@ export const FOG = defineVariants("wh.fog", 2, { w: 320, h: 140, density: 0.25 }
   });
 });
 
-export const MOONBEAM = defineSprite("wh.moonbeam", { w: 120, h: 520, origin: [0.5, 0], density: 0.25 }, (p) => {
+export const MOONBEAM = defineSprite("wh.moonbeam", { w: 120, h: 520, origin: [0.5, 0], density: 0.25, smooth: true }, (p) => {
   p.shade((x, y, u, v) => {
     const edge = ss(0, 0.35, u) * ss(1, 0.65, u);
     const fall = ss(0, 0.15, v) * ss(1, 0.45, v);
@@ -1208,3 +1025,4 @@ defineSprite("wh.moth",{w:25,h:20,density:2},p=>{
  }
  v.ellipse(12,9,2,6,"#fff6b8");
 });
+paintPlaces();

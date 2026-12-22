@@ -6,6 +6,9 @@ export interface Args {
   bool(name: string): boolean;
 }
 
+/** Flags that are on or off: the word after one is not its value, unless it is true or false. */
+const SWITCHES = new Set(["apply", "dry-run", "fullscreen", "list", "open", "report", "single-file", "split", "strict", "update"]);
+
 /** Tiny flag parser: `--name value`, `--name=value`, `--flag`, positionals. */
 export function parseArgs(argv: string[]): Args {
   const _: string[] = [];
@@ -15,7 +18,7 @@ export function parseArgs(argv: string[]): Args {
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) flags[a.slice(2)] = argv[++i];
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && (!SWITCHES.has(a.slice(2)) || /^(true|false)$/.test(argv[i + 1]))) flags[a.slice(2)] = argv[++i];
       else flags[a.slice(2)] = true;
     } else _.push(a);
   }

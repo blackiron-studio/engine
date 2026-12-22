@@ -53,7 +53,9 @@ export class Health {
 
   /** What a hit of `amount` and `kind` would cost after resistances, before armour. */
   scaled(amount: number, kind?: string): number {
-    return Math.max(0, amount * (kind !== undefined ? (this.resist[kind] ?? 1) : 1));
+    const share = kind !== undefined ? (this.resist[kind] ?? 1) : 1;
+    // Not a plain product: an infinite hit times a full resistance is NaN.
+    return share > 0 && amount > 0 ? amount * share : 0;
   }
 
   /**
@@ -64,7 +66,7 @@ export class Health {
     if (this.dead || this.invulnerable > 0 || !(amount > 0)) return 0;
     let dmg = this.scaled(amount, kind);
     if (this.armour > 0 && dmg > 0) {
-      const soak = Math.min(this.armour, dmg * this.absorb);
+      const soak = this.absorb > 0 ? Math.min(this.armour, dmg * this.absorb) : 0;
       this.armour -= soak;
       dmg -= soak;
     }

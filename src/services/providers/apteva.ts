@@ -14,7 +14,7 @@
 
 import type { HttpRequest, Net } from "../../net/types.ts";
 import { ServiceError, type Player, type ProviderSupport, type PushResult, type SaveDoc, type ServiceProvider, type Session, type SignInProvider } from "../types.ts";
-import { serviceRequest } from "./http.ts";
+import { listIn, serviceRequest } from "./http.ts";
 
 interface AptevaPlayer {
   id: number;
@@ -134,7 +134,7 @@ export class AptevaProvider implements ServiceProvider {
 
   async listSaves(session: Session): Promise<SaveDoc[]> {
     const res = await serviceRequest(this.net, this.req("/data", {}, session));
-    return (res.json<{ data?: AptevaEntry[] }>()?.data ?? []).map((e) => this.doc(e));
+    return listIn<AptevaEntry>(res, "data").map((e) => this.doc(e));
   }
 
   async pushSave(session: Session, key: string, data: string, baseRev: number): Promise<PushResult> {

@@ -256,6 +256,8 @@ export interface Renderer {
   rect(x: number, y: number, w: number, h: number, color: number, alpha?: number, additive?: boolean): void;
   text(d: TextDraw): void;
   measureText(text: string, font: FontSpec): TextSize;
+  /** Changes when text may measure differently than before: a web font arrived. Labels lay out again on it. */
+  readonly textVersion?: number;
   /** Flush, run the post chain and present. `offsetX/Y` shifts the final image (screen shake). */
   end(post: PostSettings, offsetX?: number, offsetY?: number): void;
   /** The kernel this backend batches through, when it has one; retained batches and particles need it. */

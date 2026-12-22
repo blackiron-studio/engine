@@ -122,18 +122,18 @@ export class DrivePad extends Node2D {
       on = this.stick.id !== null,
       ox = on ? this.stick.ox : rx,
       oy = on ? this.stick.oy : ry;
-    ctx.sprite("ll.ui.shadow", ox, oy + 6, { sx: 170 / 36, sy: 170 / 36, alpha: 0.35, smooth: true });
+    ctx.sprite("ll.ui.shadow", ox, oy + 6, { sx: 170 / 36, sy: 170 / 36, alpha: 0.35 });
     ctx.sprite("__blob", ox, oy, { sx: (this.radius * 2.3) / 64, sy: (this.radius * 2.3) / 64, tint: C.ink, alpha: 0.5 });
     ctx.sprite("__ring", ox, oy, { sx: (this.radius * 2.2) / 32, sy: (this.radius * 2.2) / 32, tint: 0xffffff, alpha: on ? 0.45 : 0.22 });
     const kx = ox + this.sx * this.radius,
       ky = oy + this.sy * this.radius;
-    ctx.sprite("ll.fx.glow", kx, ky, { sx: 1.1, sy: 1.1, tint: C.gold, alpha: on ? 0.35 : 0.12, additive: true, smooth: true });
+    ctx.sprite("ll.fx.glow", kx, ky, { sx: 1.1, sy: 1.1, tint: C.gold, alpha: on ? 0.35 : 0.12, additive: true });
     ctx.sprite("__blob", kx, ky, { sx: 52 / 64, sy: 52 / 64, tint: on ? C.gold : 0xd8d2c4, alpha: on ? 0.9 : 0.45 });
     const label = { gas: "GAS", brake: "BRAKE", drift: "DRIFT", act: this.action } as const;
     for (const b of this.buttons()) {
       const held = this.held[b.id],
         accent = b.id === "gas" ? C.gold : b.id === "act" ? C.mint : b.id === "drift" ? C.pink : 0xd8d2c4;
-      ctx.sprite("ll.ui.shadow", b.x, b.y + 5, { sx: (b.r * 2.6) / 36, sy: (b.r * 2.6) / 36, alpha: 0.45, smooth: true });
+      ctx.sprite("ll.ui.shadow", b.x, b.y + 5, { sx: (b.r * 2.6) / 36, sy: (b.r * 2.6) / 36, alpha: 0.45 });
       ctx.sprite("__blob", b.x, b.y, { sx: (b.r * 2.1) / 64, sy: (b.r * 2.1) / 64, tint: held ? accent : C.ink, alpha: held ? 0.85 : 0.62 });
       ctx.sprite("__ring", b.x, b.y, { sx: (b.r * 2) / 32, sy: (b.r * 2) / 32, tint: accent, alpha: held ? 1 : 0.7 });
       text(ctx, label[b.id], b.x, b.y - 7, b.id === "gas" ? 15 : 12, held ? C.ink : C.paper, "center", 900);

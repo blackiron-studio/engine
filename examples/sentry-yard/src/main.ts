@@ -3,9 +3,7 @@ import type { App } from "@blackiron-studio/engine/app";
 import { SettingsScene, bindShellActions, createSaveSlots, createSettings } from "@blackiron-studio/engine/shell";
 import { PlayScene } from "./scenes/play.ts";
 import { YardTitle } from "./scenes/title.ts";
-import { type Progress, shell } from "./shell.ts";
-
-export const UI_FONT = { family: "Chakra Petch", size: 16, weight: 600 } as const;
+import { type Progress, UI_FONT, shell } from "./shell.ts";
 
 /** Called by the entry wrapper once the App exists, on the web and natively. */
 export default async function main(app: App): Promise<void> {
@@ -26,9 +24,9 @@ export default async function main(app: App): Promise<void> {
     font: { ...UI_FONT, size: 18 },
     accent: 0xffb547,
     text: 0xe9edf0,
-    muted: 0x8d9aa6,
-    panel: { fill: 0x161c22, fillAlpha: 0.94, border: 0x3d4a56, bevel: null },
-    button: { fill: 0x26313b, fillAlpha: 1, border: 0x52606d, bevel: null, text: 0xe9edf0, hover: 0x34424f, pressedFill: 0x1a2229 },
+    muted: 0x9fb0be,
+    panel: { fill: 0x0a1017, fillAlpha: 0.94, border: 0x5d7183, bevel: null },
+    button: { fill: 0x121b24, fillAlpha: 0.92, border: 0x5d7183, bevel: null, text: 0xeaf0f4, hover: 0x2b3b4a, pressedFill: 0x0c1218 },
   });
   // Every sound is synthesised: no sample files.
   app.audio.defineSfx("rifle", { wave: "noise", freq: 1800, freqEnd: 400, duration: 0.04, release: 0.06, volume: 0.16, lowpass: 5200 });
@@ -64,10 +62,10 @@ export function title(app: App): YardTitle {
     entries.push({ label: "Settings", onPick: () => app.scenes.push(new SettingsScene(settings), { overlay: true }) });
   }
   return new YardTitle({
-    title: "Sentry Yard",
-    subtitle: "Six turrets hold the yard. Break their lines of sight, blow the barrels, take them down.",
+    title: "SENTRY YARD",
+    subtitle: "Break their sight lines. Take them down.",
     entries,
-    version: "Blackiron · combat, line of sight, destructibles, iso aim",
+    version: "Made with Blackiron",
     background: 0x1b2128,
   });
 }

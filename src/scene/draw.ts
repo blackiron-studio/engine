@@ -89,6 +89,8 @@ export class DrawContext {
   depthBias = 0;
   private dirty = true;
   private readonly emissive: QueuedSprite[] = [];
+  /** Open clips in screen units (x0, y0, x1, y1), innermost last, each already cut to the ones around it. */
+  private readonly clips: [number, number, number, number][] = [];
 
   constructor(
     public renderer: Renderer,
@@ -106,6 +108,7 @@ export class DrawContext {
   /** Reset per-frame state. The App calls this before drawing. */
   beginFrame(): void {
     this.emissive.length = 0;
+    this.clips.length = 0;
     this.lightUsed = false;
     this.pass = "world";
     this.dirty = true;
@@ -213,6 +216,8 @@ export class DrawContext {
     if ((pass === "light" || pass === "scratch") && !this.renderer.features.lighting) return;
     if (pass === "scratch" && !this.renderer.features.shadows) return;
     this.renderer.setPass(pass, clear);
+    // Renderers drop the clip when the target changes.
+    this.clips.length = 0;
     this.pass = pass;
     this.dirty = true;
     if (pass === "light") {
@@ -265,7 +270,13 @@ export class DrawContext {
     let sy = o.sy ?? 1;
     if (o.flipX) sx = -sx;
     if (o.flipY) sy = -sy;
-    const extent = Math.max(r.w * Math.abs(sx), r.h * Math.abs(sy));
+    let extent = Math.max(r.w * Math.abs(sx), r.h * Math.abs(sy));
+    if (o.rot) {
+      // Turned about its origin, the farthest corner decides.
+      const ox = o.ox ?? r.ox;
+      const oy = o.oy ?? r.oy;
+      extent = Math.max(extent, Math.hypot(Math.max(Math.abs(ox), Math.abs(r.w - ox)) * sx, Math.max(Math.abs(oy), Math.abs(r.h - oy)) * sy));
+    }
     if (this.pixelSnap) {
       x = Math.round(x);
       y = Math.round(y);
@@ -357,15 +368,42 @@ export class DrawContext {
     this.renderer.drawBatch(id, (o.alpha ?? 1) * this.alpha, o.tint ?? 0xffffff, cull, o.additive ?? false, o.smooth ?? false);
   }
 
-  /** Clip what follows to a rect in the current space; pair with `unclip`. Nested clips replace, not intersect. */
+  /** Clip what follows to a rect in the current space; pair with `unclip`. A clip inside another keeps to both. */
   clip(x: number, y: number, w: number, h: number): void {
     if (!this.renderer.clip) return;
-    this.apply();
-    this.renderer.clip(x, y, w, h);
+    const t = this.transform;
+    const xs = [t[0] * x + t[2] * y, t[0] * (x + w) + t[2] * y, t[0] * x + t[2] * (y + h), t[0] * (x + w) + t[2] * (y + h)];
+    const ys = [t[1] * x + t[3] * y, t[1] * (x + w) + t[3] * y, t[1] * x + t[3] * (y + h), t[1] * (x + w) + t[3] * (y + h)];
+    const box: [number, number, number, number] = [Math.min(...xs) + t[4], Math.min(...ys) + t[5], Math.max(...xs) + t[4], Math.max(...ys) + t[5]];
+    const outer = this.clips[this.clips.length - 1];
+    if (!outer && box[0] >= 0 && box[1] >= 0 && box[2] > box[0] && box[3] > box[1]) {
+      this.clips.push(box);
+      this.apply();
+      this.renderer.clip(x, y, w, h);
+      return;
+    }
+    // Renderers hold one clip, and the kernel moves its corner onto the screen without
+    // shortening it, so what is left of it is worked out here, in screen units.
+    const [ox0, oy0, ox1, oy1] = outer ?? [0, 0, this.renderer.width, this.renderer.height];
+    this.clips.push([Math.max(box[0], ox0), Math.max(box[1], oy0), Math.min(box[2], ox1), Math.min(box[3], oy1)]);
+    if (outer) this.renderer.unclip?.();
+    this.clipToTop();
   }
 
   unclip(): void {
+    this.clips.pop();
     this.renderer.unclip?.();
+    if (this.clips.length) this.clipToTop();
+  }
+
+  /** Hand the innermost open clip to the renderer in screen units. */
+  private clipToTop(): void {
+    const [x0, y0, x1, y1] = this.clips[this.clips.length - 1];
+    this.renderer.setTransform(IDENTITY_MAT);
+    this.dirty = true;
+    // Nothing left: a sliver past the screen's edge, as a renderer reads an empty clip as none.
+    if (!(x1 > x0 && y1 > y0)) this.renderer.clip?.(this.renderer.width + 8, this.renderer.height + 8, 1, 1);
+    else this.renderer.clip?.(x0, y0, x1 - x0, y1 - y0);
   }
 
   /** Draw a kernel node table in the current space. */
@@ -424,12 +462,13 @@ export class DrawContext {
     }
     const color = o.color ?? 0xffffff;
     if (o.font && o.font !== "pixel" && this.renderer.features.text) {
-      const w = this.renderer.measureText(text, o.font).width;
+      const size = this.renderer.measureText(text, o.font);
+      const w = size.width;
       if (this.pixelSnap) {
         x = Math.round(x);
         y = Math.round(y);
       }
-      if (!this.visible(x, y, w + o.font.size * 2)) return w;
+      if (!this.visible(x, y, Math.max(w, size.height) + o.font.size * 2)) return w;
       this.apply();
       this.renderer.text({ text, x, y, font: o.font, color, alpha: (o.alpha ?? 1) * this.alpha, align: o.align ?? "left", additive: o.additive, shadow: o.shadow });
       return w;

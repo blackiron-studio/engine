@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { BRIDGES, LAMPS, PATHS, PLACES, SPOKES, STREAM, pathDistance, waterAt } from "../src/places.ts";
 import { RULES, WORLD_H, WORLD_W, createGame, targetWispCount, tick } from "../src/game.ts";
 
 describe("Wisp Hollow rules", () => {
@@ -143,4 +144,69 @@ test("bringing three embers back heals once without reducing the score", () => {
   tick(s, { x: 1, y: 0 }, 1 / 60);
   expect(s.player.x).toBeGreaterThan(x);
   expect(s.player.lives).toBe(2);
+});
+
+describe("the places of the Hollow", () => {
+  test("each ember lights the nearest dark lamp, once", () => {
+    const s = createGame(3);
+    s.wisps.length = 0;
+    for (let n = 1; n <= 4; n++) {
+      const e = s.embers[0];
+      s.player.x = e.x;
+      s.player.y = e.y + 12;
+      const got = tick(s, { x: 0, y: 0 }, 1 / 60).find((ev) => ev.type === "collect");
+      expect(got && got.type === "collect" && got.lamp).toBeGreaterThanOrEqual(0);
+      expect(s.lamps.filter(Boolean)).toHaveLength(n);
+    }
+    expect(s.lamps).toHaveLength(LAMPS.length);
+  });
+
+  test("offerings wake the sleeping place nearest the last ember, and all six bring the dawn once", () => {
+    const s = createGame(5);
+    s.found = { x: PLACES[2].x, y: PLACES[2].y };
+    s.player.y = WORLD_H / 2 - 100;
+    const seen: string[] = [];
+    for (let i = 1; i <= PLACES.length + 1; i++) {
+      s.score = i * 3;
+      for (const ev of tick(s, { x: 0, y: 0 }, 1 / 60)) {
+        if (ev.type === "wake") seen.push(`wake ${ev.count}`);
+        if (ev.type === "dawn") seen.push("dawn");
+      }
+      if (i === 1) expect(s.woken).toEqual([2]);
+    }
+    expect(seen).toEqual(["wake 1", "wake 2", "wake 3", "wake 4", "wake 5", "wake 6", "dawn"]);
+    expect([...s.woken].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  test("a wisp gathers before it lunges, and one step aside is enough", () => {
+    const run = (dodge: boolean) => {
+      const s = createGame(1);
+      s.wisps.length = 1;
+      const w = s.wisps[0];
+      Object.assign(w, { x: s.player.x - 110, y: s.player.y - 16 });
+      const seen: { type: string; at: number }[] = [];
+      for (let i = 0; i < 80; i++) for (const ev of tick(s, { x: 0, y: dodge && w.mode !== "drift" ? 1 : 0 }, 1 / 60)) seen.push({ type: ev.type, at: s.time });
+      return seen;
+    };
+    const still = run(false), aside = run(true);
+    const at = (list: typeof still, type: string) => list.find((e) => e.type === type)?.at ?? NaN;
+    expect(at(still, "lunge") - at(still, "wind")).toBeGreaterThan(0.6);
+    expect(at(still, "hurt")).toBeGreaterThan(at(still, "lunge"));
+    expect(aside.some((e) => e.type === "lunge")).toBe(true);
+    expect(aside.some((e) => e.type === "hurt")).toBe(false);
+  });
+
+  test("wading is slower, bridges are dry, and every way is open from the shrine to its place", () => {
+    const [sx, sy] = STREAM[Math.floor(STREAM.length * 0.45)];
+    expect(waterAt(sx, sy)).toBe(1);
+    for (const [x, y] of BRIDGES) {
+      expect(waterAt(x, y)).toBe(0);
+      expect(pathDistance(x, y)).toBeLessThan(24);
+    }
+    const s = createGame(8);
+    s.wisps.length = 0;
+    const blocked = PATHS.flat().filter(([x, y]) => s.obstacles.some((o) => o.r > 0 && Math.hypot(o.x - x, (o.y - y) * 1.6) < o.r + RULES.playerRadius));
+    expect(blocked).toEqual([]);
+    expect(SPOKES).toHaveLength(PLACES.length);
+  });
 });

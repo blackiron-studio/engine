@@ -208,12 +208,13 @@ export class AnimationPlayer extends Node {
     const r = this.current;
     if (!r || r.done) return;
     const len = r.clip.length;
-    r.lastTime = r.time;
     r.time += dt * r.speed;
     r.blendTime += dt;
     if (r.time >= len && len > 0) {
       if (r.clip.loop) {
         this.apply(r, false, len);
+        // A call or sound at the end may have started another clip.
+        if (this.current !== r) return;
         r.time = r.time % len;
         r.lastTime = -1e-6;
       } else {
@@ -228,6 +229,7 @@ export class AnimationPlayer extends Node {
       }
     }
     this.apply(r, false);
+    r.lastTime = r.time;
   }
 
   /** Write track values for the playhead; triggers fire once when crossed. */

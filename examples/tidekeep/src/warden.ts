@@ -124,6 +124,7 @@ export class SwordArm {
     this.upper = body.add(new Mesh3D(arm.geometry, arm.material));
     this.lower = body.add(new Mesh3D(arm.geometry, arm.material));
     this.sword = body.add(new Mesh3D(sword.geometry, sword.material));
+    this.upper.castShadow = this.lower.castShadow = false;
     this.arc = body.add(ribbon(material));
   }
   update(s: Swing | undefined, time: number, walk: number) {

@@ -43,7 +43,7 @@ export class Tween<T extends object = Record<string, number>> {
     const e = this.ease(raw);
     const t = this.target as unknown as Record<string, number>;
     const to = this.to as unknown as Record<string, number>;
-    for (const k of this.keys) t[k] = this.from[k] + (to[k] - this.from[k]) * e;
+    for (const k of this.keys) t[k] = e === 1 ? to[k] : this.from[k] + (to[k] - this.from[k]) * e;
     this.opts.onUpdate?.(e);
     if (raw >= 1) {
       this.done = true;
@@ -73,18 +73,27 @@ export class Tweens {
   }
 
   update(dt: number): void {
-    if (this.list.length === 0) return;
+    const list = this.list;
     let write = 0;
-    for (let i = 0; i < this.list.length; i++) {
-      const tw = this.list[i];
-      if (!tw.update(dt)) this.list[write++] = tw;
+    let i = 0;
+    try {
+      // `clear` in a callback swaps the list: the rest of this one is cancelled.
+      while (i < list.length && list === this.list) {
+        const tw = list[i];
+        const done = tw.update(dt);
+        i++;
+        if (!done) list[write++] = tw;
+      }
+    } finally {
+      // Normally nothing is left; after a callback threw, keep the ones not reached.
+      for (; i < list.length; i++) if (!list[i].done) list[write++] = list[i];
+      list.length = write;
     }
-    this.list.length = write;
   }
 
   clear(): void {
     for (const t of this.list) t.cancel();
-    this.list.length = 0;
+    this.list = [];
   }
 
   get size(): number {

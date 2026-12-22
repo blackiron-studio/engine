@@ -236,6 +236,8 @@ export interface PathOptions {
   maxNodes?: number;
 }
 
+let scratch: { g: Int32Array; came: Int32Array; marks: Uint32Array; mark: number } | null = null;
+
 /**
  * A* over a grid from `from` to `to` through cells `passable` allows; returns the cells from
  * the start (exclusive) to the goal (inclusive), or null when there is no way.
@@ -246,38 +248,54 @@ export function findPath(cols: number, rows: number, passable: (col: number, row
   if (!inside(to.x, to.y) || !passable(to.x, to.y)) return null;
   const diagonal = opts.diagonal ?? false;
   const maxNodes = opts.maxNodes ?? 20000;
-  const key = (c: number, r: number) => r * cols + c;
-  const g = new Map<number, number>();
-  const came = new Map<number, number>();
-  const closed = new Set<number>();
-  // Binary heap of [f, key].
-  const heap: [number, number][] = [];
+  // Keys leave a one-cell border, so a start just off the map does not share a key with the far side.
+  const stride = cols + 2;
+  const key = (c: number, r: number) => (r + 1) * stride + c + 1;
+  if (![from.x, from.y, to.x, to.y].every(Number.isInteger) || from.x < -1 || from.y < -1 || from.x > cols || from.y > rows) return null;
+  // Per-cell working state in flat arrays kept between calls; a cell counts only when its mark
+  // is from this search. Taken for the duration, so a `passable` that searches gets its own.
+  const cells = stride * (rows + 2);
+  const work = scratch && scratch.g.length >= cells && scratch.mark < 0xfffffff0 ? scratch : { g: new Int32Array(cells), came: new Int32Array(cells), marks: new Uint32Array(cells), mark: 0 };
+  scratch = null;
+  const { g, came, marks } = work;
+  const open = (work.mark += 2);
+  const closed = open + 1;
+  // Binary heap of priorities and the keys beside them.
+  const heap: number[] = [];
+  const keys: number[] = [];
   const push = (f: number, k: number) => {
-    heap.push([f, k]);
-    let i = heap.length - 1;
+    let i = heap.length;
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (heap[p][0] <= heap[i][0]) break;
-      [heap[p], heap[i]] = [heap[i], heap[p]];
+      if (heap[p] <= f) break;
+      heap[i] = heap[p];
+      keys[i] = keys[p];
       i = p;
     }
+    heap[i] = f;
+    keys[i] = k;
   };
-  const pop = (): [number, number] => {
-    const top = heap[0];
-    const last = heap.pop() as [number, number];
-    if (heap.length) {
-      heap[0] = last;
+  const pop = (): number => {
+    const top = keys[0];
+    const f = heap.pop() as number;
+    const k = keys.pop() as number;
+    const n = heap.length;
+    if (n) {
       let i = 0;
       for (;;) {
         const l = i * 2 + 1;
         const r = l + 1;
         let m = i;
-        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
-        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        let least = f;
+        if (l < n && heap[l] < least) least = heap[(m = l)];
+        if (r < n && heap[r] < least) m = r;
         if (m === i) break;
-        [heap[m], heap[i]] = [heap[i], heap[m]];
+        heap[i] = heap[m];
+        keys[i] = keys[m];
         i = m;
       }
+      heap[i] = f;
+      keys[i] = k;
     }
     return top;
   };
@@ -287,21 +305,22 @@ export function findPath(cols: number, rows: number, passable: (col: number, row
     return diagonal ? 10 * Math.max(dx, dy) + 4 * Math.min(dx, dy) : 10 * (dx + dy);
   };
   const start = key(from.x, from.y);
-  g.set(start, 0);
+  g[start] = 0;
+  marks[start] = open;
   push(h(from.x, from.y), start);
   const goal = key(to.x, to.y);
   let expanded = 0;
   const steps: [number, number, number][] = [[1, 0, 10], [-1, 0, 10], [0, 1, 10], [0, -1, 10]];
   if (diagonal) steps.push([1, 1, 14], [1, -1, 14], [-1, 1, 14], [-1, -1, 14]);
   while (heap.length) {
-    const [, k] = pop();
-    if (closed.has(k)) continue;
+    const k = pop();
+    if (marks[k] === closed) continue;
     if (k === goal) break;
-    closed.add(k);
-    if (++expanded > maxNodes) return null;
-    const c = k % cols;
-    const r = (k - c) / cols;
-    const gk = g.get(k) as number;
+    marks[k] = closed;
+    if (++expanded > maxNodes) break;
+    const c = (k % stride) - 1;
+    const r = Math.floor(k / stride) - 1;
+    const gk = g[k];
     for (const [dc, dr, cost] of steps) {
       const nc = c + dc;
       const nr = r + dr;
@@ -309,20 +328,22 @@ export function findPath(cols: number, rows: number, passable: (col: number, row
       // No slipping between two blocked cells on a diagonal.
       if (dc !== 0 && dr !== 0 && (!passable(c + dc, r) || !passable(c, r + dr))) continue;
       const nk = key(nc, nr);
-      if (closed.has(nk)) continue;
+      if (marks[nk] === closed) continue;
       const ng = gk + cost;
-      if (ng < (g.get(nk) ?? Infinity)) {
-        g.set(nk, ng);
-        came.set(nk, k);
+      if (marks[nk] !== open || ng < g[nk]) {
+        marks[nk] = open;
+        g[nk] = ng;
+        came[nk] = k;
         push(ng + h(nc, nr), nk);
       }
     }
   }
-  if (!came.has(goal)) return null;
+  // Keep the arrays for the next call unless the map is enormous.
+  if (cells <= 1 << 20) scratch = work;
+  if (marks[goal] !== open || expanded > maxNodes) return null;
   const path: Cell[] = [];
-  for (let k = goal; k !== start; k = came.get(k) as number) {
-    const c = k % cols;
-    path.push({ x: c, y: (k - c) / cols });
+  for (let k = goal; k !== start; k = came[k]) {
+    path.push({ x: (k % stride) - 1, y: Math.floor(k / stride) - 1 });
   }
   return path.reverse();
 }

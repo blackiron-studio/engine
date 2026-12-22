@@ -105,7 +105,7 @@ function rubble() {
       0.14 + rand() * 0.32,
       0.17,
       0.282,
-      a,
+      rand() * tau,
       rand() * 0.52,
       rand() * 0.53,
     );
@@ -136,6 +136,25 @@ export class Aftermath {
   private falling: Fall[] = [];
   private settled: Node3D[] = [];
   constructor(private scene: Scene3D) {}
+  /** Build the settled poses ahead of the first casualty. */
+  prepare() {
+    const out: Mesh3D[] = [];
+    const keep = (key: string, build: () => Mesh3D) => {
+      if (!this.templates.has(key)) this.templates.set(key, build());
+      out.push(this.templates.get(key)!);
+    };
+    for (const [kind, side] of [
+      ["guard", 1],
+      ["guard", 2],
+      ["sage", 1],
+      ["sage", 2],
+      ["worker", 1],
+    ] as const)
+      for (const pose of [-1, 1]) keep(kind + side + ":" + pose, () => fallen(kind, side, pose));
+    keep("stain", stain);
+    keep("rubble", rubble);
+    return out;
+  }
   get count() {
     return this.settled.length;
   }
@@ -184,6 +203,7 @@ export class Aftermath {
     const pivot = base.add(new Node3D());
     pivot.rotation.y = yaw;
     if (p.unit) {
+      pivot.setScale(1.13);
       this.instance(pivot, p.kind + p.side + ":" + pose, () => fallen(p.kind, p.side, pose)).tint = 0xf3e7e9;
       this.instance(pivot, "stain", stain)
         .setPosition(0.14 * pose, 0, -0.331)
@@ -196,7 +216,8 @@ export class Aftermath {
     if (!this.falling.length) return;
     this.falling = this.falling.filter((f) => {
       const { piece: p, root, body, legs, pose, yaw, start } = f;
-      const t = clamp((f.age += dt) / 0.54, 0, 1);
+      // Masonry takes longer to come down than a soldier.
+      const t = clamp((f.age += dt) / (p.unit ? 0.54 : 1.45), 0, 1);
       if (p.unit) {
         const twist = Math.atan2(Math.sin(yaw - start), Math.cos(yaw - start));
         root.rotation.y = start + twist * (1 - (1 - t) ** 3);
@@ -210,8 +231,14 @@ export class Aftermath {
           m.y = 0.104 * k;
         }
       } else {
-        body.scale.y = Math.max(0.02, p.progress * (1 - t * t));
-        body.rotation.z = 0.084 * pose * t;
+        const fall = t * t * (1.6 - 0.6 * t),
+          quake = (1 - t) * 0.045;
+        body.scale.y = Math.max(0.05, p.progress * (1 - 0.72 * fall));
+        body.y = -p.r * 0.9 * fall;
+        body.x = Math.sin(f.age * 61) * quake;
+        body.z = Math.cos(f.age * 47) * quake;
+        body.rotation.z = 0.2 * pose * fall;
+        body.rotation.x = 0.1 * fall;
       }
       if (t < 1) return true;
       this.scene.world3D.remove(root);

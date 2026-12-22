@@ -33,13 +33,24 @@ try {
   const gl = app.canvas!.getContext("webgl2")!;
   check(gl.getError() === gl.NO_ERROR, "WebGL error");
   check(errors.length === 0, errors.join("; "));
+  // Drain the GPU queue after each frame, outside the CPU timer. The frames run back to back, so
+  // without it they queue up: a random GL call pays for earlier frames, and the GPU's own timer
+  // (`renderer.gpu`, which also holds samples from the mission before this) counts the wait.
+  const drained = new Uint8Array(4);
+  const drain = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, drained);
+  drain();
   const times: number[] = [];
+  const waits: number[] = [];
   for (let i = 0; i < 120; i++) {
     const t = performance.now();
     frame();
-    times.push(performance.now() - t);
+    const submitted = performance.now();
+    drain();
+    times.push(submitted - t);
+    waits.push(performance.now() - submitted);
   }
   times.sort((a, b) => a - b);
+  waits.sort((a, b) => a - b);
   const result = {
     status: "PASS",
     checks: [
@@ -58,6 +69,7 @@ try {
     diagnostics: s.diagnostics,
     renderer: app.renderer.diagnostics,
     frameCpuMs: { median: times[60], p95: times[114] },
+    gpuWaitMs: { median: waits[60], p95: waits[114] },
     errors,
     scope:
       "Real WebGL2 and game simulation; mouse pointer lock requires a separate user-gesture test.",

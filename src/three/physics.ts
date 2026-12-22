@@ -180,13 +180,15 @@ export class PhysicsWorld3D {
     this.world.timestep = dt;
     this.world.step(this.events);
     this.events.drainCollisionEvents((a, b, started) => {
+      // A callback may change scene, which disposes this world while events remain.
+      if (this.disposed) return;
       const ca = this.world.getCollider(a),
         cb = this.world.getCollider(b);
       if (ca && cb) {
         this.onCollision?.(ca, cb, started);
         const a = ca.parent(),
           b = cb.parent();
-        if (a && b) this.onBodyCollision?.(a, b, started);
+        if (a && b && !this.disposed) this.onBodyCollision?.(a, b, started);
       }
     });
     for (const [body, node] of this.bindings) {

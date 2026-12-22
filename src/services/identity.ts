@@ -32,6 +32,7 @@ export class Identity {
   private session: Session | null = null;
   private secret: string | null = null;
   private signingIn: Promise<Player> | null = null;
+  private renewing: { token: string; session: Promise<Session> } | null = null;
   private readonly listeners = new Set<(player: Player | null) => void>();
 
   constructor(opts: IdentityOptions) {
@@ -168,16 +169,41 @@ export class Identity {
     }
   }
 
-  private async renew(old: Session): Promise<Session> {
+  /** Calls that find the session expired together share one renewal: a refresh token works once. */
+  private renew(old: Session): Promise<Session> {
+    const now = this.session;
+    if (now && now.token !== old.token && now.player.id === old.player.id) return Promise.resolve(now);
+    if (this.renewing?.token !== old.token) {
+      const session = this.refreshed(old).finally(() => {
+        if (this.renewing?.session === session) this.renewing = null;
+      });
+      this.renewing = { token: old.token, session };
+    }
+    return this.renewing!.session;
+  }
+
+  private async refreshed(old: Session): Promise<Session> {
+    // The player may sign out or switch accounts while the backend answers; that stands.
+    const current = (): void => {
+      if (this.session?.token !== old.token) throw new ServiceError("unauthorized", "The session ended while it was being renewed");
+    };
+    current();
     let next: Session | null = null;
+    let fault: unknown = null;
     try {
       next = await this.provider.refresh(old);
     } catch (e) {
-      if (e instanceof ServiceError && e.kind === "offline") throw e;
+      const kind = e instanceof ServiceError ? e.kind : null;
+      if (kind === "offline") throw e;
+      // Anything but a refusal says nothing about the session, so it must not end it.
+      if (kind !== "unauthorized" && kind !== "unsupported") fault = e;
     }
+    current();
     // A guest can always come back with the secret; a linked player must sign in again.
     if (!next && old.player.anonymous && (old.secret ?? this.secret)) next = await this.provider.signInGuest(old.secret ?? this.secret);
+    current();
     if (!next) {
+      if (fault) throw fault;
       this.set(null);
       throw new ServiceError("unauthorized", "The session expired; sign in again");
     }

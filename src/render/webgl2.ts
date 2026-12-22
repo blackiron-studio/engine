@@ -130,6 +130,14 @@ export class WebGL2Renderer implements Renderer {
     this.lost = false;
   };
 
+  textVersion = 0;
+  /** A web font that arrives after its text was drawn: the glyphs cached so far are the fallback font's. */
+  private onFonts = () => {
+    this.textVersion++;
+    this.fontsChanged = true;
+  };
+  private fontsChanged = false;
+
   constructor(
     private readonly canvas: HTMLCanvasElement,
     width: number,
@@ -154,6 +162,7 @@ export class WebGL2Renderer implements Renderer {
     this.gl = gl;
     this.scaleMode = opts.scale ?? (opts.renderScale ? Math.max(1, Math.floor(opts.renderScale)) : "native");
     canvas.addEventListener("webglcontextlost", this.onLost);
+    document.fonts?.addEventListener?.("loadingdone", this.onFonts);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
     this.init();
   }
@@ -375,7 +384,8 @@ export class WebGL2Renderer implements Renderer {
 
   uploadAtlas(atlas: Atlas): void {
     const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
-    if (atlas.width > limit || atlas.height > limit) throw new RangeError(`Atlas ${atlas.width}×${atlas.height} exceeds this GPU's maximum texture size ${limit}`);
+    // A lost context answers null; the restore uploads the atlas kept below.
+    if (limit && (atlas.width > limit || atlas.height > limit)) throw new RangeError(`Atlas ${atlas.width}×${atlas.height} exceeds this GPU's maximum texture size ${limit}`);
     this.kernel.setWhite(atlas.whiteU, atlas.whiteV);
     // A sprite named "shadow" is what the kernel draws under nodes that ask for one.
     if (atlas.has("shadow")) {
@@ -482,6 +492,7 @@ export class WebGL2Renderer implements Renderer {
   begin(clearColor: number): void {
     if (this.lost) return;
     this.ensureTargets();
+    this.glyphs?.recycle();
     this.frameStart = performance.now();
     this.stats.drawCalls = 0;
     this.stats.sprites = 0;
@@ -578,6 +589,10 @@ export class WebGL2Renderer implements Renderer {
   }
 
   private glyphCache(): GlyphCache {
+    if (this.fontsChanged) {
+      this.fontsChanged = false;
+      this.glyphs?.reset();
+    }
     if (!this.glyphs) this.glyphs = new GlyphCache(this.fbW > 0 ? this.fbW / this.width : 1);
     return this.glyphs;
   }
@@ -880,6 +895,7 @@ export class WebGL2Renderer implements Renderer {
     this.stage3D = null;
     this.frame3D = null;
     this.canvas.removeEventListener("webglcontextlost", this.onLost);
+    document.fonts?.removeEventListener?.("loadingdone", this.onFonts);
     this.canvas.removeEventListener("webglcontextrestored", this.onRestored);
     const ext = this.gl.getExtension("WEBGL_lose_context");
     ext?.loseContext();

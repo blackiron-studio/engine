@@ -13,15 +13,20 @@ export class Emitter<E extends Record<string, unknown[]>> {
   }
 
   once<K extends keyof E>(name: K, fn: Listener<E[K]>): () => void {
-    const off = this.on(name, ((...args: E[K]) => {
+    const once = ((...args: E[K]) => {
       off();
       fn(...args);
-    }) as Listener<E[K]>);
+    }) as Listener<E[K]> & { original?: Listener<E[K]> };
+    once.original = fn;
+    const off = this.on(name, once);
     return off;
   }
 
   off<K extends keyof E>(name: K, fn: Listener<E[K]>): void {
-    this.map.get(name)?.delete(fn as Listener<never>);
+    const set = this.map.get(name);
+    if (!set || set.delete(fn as Listener<never>)) return;
+    // Added with `once`: the set holds its wrapper.
+    for (const l of set) if ((l as { original?: unknown }).original === fn) return void set.delete(l);
   }
 
   emit<K extends keyof E>(name: K, ...args: E[K]): void {

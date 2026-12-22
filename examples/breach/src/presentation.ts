@@ -1,47 +1,72 @@
-import { refinery } from "./refinery.ts";
-import { buildGantries } from "./gantries.ts";
+// Puts the station, its lights, the guns and the drones into the scene. The shapes come from
+// station.ts, guns.ts and drones.ts, the surfaces from surfaces.ts; this file gives each finish its
+// material, hangs the lamps and moves the few parts that move.
+
 import {
   Geometry3D,
   Material3D,
   Mesh3D,
   Node3D,
   PointLight3D,
-  Vec3 as BoundsPoint,
+  SpotLight3D,
   Texture3D,
   SkyDome3D,
-  skyTexture, Vec3, decalTexture, projectDecals,
-  surface,
-  heightToNormal,
-  terrainGeometry,
+  Vec3,
+  bakeIrradiance,
   computeNormals,
-  type SurfaceKind,
-  type Material3DOptions,
-  type SurfaceOptions,
+  eulerFromBasis,
+  projectDecals,
+  type Decal3D,
   type SurfaceTextures,
   type Scene3D,
   type PhysicsBackend3D,
   NavigationGrid3D,
 } from "@blackiron-studio/engine/three";
-import { noise } from "@blackiron-studio/engine/art";
 import { RELAYS, SOLIDS } from "./level.ts";
-import { type DroneModel, type Model, barrierFrame, console_, crateCaps, drone as droneModel, drum, pillarCollars, pulseRifle, rifleMag, scatterPump, scattergun, signFrame } from "./models.ts";
+import { type DroneModel, drone as droneModel } from "./drones.ts";
+import { DIGITS, HEAT, type HandModel, READOUT, SEGMENTS, leftHand, pulseRifle, rifleBolt, rifleMag, rightHand, scatterPump, scattergun } from "./guns.ts";
+import { type Finish, type Model, type V3, boxUV, merge } from "./sculpt.ts";
+import { BEACONS, COOL, LAMPS, buildYard, coreRing, relayConsole } from "./station.ts";
+import {
+  MARKS,
+  type Mark,
+  bareSurface,
+  beamTexture,
+  clothSurface,
+  concreteSurface,
+  deckSurface,
+  edgeSurface,
+  flareTexture,
+  grateSurface,
+  hazardSurface,
+  letterCell,
+  letterTexture,
+  macroMap,
+  markTexture,
+  microSurface,
+  panelSurface,
+  seaSurface,
+  stationProbe,
+  stippleSurface,
+  stormSky,
+  swatchSheet,
+} from "./surfaces.ts";
 
-type V3 = [number, number, number];
-
-/** Palette shared by the world and the HUD: storm slate, station cyan, relay amber. */
+/** Palette shared by the world and the HUD: storm slate, station cyan, relay amber; red is the enemy's. */
 export const P = {
   chalk: 0xe9e6da,
   light: 0xd6d2c4,
-  steel: 0x7d8c95,
+  steel: 0x9aa8b0,
   dark: 0x1c2831,
-  black: 0x0a1016,
+  black: 0x070b0f,
   orange: 0xff8a3d,
   amber: 0xffb347,
   cyan: 0x5ff3d8,
   red: 0xff4b3e,
-  ground: 0x4f5559,
-  hazard: 0xe8ac2a,
 };
+
+/** The red of a drone's eye, deep enough not to wash out to pink when it glows. */
+export const HOSTILE = 0xff1a0e;
 
 /** A drone in the scene (see BreachArt.drone). */
 export interface DroneVisual {
@@ -52,832 +77,649 @@ export interface DroneVisual {
   coreScale: V3;
   rotors: { node: Node3D; chunk: Node3D }[];
   chunks: { node: Node3D; center: V3; radius: number }[];
+  /** Armour still on, next to go first. */
+  armour: { node: Node3D; center: V3; radius: number }[];
   muzzles: V3[];
   eye: V3;
   scale: number;
+  /** Its searchlight. */
+  lamp: SpotLight3D;
+  /** Its pale plating, which flashes when it is hit. */
+  hull: Mesh3D[];
+  /** Swap the whole model for its separate chunks, to fly apart. */
+  breakUp: () => void;
 }
 
-// ------------------------------------------------------------------ baked surface cache
-// Textures are baked once per process and shared by every BreachScene (restarts are instant).
-// They are never handed to scene.resources, so a scene teardown does not dispose them.
-
-type Texel = { h: number; c: [number, number, number]; r: number; m: number };
-const baked = new Map<string, SurfaceTextures>();
-let sky: Texture3D | undefined;
-
-function bake(key: string, size: number, bump: number, fn: (u: number, v: number) => Texel): SurfaceTextures {
-  let s = baked.get(key);
-  if (s) return s;
-  const n = size * size,
-    height = new Float32Array(n),
-    albedo = new Uint8Array(n * 4),
-    mr = new Uint8Array(n * 4),
-    b = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
-  for (let y = 0; y < size; y++)
-    for (let x = 0; x < size; x++) {
-      const t = fn((x + 0.5) / size, (y + 0.5) / size),
-        i = y * size + x;
-      height[i] = t.h;
-      albedo.set([b(t.c[0]), b(t.c[1]), b(t.c[2]), 255], i * 4);
-      mr.set([255, b(t.r), b(t.m), 255], i * 4);
-    }
-  const tex = (d: Uint8Array) => new Texture3D(size, size, d, "linear", "repeat", "repeat", "linear-mipmap-linear");
-  s = {
-    map: tex(albedo),
-    normalMap: tex(heightToNormal(height, size, size, bump)),
-    metallicRoughnessMap: tex(mr),
-    material: { roughness: 1, metallic: 1 },
-  };
-  baked.set(key, s);
-  return s;
+/** A first-person gun: its moving parts, its hands and its own glow. */
+export interface GunVisual {
+  node: Node3D;
+  /** The magazine or the pump. */
+  part: Node3D;
+  bolt: Node3D | null;
+  left: Node3D;
+  /** Where the support hand rests. */
+  hold: V3;
+  heat: Material3D;
 }
 
-/** A solid part's colour, roughness and metalness. */
-export type Finish = [color: number, roughness: number, metallic: number];
-
-function baseSurface(key: string, kind: SurfaceKind, o: SurfaceOptions): SurfaceTextures {
-  let s = baked.get(key);
-  if (!s) baked.set(key, (s = surface(kind, o)));
-  return s;
-}
-
-const frac = (v: number) => v - Math.floor(v);
-const mix = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
-  a[0] + (b[0] - a[0]) * t,
-  a[1] + (b[1] - a[1]) * t,
-  a[2] + (b[2] - a[2]) * t,
-];
-
-/** Diagonal safety stripes: chipped yellow paint over dark steel. */
-const hazardSurface = () =>
-  bake("hazard", 256, 3, (u, v) => {
-    const stripe = frac((u + v) * 2) < 0.5 ? 1 : 0;
-    const wearN = noise.fbm(u * 6, v * 6, { seed: 41, octaves: 5, period: 6 }) * 0.5 + 0.5;
-    const chip = noise.smoothstep(0.68, 0.74, wearN);
-    const grime = noise.fbm(u * 3, v * 3, { seed: 43, octaves: 4, period: 3 }) * 0.5 + 0.5;
-    const grain = noise.perlin(u * 96, v * 96, 44, 96) * 0.04;
-    let c: [number, number, number] = stripe > 0.5 ? [0.86, 0.6, 0.12] : [0.07, 0.075, 0.08];
-    c = mix(c, [c[0] * 0.6, c[1] * 0.6, c[2] * 0.6], grime * 0.5);
-    c = mix(c, [0.36, 0.37, 0.38], chip);
-    return { h: 0.6 - chip * 0.25 + grain, c: [c[0] + grain, c[1] + grain, c[2] + grain], r: 0.55 + grime * 0.25 - chip * 0.2, m: chip * 0.9 };
-  });
-
-/** Open steel floor grating with dark voids below. */
-const grateSurface = () =>
-  bake("grate", 256, 4, (u, v) => {
-    const n = 10,
-      fx = frac(u * n),
-      fy = frac(v * n * 2),
-      bar = Math.max(noise.smoothstep(0.24, 0.16, Math.min(fx, 1 - fx) * 2), noise.smoothstep(0.3, 0.2, Math.min(fy, 1 - fy) * 2));
-    const grime = noise.fbm(u * 4, v * 4, { seed: 51, octaves: 4, period: 4 }) * 0.5 + 0.5;
-    const brush = noise.perlin(u * 4, v * 128, 52, 4) * 0.05;
-    const metal: [number, number, number] = mix([0.42, 0.44, 0.46], [0.22, 0.21, 0.2], grime * 0.7);
-    const c = mix([0.015, 0.017, 0.02], [metal[0] + brush, metal[1] + brush, metal[2] + brush], bar);
-    return { h: bar, c, r: bar > 0.5 ? 0.38 + grime * 0.35 : 0.95, m: bar * (0.9 - grime * 0.4) };
-  });
-
-/** Wind-driven sea swell for the ocean normal map. */
-const oceanSurface = () =>
-  bake("ocean", 256, 1.6, (u, v) => {
-    const h = noise.fbm(u * 5, v * 5, { seed: 61, octaves: 5, period: 5 }) * 0.6 + noise.ridged(u * 3, v * 9, { seed: 62, octaves: 3, period: 3 }) * 0.3;
-    return { h, c: [0.05, 0.08, 0.1], r: 0.1, m: 0 };
-  });
-
-const SURFACES = {
-  floor: () => baseSurface("floor", "tiles", { color: "#6a7074", accent: "#3b4044", repeat: 2, size: 512, wear: 0.45, variation: 0.16, seed: 3 }),
-  concrete: () => baseSurface("concrete", "concrete", { color: "#86857f", accent: "#46443f", size: 512, wear: 0.6, seed: 5 }),
-  darkConcrete: () => baseSurface("darkConcrete", "concrete", { color: "#4f555b", accent: "#25282c", size: 256, wear: 0.5, seed: 9 }),
-  panel: () => baseSurface("panel", "metal", { color: "#5a6873", accent: "#1f262c", repeat: 2, size: 256, wear: 0.5, seed: 11 }),
-  bare: () => baseSurface("bare", "metal", { color: "#8b9198", accent: "#30353a", repeat: 1, size: 256, wear: 0.35, seed: 13 }),
-  hex: () => baseSurface("hex", "hex", { color: "#2b3946", accent: "#0b1115", repeat: 4, size: 256, seed: 15 }),
+type Look = { skin?: () => SurfaceTextures; color: number; rough: number; metal: number; wet?: number };
+/** Scuffed chamfers, by the kind of finish they belong to. */
+type Edge = "edgeDark" | "edgeSteel" | "edgePale" | "edgeWarm";
+/** What a part is drawn with: a finish of its own, or `trim`, the one material all the small parts share. */
+type Slot = Finish | "trim";
+/** Every finish: its surface, colour, gloss and metal. */
+const LOOKS: Record<Finish | Edge, Look> = {
+  edgeDark: { skin: edgeSurface, color: 0x656d74, rough: 0.68, metal: 0.7 },
+  edgeSteel: { skin: edgeSurface, color: 0x8b949a, rough: 0.6, metal: 0.8 },
+  edgePale: { skin: edgeSurface, color: 0x8a9190, rough: 0.72, metal: 0.3 },
+  edgeWarm: { skin: edgeSurface, color: 0xb98a52, rough: 0.72, metal: 0.3 },
+  gunmetal: { skin: microSurface, color: 0x434a51, rough: 0.52, metal: 0.8 },
+  polymer: { skin: stippleSurface, color: 0x20242a, rough: 0.72, metal: 0.02 },
+  ceramic: { skin: microSurface, color: 0x646e6c, rough: 0.74, metal: 0.05 },
+  bone: { skin: microSurface, color: 0x685a43, rough: 0.62, metal: 0.08 },
+  steel: { skin: microSurface, color: 0xa5adb3, rough: 0.34, metal: 1 },
+  rubber: { skin: stippleSurface, color: 0x121417, rough: 0.95, metal: 0 },
+  orange: { skin: microSurface, color: 0xd8652a, rough: 0.6, metal: 0.05 },
+  void: { color: 0x050607, rough: 1, metal: 0 },
+  brass: { skin: microSurface, color: 0xd2a452, rough: 0.34, metal: 1 },
+  glove: { skin: clothSurface, color: 0x3d3f3b, rough: 0.95, metal: 0 },
+  sleeve: { skin: clothSurface, color: 0x323c3c, rough: 1, metal: 0 },
+  leather: { skin: stippleSurface, color: 0x5a3d28, rough: 0.8, metal: 0 },
+  shellRed: { skin: stippleSurface, color: 0xa02a20, rough: 0.55, metal: 0 },
+  glass: { color: 0x9fd8e0, rough: 0.06, metal: 0 },
+  hullLight: { skin: panelSurface, color: 0xb4babb, rough: 0.72, metal: 0.8 },
+  hullDark: { skin: microSurface, color: 0x353c43, rough: 0.62, metal: 0.7 },
+  armour: { skin: panelSurface, color: 0x929da2, rough: 0.7, metal: 1 },
+  armourRed: { skin: microSurface, color: 0xc0392c, rough: 0.6, metal: 0.05 },
+  mech: { skin: microSurface, color: 0x5d646a, rough: 0.5, metal: 0.9 },
+  sheet: { skin: panelSurface, color: 0x97a2a5, rough: 1, metal: 1 },
+  sheetDark: { skin: panelSurface, color: 0x4c565d, rough: 1, metal: 1 },
+  sheetTeal: { skin: panelSurface, color: 0x4d7270, rough: 1, metal: 1 },
+  sheetOrange: { skin: panelSurface, color: 0xc86a2c, rough: 1, metal: 1 },
+  sheetRed: { skin: panelSurface, color: 0x9a3a2c, rough: 1, metal: 1 },
+  sheetWhite: { skin: panelSurface, color: 0xc9cdca, rough: 1, metal: 1 },
+  girder: { skin: bareSurface, color: 0x626d74, rough: 1, metal: 0.55 },
+  bare: { skin: bareSurface, color: 0xb0b8bc, rough: 0.8, metal: 0.85 },
+  concrete: { skin: concreteSurface, color: 0xb9bdbd, rough: 1, metal: 1 },
+  grate: { skin: grateSurface, color: 0x98a0a4, rough: 1, metal: 0.6, wet: 0.7 },
+  hazard: { skin: hazardSurface, color: 0xffffff, rough: 1, metal: 1 },
+  yellow: { skin: microSurface, color: 0xc88f1f, rough: 0.8, metal: 0.05 },
+  black: { skin: microSurface, color: 0x14181b, rough: 0.8, metal: 0.3 },
+  cable: { skin: stippleSurface, color: 0x15181b, rough: 0.7, metal: 0 },
 };
 
-// ------------------------------------------------------------------ geometry helpers
+/** A quad facing +z, one unit across. */
+const quad = () => new Geometry3D([-0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0], [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], [0, 1, 2, 0, 2, 3], [0, 0, 0, 1, 1, 1, 1, 0]);
 
-/** Box-projected UVs at `scale` repeats per world unit, for any local positions/normals. */
-function boxUV(p: ArrayLike<number>, n: ArrayLike<number>, s: number): number[] {
-  const uv: number[] = [];
-  for (let i = 0; i < p.length; i += 3) {
-    const ax = Math.abs(n[i]),
-      ay = Math.abs(n[i + 1]),
-      az = Math.abs(n[i + 2]);
-    if (ay >= ax && ay >= az) uv.push(p[i] * s, p[i + 2] * s);
-    else if (ax >= az) uv.push(p[i + 2] * s, p[i + 1] * s);
-    else uv.push(p[i] * s, p[i + 1] * s);
-  }
-  return uv;
+/** Which chamfer a finish wears. */
+const EDGES: Partial<Record<Finish, Edge>> = {
+  ceramic: "edgePale", bone: "edgeWarm", steel: "edgeSteel", orange: "edgeWarm", brass: "edgeWarm", shellRed: "edgeWarm",
+  sheet: "edgePale", sheetTeal: "edgePale", sheetWhite: "edgePale", sheetOrange: "edgeWarm", sheetRed: "edgeWarm", bare: "edgeSteel", girder: "edgeSteel",
+  concrete: "edgePale", grate: "edgeSteel", hazard: "edgeWarm", yellow: "edgeWarm",
+};
+/**
+ * How a model's parts map to materials. Every material is a draw call per area, chunk or gun, and
+ * those cost more than the triangles do. So chamfers, cables, rubber and other small parts all take
+ * `trim`: one material whose map holds a swatch of each finish.
+ */
+type Palette = ReadonlySet<Finish>;
+const YARD: Palette = new Set(["black", "cable", "sheetWhite", "rubber", "yellow", "orange", "polymer"]);
+const PROP: Palette = new Set(["black", "cable", "sheetWhite", "rubber", "yellow", "orange", "polymer", "hazard", "girder", "bare"]);
+const GUN: Palette = new Set(["cable", "void", "rubber", "orange", "brass", "shellRed"]);
+const HAND: Palette = new Set(["cable", "void", "rubber", "orange", "polymer", "gunmetal", "ceramic", "steel"]);
+const DRONE: Palette = new Set(["hullDark", "mech", "steel", "gunmetal", "cable", "armourRed", "rubber"]);
+
+type Built = { g: Geometry3D; slot: Slot | null; color: number }[];
+/** Geometry is built once per process and shared by every scene, so a restart does not model the station again. */
+const cache = new Map<string, Built>();
+const SWATCHES = Object.keys(LOOKS) as (Finish | Edge)[];
+const CELLS = [8, Math.ceil(SWATCHES.length / 8)] as const;
+/** The swatch sheet for `trim`: colour, gloss and metal of every finish, a little uneven. */
+let trim: ReturnType<typeof swatchSheet> | undefined;
+const trimSurface = () => (trim ??= swatchSheet(SWATCHES.map((n) => LOOKS[n]), CELLS[0], CELLS[1]));
+/** Move a part's texture coordinates onto its swatch, keeping some drift along its length. */
+function toSwatch(g: Geometry3D, name: Finish | Edge): Geometry3D {
+  const i = SWATCHES.indexOf(name),
+    cell = [i % CELLS[0], Math.floor(i / CELLS[0])],
+    wave = (v: number) => Math.abs((v - Math.floor(v)) * 2 - 1);
+  return new Geometry3D(g.positions, g.normals, g.indices, g.uvs.map((v, k) => (cell[k % 2] + 0.14 + 0.72 * wave(v * 0.63 + (k % 2) * 0.31)) / CELLS[k % 2]));
 }
-
-/** A tube along a polyline (pipes, cables), UV'd along its length. */
-function tubeGeometry(points: [number, number, number][], r: number, sides = 6): Geometry3D {
-  const pos: number[] = [],
-    nor: number[] = [],
-    uv: number[] = [],
-    idx: number[] = [];
-  let along = 0;
-  for (let i = 0; i < points.length; i++) {
-    const a = points[Math.max(0, i - 1)],
-      b = points[Math.min(points.length - 1, i + 1)];
-    let tx = b[0] - a[0],
-      ty = b[1] - a[1],
-      tz = b[2] - a[2];
-    const tl = Math.hypot(tx, ty, tz) || 1;
-    tx /= tl;
-    ty /= tl;
-    tz /= tl;
-    // Side vector perpendicular to the tangent and world up (or X for vertical runs).
-    let ux = 0,
-      uy = 1,
-      uz = 0;
-    if (Math.abs(ty) > 0.9) {
-      ux = 1;
-      uy = 0;
-    }
-    let sx = ty * uz - tz * uy,
-      sy = tz * ux - tx * uz,
-      sz = tx * uy - ty * ux;
-    const sl = Math.hypot(sx, sy, sz) || 1;
-    sx /= sl;
-    sy /= sl;
-    sz /= sl;
-    const bx = sy * tz - sz * ty,
-      by = sz * tx - sx * tz,
-      bz = sx * ty - sy * tx;
-    if (i > 0) {
-      const p = points[i - 1];
-      along += Math.hypot(points[i][0] - p[0], points[i][1] - p[1], points[i][2] - p[2]);
-    }
-    for (let k = 0; k <= sides; k++) {
-      const t = (k / sides) * Math.PI * 2,
-        c = Math.cos(t),
-        s = Math.sin(t),
-        nx = sx * c + bx * s,
-        ny = sy * c + by * s,
-        nz = sz * c + bz * s;
-      pos.push(points[i][0] + nx * r, points[i][1] + ny * r, points[i][2] + nz * r);
-      nor.push(nx, ny, nz);
-      uv.push(along * 2, (k / sides) * Math.PI * 2 * r * 2);
-    }
+function build(key: string, make: () => Model, palette: Palette): Built {
+  let list = cache.get(key);
+  if (list && !list.some((p) => p.g.disposed)) return list;
+  list = [];
+  const m = make(),
+    slots = new Map<Slot, Geometry3D[]>(),
+    put = (slot: Slot, g: Geometry3D) => {
+      const s = slots.get(slot);
+      if (s) s.push(g);
+      else slots.set(slot, [g]);
+    };
+  const glows = new Map<number, Geometry3D[]>();
+  for (const p of m.parts) {
+    const { body, edge } = p.shape.build();
+    if (body) palette.has(p.finish) ? put("trim", toSwatch(body, p.finish)) : put(p.finish, body);
+    if (edge) put("trim", toSwatch(edge, EDGES[p.finish] ?? "edgeDark"));
   }
-  for (let i = 0; i < points.length - 1; i++)
-    for (let k = 0; k < sides; k++) {
-      const a = i * (sides + 1) + k,
-        b = a + sides + 1;
-      idx.push(a, b, a + 1, a + 1, b, b + 1);
-    }
-  return new Geometry3D(pos, nor, idx, uv);
+  for (const gl of m.glows) {
+    const g = gl.shape.buildOne();
+    if (g) glows.set(gl.color, [...(glows.get(gl.color) ?? []), g]);
+  }
+  for (const [slot, g] of slots) list.push({ g: merge(g), slot, color: 0 });
+  for (const [color, g] of glows) list.push({ g: merge(g), slot: null, color });
+  cache.set(key, list);
+  return list;
 }
-
-const catenary = (a: [number, number, number], b: [number, number, number], sag: number, n = 14): [number, number, number][] =>
-  Array.from({ length: n + 1 }, (_, i) => {
-    const t = i / n;
-    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - sag * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t];
-  });
+let yard: { area: string; list: Built }[] | undefined;
+let droneModels: (DroneModel | undefined)[] = [];
+let hands: { left: HandModel; right: HandModel } | undefined;
 
 /** Game-specific art, exclusively constructed with engine geometry/material APIs. */
 export class BreachArt {
   readonly cube: Geometry3D;
   readonly sphere: Geometry3D;
   readonly cylinder: Geometry3D;
-  readonly ring: Geometry3D;
-  private materials = new Map<string, Material3D>();
-  /** Built geometry per model, shared by every mount of it in this scene. */
-  private built = new Map<Model, { g: Geometry3D; m: Material3D; glow: boolean }[]>();
-  private models = new Map<string, Model>();
-  private drones: (DroneModel | undefined)[] = [];
-  private boxes = new Map<string, Geometry3D>();
-  private cylinders = new Map<string, Geometry3D>();
+  readonly quad: Geometry3D;
+  private readonly materials = new Map<string, Material3D>();
+  private readonly lettering = new Material3D({ map: letterTexture(), alphaMode: "BLEND", roughness: 0.7 });
+  private readonly backlit = new Material3D({ map: letterTexture(), alphaMode: "BLEND", shading: "unlit" });
   readonly root: Node3D;
   readonly relays: Node3D[] = [];
-  readonly relayLamps: Material3D[] = [];
-  readonly relayLights: PointLight3D[] = [];
-  readonly relayBeams: Mesh3D[] = [];
-  private readonly gantries: ReturnType<typeof buildGantries>;
-  readonly rotor: Node3D;
-  readonly beacons: Mesh3D[] = [];
+  private readonly relayLights: PointLight3D[] = [];
+  private readonly relayGlows: Material3D[] = [];
+  private readonly relayScreens: Mesh3D[] = [];
+  private readonly rings: Node3D[] = [];
+  private readonly beacons: Mesh3D[] = [];
+  private readonly beams: { mesh: Mesh3D; up: Vec3 }[] = [];
+  private readonly flares: Mesh3D[] = [];
+  readonly lamps: SpotLight3D[] = [];
+  readonly coreLight: PointLight3D;
+  private readonly plasma: Mesh3D[] = [];
+  private readonly fans: Node3D[] = [];
+  private readonly swell: Mesh3D;
+  readonly sky: SkyDome3D;
   readonly weaponRoot = new Node3D();
-  readonly weaponModels: Node3D[] = [];
-  /** The part that moves on each gun: the rifle's magazine, the scattergun's pump. */
-  readonly weaponParts: Node3D[] = [];
-  /** Each gun's own glow material (vents and strips), so firing can heat it up. */
-  readonly weaponGlows: Material3D[] = [];
+  readonly guns: GunVisual[] = [];
   /** Muzzles and ejection ports in gun space. */
-  readonly muzzles: V3[] = [[0, 0, -0.81], [0, 0, -0.79]];
-  readonly ports: V3[] = [[0.07, 0.015, -0.24], [0.08, 0.0, -0.2]];
-  readonly muzzle: Mesh3D;
+  readonly muzzles: V3[] = [
+    [0, 0.012, -0.8],
+    [0, 0.022, -0.765],
+  ];
+  readonly ports: V3[] = [
+    [0.03, 0.024, -0.11],
+    [0.044, 0.014, -0.12],
+  ];
   readonly muzzleLight: PointLight3D;
-  readonly s: Record<string, Material3D>;
+  /** A faint lamp over the player's shoulder, so the hands and gun read in the dark parts of the deck. */
+  readonly fill = new PointLight3D(0xdcebf2, 4.2, 2.4);
+  private readonly digits: Mesh3D[] = [];
+  private readonly readout: Material3D;
+  private shown = -1;
+
   constructor(
     readonly scene: Scene3D,
     readonly physics: PhysicsBackend3D,
   ) {
-    this.root = scene.world3D;
+    const root = (this.root = scene.world3D),
+      env = scene.environment;
     const own = <T extends Geometry3D>(g: T) => scene.resources.own(g);
     this.cube = own(Geometry3D.beveledBox());
     this.sphere = own(Geometry3D.sphere(1, 20, 14));
     this.cylinder = own(Geometry3D.cylinder(1, 1, 24));
-    this.ring = own(Geometry3D.torus(1, 0.055, 40, 8));
-    const surf = this.surf;
-    this.s = {
-      floor: surf(SURFACES.floor(), { roughness: 0.44, metallic: 0.42 }),
-      concrete: surf(SURFACES.concrete()),
-      darkConcrete: surf(SURFACES.darkConcrete()),
-      panel: surf(SURFACES.panel(), { metallic: 0.3, roughness: 0.95 }),
-      panelOrange: surf(SURFACES.panel(), { metallic: 0.35, color: 0xd9824a }),
-      bare: surf(SURFACES.bare(), { metallic: 0.7, roughness: 0.85 }),
-      hex: surf(SURFACES.hex(), { metallic: 0.8, roughness: 0.9 }),
-      grate: surf(grateSurface(), { metallic: 0.75 }),
-      hazard: surf(hazardSurface()),
-      ocean: surf(oceanSurface(), { metallic: 0, roughness: 0.14, color: 0x9fb3c0 }),
-    };
-    const s = this.s,
-      root = this.root;
+    this.quad = own(quad());
 
-    // ------------------------------------------------------------ sky, sea and horizon
-    sky ??= skyTexture({
-        zenith: "#0d1420",
-        horizon: "#6d6577",
-        ground: "#10171f",
-        sunDirection: { x: -0.78, y: 0.46, z: -0.42 },
-        sunColor: "#ff9a52",
-        sunSize: 1.4,
-        sunGlow: 0.75,
-        clouds: 0.68,
-        cloudColor: "#3c4252",
-        stars: 0,
-        seed: 21,
-        resolution: 1024,
-      });
-    scene.environment.reflectionMap = sky;
-    scene.environment.occluders = SOLIDS.filter((s) => s.kind === "wall").map((s) => ({
-      min: new BoundsPoint(s.x - s.w * 0.48, s.y - s.h * 0.48, s.z - s.d * 0.48),
-      max: new BoundsPoint(s.x + s.w * 0.48, s.y + s.h * 0.48, s.z + s.d * 0.48),
-    }));
-    if (scene.environment.quality !== "portable") s.concrete.map?.compress();
-    s.floor.wettable = s.grate.wettable = s.ocean.wettable = 1;
-    s.concrete.wettable = 0.64;
-    s.floor.roughness = 0.39;
-    s.floor.metallic = 0.63;
-    s.floor.detailMap = s.concrete.map;
-    s.floor.detailScale = 1.8;
-    s.ocean.water = 0.14;
-    root.add(new SkyDome3D(scene.camera3D, sky));
-    const sea = root.add(new Mesh3D(own(terrainGeometry({ width: 700, depth: 700, segments: 84, uvScale: 0.035 })), s.ocean)).setPosition(0, -14, 0);
-    sea.castShadow = sea.receiveShadow = false;
-
-    // ------------------------------------------------------------ authored solids
-    for (const so of SOLIDS) {
-      if (so.kind === "floor") {
-        const deck = this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.floor, 0.25, 0);
-        const marks = projectDecals(
-          deck,
-          Array.from({ length: 24 }, (_, i) => ({
-            center: new Vec3((i % 2 ? 1 : -1) * (1.45 + ((i * 7) % 5) * 0.8), 0, 17 - Math.floor(i / 2) * 3.65),
-            angle: Math.sin(i * 18) * 0.29,
-            width: 1.8,
-            height: 2.4,
-            depth: 0.12,
-            offset: 0.005,
-          })),
-        );
-        if (marks) {
-          const paint = scene.resources.own(
-            decalTexture(256, (x, z) => {
-              const grit = noise.hash01(Math.floor(92 * x), Math.floor(92 * z), 8);
-              const worn = noise.perlin(9 * x, 11 * z, 3) + 0.4 * grit;
-              const strip = Math.abs(x) < 0.75 && Math.abs(Math.abs(x) * 0.55 - 0.47 - z) < 0.092;
-              const tire = Math.abs(Math.abs(x) - 0.54) < 0.16 && Math.sin(74 * z + x * 23) > 0.05;
-              const a = Math.max(0, 1 - x * x - z * z);
-              return strip ? [0xf6c059, worn > 0.07 ? 0.85 : 0.15] : [0x19161a, a * (tire ? 0.64 : 0.29) * grit];
-            }),
-          );
-          root.add(new Mesh3D(own(marks), new Material3D({ map: paint, alphaMode: "BLEND", roughness: 0.55, wettable: 1 }))).castShadow = false;
-        }
-      } else if (so.kind === "wall") this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.concrete, 0.22, 0);
-      else if (so.kind === "platform") {
-        this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.concrete, 0.3, 0.04);
-        this.tbox(root, so.x, so.y + so.h / 2 + 0.012, so.z, so.w - 0.16, 0.024, so.d - 0.16, s.grate, 0.5, 0);
-      } else if (so.kind === "step") {
-        this.tbox(root, so.x, so.y, so.z, so.w, so.h, so.d, s.panel, 0.5, 0.015);
-        this.tbox(root, so.x, so.y + so.h / 2 + 0.006, so.z + so.d / 2 - 0.06, so.w - 0.1, 0.012, 0.1, s.hazard, 1.2, 0);
-      }
+    // ------------------------------------------------------------ colliders
+    for (const so of SOLIDS)
       physics.createBody({
         type: "fixed",
         position: { x: so.x, y: so.y, z: so.z },
         shape: { kind: "box", halfExtents: [so.w / 2, so.h / 2, so.d / 2] },
       });
-      if (so.kind === "cover") this.barrier(so.x, so.y, so.z, so.w, so.h, so.d);
-    }
+    for (const sg of [-1, 1])
+      for (const z of [-25, -16, -7, 2, 11, 20])
+        physics.createBody({ type: "fixed", position: { x: sg * 13, y: 4, z }, shape: { kind: "box", halfExtents: [0.35, 4, 0.4] } });
+    for (const p of RELAYS) physics.createBody({ type: "fixed", position: { x: p.x, y: p.y + 0.6, z: p.z }, shape: { kind: "box", halfExtents: [0.75, 0.6, 0.65] } });
 
-    // Floor dressing: guide-light lanes, painted walkways and safety borders.
-    for (let z = -29; z < 25; z += 4)
-      for (const x of [-12, 12]) {
-        this.box(root, x, 0.012, z, 0.12, 0.02, 1.6, P.cyan, true).castShadow = false;
-      }
-    for (const x of [-11.4, 11.4, -12.6, 12.6]) this.paint(x, -3, 0.09, 54, 0xc9c3b1);
-    this.hazardFrame(0, -5, 7.4, 7.4, 0.42);
-    for (const p of RELAYS) if (p.y < 1) this.hazardFrame(p.x, p.z, 3.4, 3.2, 0.3);
-    this.paint(0, 19.5, 6, 0.18, 0xc9c3b1);
-    this.paint(0, 17.5, 6, 0.18, 0xc9c3b1);
+    // ------------------------------------------------------------ deck
+    const floor = SOLIDS[0],
+      // Dry plate stays rougher than the renderer's cut-off for screen reflections, so only puddles pay for them.
+      deckMat = this.surface(deckSurface(), { roughness: 1, metallic: 0.42, wettable: 1 });
+    deckMat.detailMap = macroMap();
+    deckMat.detailScale = 0.31;
+    const slab = Geometry3D.box(floor.w, floor.h, floor.d),
+      deck = new Mesh3D(own(new Geometry3D(slab.positions, slab.normals, slab.indices, boxUV(slab.positions, slab.normals, 0.25))), deckMat).setPosition(floor.x, floor.y, floor.z);
 
-    // ------------------------------------------------------------ perimeter walls
-    for (const sg of [-1, 1]) {
-      const fx = sg * 24.5;
-      // Kick plates, a hazard band and a high LED strip on both long walls.
-      this.tbox(root, fx - sg * 0.05, 0.35, -3, 0.1, 0.7, 56, s.panel, 0.5, 0);
-      this.tbox(root, fx - sg * 0.06, 0.79, -3, 0.08, 0.18, 56, s.hazard, 1, 0);
-      this.box(root, fx - sg * 0.04, 5.72, -3, 0.06, 0.06, 56, 0xbfe9ff, true).castShadow = false;
-      for (let z = -29; z < 26; z += 7) {
-        this.tbox(root, sg * 24.2, 3.4, z, 1.3, 6.8, 1.4, s.darkConcrete, 0.3, 0.04);
-        this.tbox(root, sg * 23.52, 3.4, z, 0.08, 6.4, 0.9, s.bare, 0.5, 0.01);
-        this.box(root, sg * 23.46, 3.9, z, 0.06, 2.4, 0.12, P.cyan, true).castShadow = false;
-        this.tbox(root, sg * 23.5, 0.5, z, 0.12, 1, 1.5, s.hazard, 1, 0);
+    // ------------------------------------------------------------ the static station
+    yard ??= [...buildYard().areas.entries()].map(([area, kit]) => ({ area, list: build(`yard/${area}`, () => kit.done(), YARD) }));
+    for (const { area, list } of yard)
+      for (const p of list) {
+        const m = root.add(new Mesh3D(p.g, this.look(p)));
+        m.staticShadow = true;
+        // The far rigs are out of every lamp's reach.
+        m.castShadow = p.slot !== null && area !== "far";
       }
-      // Wall-mounted pipe runs, clamped at every pilaster.
-      for (const [y, r] of [
-        [5.05, 0.13],
-        [5.4, 0.09],
-        [4.75, 0.06],
-      ] as const) {
-        const pipe = root.add(new Mesh3D(own(tubeGeometry([[sg * 24.25, y, -31], [sg * 24.25, y, 25]], r, 10)), y === 5.05 ? s.panelOrange : s.bare));
-        pipe.castShadow = false;
-      }
-      // Overhead spine with repeated structural ribs, an LED underside and sagging cables.
-      this.tbox(root, sg * 13, 8, -4, 1.1, 0.8, 54, s.panel, 0.5, 0.03);
-      this.box(root, sg * 13, 7.58, -4, 0.2, 0.04, 53, 0xd6f6ff, true).castShadow = false;
-      const pillars = [-25, -16, -7, 2, 11, 20];
-      for (const z of pillars) {
-        this.tbox(root, sg * 13, 4, z, 0.7, 8, 0.8, s.concrete, 0.35, 0.03);
-        this.tbox(root, sg * 13, 0.45, z, 0.9, 0.9, 1, s.hazard, 1, 0.02);
-        physics.createBody({
-          type: "fixed",
-          position: { x: sg * 13, y: 4, z },
-          shape: { kind: "box", halfExtents: [0.35, 4, 0.4] },
-        });
-        this.tbox(root, sg * 13, 7.4, z, 1.8, 0.18, 1.1, s.panelOrange, 0.5, 0.02);
-        this.mount(root, this.model("pillar", pillarCollars), [sg * 13, 0, z]);
-        this.box(root, sg * 13, 7.28, z, 1.2, 0.04, 0.12, P.amber, true).castShadow = false;
-      }
-      for (let i = 0; i < pillars.length - 1; i++)
-        for (const off of [-0.35, 0.35]) {
-          const c = root.add(new Mesh3D(own(tubeGeometry(catenary([sg * 13 + off, 7.55, pillars[i]], [sg * 13 + off, 7.55, pillars[i + 1]], 0.55 + (off > 0 ? 0.25 : 0)), 0.03, 5)), this.mat(0x111417, false, 0.55, 0.25)));
-          c.castShadow = false;
-        }
-      // Gallery railings leave the staircase opening clear.
-      for (const x of [sg * 13.7, sg * 22.3]) {
-        this.tbox(root, x, 3.24, -10, 0.1, 0.08, 18, s.hazard, 1.4, 0.01);
-        this.box(root, x, 2.73, -10, 0.05, 0.05, 18, 0x2b3238);
-        for (let z = -18; z < 0; z += 3) this.box(root, x, 2.74, z, 0.08, 1.05, 0.08, 0x2b3238);
-      }
-      this.tbox(root, sg * 18, 2.23, -18.7, 8.7, 0.06, 0.16, s.hazard, 1.4, 0);
-      // Conduit banks against the outside walls.
-      for (let k = 0; k < 3; k++) {
-        const x = sg * (23 - k * 0.26);
-        const pipe = root.add(new Mesh3D(own(tubeGeometry([[x, 1.2, -24], [x, 1.2, 4]], 0.075, 8)), k === 1 ? s.panelOrange : s.bare));
-        pipe.castShadow = false;
-        for (let z = -22; z < 4; z += 4) this.box(root, x, 1.2, z, 0.2, 0.2, 0.08, 0x22282d);
-      }
-      // Outer service towers rising behind the walls: concrete cores, lit floors, antennas.
-      for (let i = 0; i < 6; i++) {
-        const h = 6 + (i % 3) * 4,
-          y = 3 + (i % 3) * 2,
-          z = -32 + i * 12;
-        this.tbox(root, sg * 29, y, z, 5, h, 5, s.darkConcrete, 0.25, 0.05);
-        this.tbox(root, sg * 29, y + h / 2 + 0.25, z, 5.3, 0.5, 5.3, s.panel, 0.5, 0.03);
-        for (let f = 6.6; f < y + h / 2 - 0.4; f += 1.6)
-          this.box(root, sg * 26.47, f, z, 0.05, 0.16, 3.8, (i + Math.round(f)) % 3 ? 0xffc77d : 0x9fe9ff, true).castShadow = false;
-        const mh = 6;
-        this.mesh(root, this.cylinder, sg * 30, 12 + (i % 4), -30 + i * 12, 0.12, mh, 0.12, 0x2a3036);
-        this.beacon(sg * 30, 12 + (i % 4) + mh / 2 + 0.15, -30 + i * 12);
-      }
-    }
+    // The deck follows what stands on it, so its shading is spent only where it shows.
+    root.add(deck).staticShadow = true;
+    this.decals(deck);
 
-    // ------------------------------------------------------------ north wall and entry arch
-    this.tbox(root, 0, 7.3, -31.4, 50, 0.3, 0.3, s.panelOrange, 0.5, 0.02);
-    this.box(root, 0, 7.1, -31.3, 48, 0.05, 0.05, P.amber, true).castShadow = false;
-    for (const x of [-20, -10, 10, 20]) {
-      this.tbox(root, x, 3.6, -31.2, 1.6, 7.2, 0.6, s.darkConcrete, 0.3, 0.03);
-      this.box(root, x, 3.6, -30.88, 0.08, 4, 0.04, P.cyan, true).castShadow = false;
-    }
-    this.tbox(root, 0, 3.6, -31.35, 12, 4.2, 0.3, s.hex, 0.5, 0.02);
-    this.tbox(root, 0, 8.4, 23, 27, 1.1, 1.4, s.concrete, 0.3, 0.05);
-    this.tbox(root, 0, 7.82, 23, 26.6, 0.06, 1.2, s.hazard, 1, 0);
-    this.box(root, 0, 7.77, 22.9, 18, 0.08, 0.3, 0xd6f6ff, true).castShadow = false;
-    for (const x of [-13.2, 13.2]) this.tbox(root, x, 3.9, 23, 1.0, 7.8, 1.2, s.concrete, 0.35, 0.04);
-    // Skyline: refinery blocks, lit floors and radio masts fading into the storm.
-    for (let i = 0; i < 9; i++) {
-      const h = 10 + (i % 4) * 4,
-        x = -37 + i * 9,
-        y = 5 + (i % 4) * 2;
-      this.tbox(root, x, y, -41, 5, h, 6, i % 2 ? s.darkConcrete : s.panel, 0.25, 0.05);
-      for (let f = y - h / 2 + 2; f < y + h / 2 - 1; f += 1.7)
-        if ((i * 7 + f * 3) % 5 > 1.2) this.box(root, x, f, -37.95, 3.8, 0.14, 0.05, (i + Math.floor(f)) % 4 ? 0xffc77d : 0x9fe9ff, true).castShadow = false;
-      if (i % 3 === 1) {
-        this.mesh(root, this.cylinder, x + 1.2, y + h / 2 + 3, -41, 0.09, 6, 0.09, 0x2a3036);
-        this.beacon(x + 1.2, y + h / 2 + 6.1, -41);
-      }
-      if (i % 3 === 0) for (let k = 0; k < 3; k++) this.tbox(root, x - 1.2 + k * 1.2, y + h / 2 + 0.6, -41, 0.8, 1.2, 0.8, s.bare, 0.5, 0.05);
-    }
-    for (const [x, z, h] of [
-      [-46, -72, 46],
-      [38, -66, 38],
-      [70, -10, 30],
-      [-72, 6, 34],
-    ] as const) {
-      this.mesh(root, this.cylinder, x, h / 2 - 8, z, 0.7, h, 0.7, 0x20262c);
-      this.mesh(root, this.cylinder, x, h / 2 - 8, z, 2.2, 0.3, 2.2, 0x20262c).position.y = h * 0.62 - 8;
-      this.beacon(x, h - 7.6, z, 0.35);
-    }
-    // Station legs plunging into the sea, only visible from the gallery and the title view.
-    for (const x of [-22, 22]) for (const z of [-28, 22]) this.mesh(root, this.cylinder, x * 1.15, -7.5, z * 1.1, 2.4, 13, 2.4, 0x3a3f44);
+    // Service ramp: the tread is the collider's own mesh.
+    const vertices = new Float32Array([-4, 0, 13, -1, 0, 13, -1, 1.2, 8, -4, 1.2, 8]),
+      indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+    const ramp = root.add(
+      new Mesh3D(own(new Geometry3D(vertices, computeNormals(Array.from(vertices), Array.from(indices)), indices, [-2, 0, -0.5, 0, -0.5, 2.57, -2, 2.57])), this.surface(grateSurface(), { metallic: 0.6, color: 0xa8b0b4, doubleSided: true, wettable: 0.25 })),
+    );
+    ramp.staticShadow = true;
+    physics.createBody({ type: "fixed", shape: { kind: "trimesh", vertices, indices } });
+    physics.createBody({ type: "fixed", position: { x: -2.5, y: 0.6, z: 7 }, shape: { kind: "box", halfExtents: [1.5, 0.6, 1] } });
 
-    // ------------------------------------------------------------ central reactor
-    this.mesh(root, this.cylinder, 0, 2.86, -5, 2.8, 0.32, 2.8, 0x2a3138);
-    this.tcyl(root, 0, 2.86, -5, 2.6, 0.34, s.hex, 0.6);
-    this.mesh(root, this.cylinder, 0, 4.4, -5, 0.62, 2.95, 0.62, P.cyan, true).castShadow = false;
-    const glass = this.mesh(root, this.cylinder, 0, 4.4, -5, 0.95, 2.9, 0.95, 0x9ff5ff);
-    glass.material = new Material3D({ color: 0x8fe8f0, roughness: 0.08, metallic: 0, opacity: 0.22, alphaMode: "BLEND", emissive: 0x2a8f88, emissiveIntensity: 0.25 });
-    glass.castShadow = false;
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4;
-      this.tbox(root, Math.cos(a) * 1.15, 4.3, -5 + Math.sin(a) * 1.15, 0.22, 3.4, 0.22, s.bare, 0.6, 0.02).rotation.y = -a;
+    // ------------------------------------------------------------ reactor core
+    const glowing = (color: number, intensity: number, opacity = 1) =>
+      new Material3D({ color, emissive: color, emissiveIntensity: intensity * 2.4, shading: "unlit", opacity, alphaMode: opacity < 1 ? "BLEND" : "OPAQUE" });
+    const column = (r: number, h: number, m: Material3D) => {
+      const c = root.add(new Mesh3D(this.cylinder, m)).setPosition(0, 4.6, -5).setScale(r, h, r);
+      c.castShadow = c.receiveShadow = false;
+      return c;
+    };
+    this.plasma.push(column(0.3, 2.85, glowing(0xd8fff6, 1.4)), column(0.52, 2.85, glowing(0x4ff0da, 0.9, 0.42)), column(0.8, 2.85, glowing(0x1fa898, 0.3, 0.2)));
+    const glass = column(0.98, 2.8, new Material3D({ color: 0x9fe8ea, roughness: 0.05, metallic: 0, opacity: 0.16, alphaMode: "BLEND" }));
+    glass.name = "core-glass";
+    for (const y of [3.75, 4.6, 5.45]) {
+      const ring = this.mount(root, "core-ring", coreRing, [0, y, -5]);
+      this.rings.push(ring);
+      // They turn inside the core light's reach: their shadows would redraw it every frame.
+      for (const m of ring.findAll(Mesh3D)) m.castShadow = false;
     }
-    for (const y of [3.1, 5.75]) {
-      this.tcyl(root, 0, y, -5, 1.55, 0.3, s.panel, 0.6);
-      this.mesh(root, this.ring, 0, y + 0.17, -5, 1.45, 1.45, 1.45, P.orange, true).castShadow = false;
-    }
-    this.rotor = root.add(new Node3D()).setPosition(0, 6.2, -5);
-    for (let i = 0; i < 4; i++) {
-      const vane = this.tbox(this.rotor, 0, 0, 0, 0.25, 0.5, 5.5, s.panelOrange, 0.6, 0.03);
-      vane.rotation.y = (i * Math.PI) / 2;
-    }
-    this.mesh(this.rotor, this.cylinder, 0, 0, 0, 0.45, 0.7, 0.45, 0x22282e);
+    this.coreLight = root.add(new PointLight3D(0x58f0dc, 130, 13)).setPosition(0, 4.55, -5);
+    // Its six shadow maps cost more than the faint spokes they drew: cinematic only.
+    this.coreLight.castShadow = env.quality === "cinematic";
+    this.coreLight.shadowNear = 1.1;
 
     // ------------------------------------------------------------ relay consoles
     for (const [i, p] of RELAYS.entries()) {
       const node = root.add(new Node3D()).setPosition(p.x, p.y, p.z);
       this.relays.push(node);
-      this.mount(node, this.model("console", console_));
-      this.tbox(node, 0, 0.08, 0, 1.6, 0.16, 1.4, s.hazard, 1, 0.02);
-      const lamp = new Material3D({ color: P.amber, emissive: P.amber, emissiveIntensity: 0.25, shading: "unlit", toneMapped: false });
-      this.relayLamps.push(lamp);
-      const screen = node.add(new Mesh3D(this.cube, lamp)).setPosition(0, 1.255, 0).setScale(0.9, 0.03, 0.7);
-      screen.castShadow = false;
-      this.mesh(node, this.ring, 0, 2.7, 0, 0.65, 0.65, 0.65, P.orange, true).castShadow = false;
-      const beam = this.mesh(node, this.cylinder, 0, 2.05, 0, 0.05, 1.3, 0.05, P.amber, true);
-      beam.castShadow = false;
-      this.relayBeams.push(beam);
-      for (let k = 0; k <= i; k++) this.box(node, -0.3 + k * 0.3, 0.65, 0.69, 0.12, 0.3, 0.025, P.chalk, true).castShadow = false;
-      const light = node.add(new PointLight3D(P.amber, 14, 8)).setPosition(0, 2.2, 0.6);
-      this.relayLights.push(light);
-      physics.createBody({
-        type: "fixed",
-        position: { x: p.x, y: p.y + 0.6, z: p.z },
-        shape: { kind: "box", halfExtents: [0.75, 0.6, 0.65] },
-      });
+      this.mount(node, "console", relayConsole);
+      const lamp = glowing(P.amber, 0.5);
+      this.relayGlows.push(lamp);
+      const add = (x: number, y: number, z: number, w: number, h: number, d: number) => {
+        const m = node.add(new Mesh3D(this.cube, lamp)).setPosition(x, y, z).setScale(w, h, d);
+        m.castShadow = false;
+        return m;
+      };
+      // The hoop's inner filament, status strips down both flanks and one pip per relay number.
+      const hoop = node.add(new Mesh3D(own(Geometry3D.torus(0.585, 0.014, 40, 6)), lamp)).setPosition(0, 2.42, -0.32);
+      hoop.rotation.x = Math.PI / 2;
+      hoop.castShadow = false;
+      for (const s of [-1, 1]) add(s * 0.735, 0.68, 0.05, 0.02, 0.05, 0.46);
+      for (let k = 0; k <= i; k++) add(-0.09 * i + k * 0.18, 0.78, 0.562, 0.09, 0.05, 0.02);
+      const screen = this.sign(`RELAY ${i + 1}  OFFLINE`, node, [0, 1.334, 0.158], 1.0, 0.29, P.amber);
+      screen.rotation.x = -Math.atan2(0.6, 1);
+      this.relayScreens.push(screen);
+      this.relayLights.push(node.add(new PointLight3D(P.amber, 18, 5)).setPosition(0, 2.2, 0.7));
     }
 
-    // ------------------------------------------------------------ ramp
-    const vertices = new Float32Array([-4, 0, 13, -1, 0, 13, -1, 1.2, 8, -4, 1.2, 8]);
-    const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
-    const ramp = own(
-      new Geometry3D(
-        vertices,
-        new Float32Array([0, 0.972, 0.233, 0, 0.972, 0.233, 0, 0.972, 0.233, 0, 0.972, 0.233]),
-        indices,
-        [-4 * 0.5, 0, -1 * 0.5, 0, -1 * 0.5, 2.57, -4 * 0.5, 2.57],
-      ),
-    );
-    root.add(new Mesh3D(ramp, this.surf(grateSurface(), { metallic: 0.75, doubleSided: true })));
-    physics.createBody({ type: "fixed", shape: { kind: "trimesh", vertices, indices } });
-    const rampSide = this.surf(SURFACES.panel(), { metallic: 0.55, roughness: 0.95, doubleSided: true });
-    for (const x of [-4.05, -0.95]) {
-      const sp = [x, 0, 13, x, 1.2, 8, x, 0, 8],
-        side = own(new Geometry3D(sp, computeNormals(sp, [0, 1, 2]), [0, 1, 2], [13 * 0.4, 0, 8 * 0.4, 1.2 * 0.4, 8 * 0.4, 0]));
-      root.add(new Mesh3D(side, rampSide));
-      const len = Math.hypot(5, 1.2),
-        rail = this.tbox(root, x, 0.66, 10.5, 0.1, 0.08, len, s.hazard, 1.4, 0);
-      rail.rotation.x = Math.atan2(1.2, 5);
-    }
-    this.tbox(root, -2.5, 0.6, 7, 3, 1.2, 2, s.panel, 0.5, 0.03);
-    this.tbox(root, -2.5, 1.212, 7, 2.9, 0.024, 1.9, s.grate, 0.5, 0);
-    physics.createBody({
-      type: "fixed",
-      position: { x: -2.5, y: 0.6, z: 7 },
-      shape: { kind: "box", halfExtents: [1.5, 0.6, 1] },
-    });
-
-    // ------------------------------------------------------------ props
-    // Cargo crates and barrels stacked outside the playable floor and on the wall walk.
-    const crate = (x: number, y: number, z: number, w: number, h: number, d: number, painted: boolean, ry = 0) => {
-      const c = this.tbox(root, x, y + h / 2, z, w, h, d, painted ? s.panelOrange : s.panel, 0.7, 0.04);
-      c.rotation.y = ry;
-      const band = this.tbox(root, x, y + h * 0.82, z, w + 0.04, 0.12, d + 0.04, s.hazard, 1.6, 0);
-      band.rotation.y = ry;
-      this.mount(root, this.model(`caps/${w}/${h}/${d}`, () => crateCaps(w, h, d)), [x, y, z], ry);
+    // ------------------------------------------------------------ lamps and their beams
+    const beamMat = new Material3D({ map: beamTexture(), shading: "unlit", alphaMode: "BLEND", fog: false, doubleSided: true });
+    const flareMat = new Material3D({ map: flareTexture(), shading: "unlit", alphaMode: "BLEND", fog: false, doubleSided: true });
+    const flare = (at: V3, size: number, color: number, opacity: number) => {
+      const f = root.add(new Mesh3D(this.quad, flareMat)).setPosition(...at).setScale(size);
+      f.tint = color;
+      f.opacity = opacity;
+      f.castShadow = f.receiveShadow = false;
+      this.flares.push(f);
+      return f;
     };
-    crate(-30, 0, 27, 2.4, 2.4, 2.4, true, 0.1);
-    crate(-30, 2.4, 27, 2.2, 2, 2.2, false, -0.2);
-    crate(-27, 0, 29, 2.4, 2.4, 4.6, false);
-    crate(31, 0, 25, 2.4, 2.4, 2.4, false, -0.3);
-    crate(26, 6, -31, 1.4, 1.4, 1.4, true, 0.2);
-    crate(-26, 6, -30.6, 1.4, 1.2, 1.4, false, 0.4);
-    for (const [x, z] of [
-      [-21.8, -27.5],
-      [-21.0, -28.3],
-      [21.6, 22.6],
-      [22.4, 23.6],
-    ] as const) {
-      const color = x < 0 ? 0x2f5a6a : 0xb5582a;
-      this.mount(root, this.model(`drum/${color}`, () => drum(color)), [x, 0, z], x * 1.7);
+    const spill: { position: Vec3; color: number; power: number }[] = [{ position: new Vec3(0, 3, -5), color: 0x58f0dc, power: 0.3 }];
+    for (const l of LAMPS) {
+      const lamp = root.add(new SpotLight3D(l.color, l.power, l.range, l.inner, l.outer)).setPosition(...l.at).aimAt(...l.aim);
+      // Only the lamps over the open deck, where drones and people pass, throw shadows.
+      lamp.castShadow = l.range >= 12;
+      lamp.shadowNear = 0.3;
+      this.lamps.push(lamp);
+      spill.push({ position: new Vec3(l.aim[0], l.aim[1] + 1, l.aim[2]), color: l.color, power: l.power * 0.0016 });
+      const h = Math.hypot(l.at[0] - l.aim[0], l.at[1] - l.aim[1], l.at[2] - l.aim[2]),
+        beam = root.add(new Mesh3D(this.quad, beamMat)).setPosition(...([0, 1, 2].map((i) => (l.at[i] + l.aim[i]) / 2) as V3)).setScale(h * 0.95, h, 1);
+      // Nearly white: a haze lit by the lamp, not coloured glass.
+      beam.tint = l.color === COOL ? 0xc6d6e0 : 0xf0dcbc;
+      beam.opacity = l.range < 11.5 && l.range > 10 ? 0.1 : 0.15;
+      beam.castShadow = beam.receiveShadow = false;
+      this.beams.push({ mesh: beam, up: new Vec3(l.at[0] - l.aim[0], l.at[1] - l.aim[1], l.at[2] - l.aim[2]).normalize() });
+      flare([l.at[0], l.at[1] - 0.12, l.at[2] + 0.05], 1.7, l.color === COOL ? 0xe4f0f8 : 0xffe6c0, 0.7).glow = 1.5;
     }
-    // Storage tanks behind the south wall.
-    for (const x of [-16, 16]) {
-      this.tcyl(root, x, 3, 30, 3, 6, s.bare, 0.4);
-      this.mesh(root, this.sphere, x, 6, 30, 3, 1.2, 3, 0x6d757c);
-    }
+    flare([0, 4.6, -5], 8, 0x58d0c2, 0.3);
+    // Low fill for the south wall and the far corners goes into the baked field: a lamp each would be paid for in every pixel near it.
+    for (const [x, z, c] of [[0, 22.5, 0xff8a52], [-19.5, 12, 0xffb070], [19.5, 12, 0x9fd0ff], [-11, -27, 0xffa860], [11, -27, 0x9fd0ff], [-3, 16, 0xffc890], [3.5, 9, 0xbfd8e8]] as const) spill.push({ position: new Vec3(x, 2.4, z), color: c, power: 0.42 });
+    env.irradiance = bakeIrradiance(96, 34, spill);
 
-    // ------------------------------------------------------------ signage
-    this.sign("07", 0, 1.35, -1.97, 1.5, 1.45, P.cyan, P.black);
-    this.sign("RELAY / 07", 0, 5, -31.12, 10, 2.5, P.chalk, P.black);
-    this.sign("WEST / 01", -18, 1.12, 1.03, 6.2, 0.65, P.amber, P.black);
-    this.sign("EAST / 02", 18, 1.12, 1.03, 6.2, 0.65, P.amber, P.black);
-    this.sign("HIGH VOLTAGE", -8, 0.97, 11.53, 2.8, 0.45, P.orange, P.black);
-    this.sign("RESTRICTED", 8, 0.97, 11.53, 2.8, 0.45, P.orange, P.black);
-    this.sign("NO ENTRY", 0, 7.4, 23.72, 3.2, 0.5, P.red, P.black, true);
-    for (const sg of [-1, 1]) this.sign(sg < 0 ? "DECK A" : "DECK B", sg * 23.42, 5.1, 9.5, 2.6, 0.55, P.cyan, P.black, false, sg);
-
-    refinery(scene,s);
-    root.add(new PointLight3D(P.cyan, 16, 11)).setPosition(0, 4.2, -5);
-    root.add(new PointLight3D(0xffa860, 14, 12)).setPosition(0, 6.8, 21);
-    for (const sg of [-1, 1]) root.add(new PointLight3D(0x9fd8ff, 9, 9)).setPosition(sg * 22.5, 4.6, 8);
-    this.gantries = buildGantries(scene, s.panel, s.panelOrange);
-    for (const mesh of root.findAll(Mesh3D)) {
-      if (mesh.castShadow && mesh.parent !== this.rotor) mesh.staticShadow = true;
+    // ------------------------------------------------------------ signs and stencils
+    this.sign("RELAY 07", root, [0, 6.45, -31.14], 9.2, 1.35, 0xf4efe0);
+    this.sign("ARRAY ROOM  SEALED", root, [0, 4.95, -31.15], 4.6, 0.36, P.amber);
+    for (const s of [-1, 1]) {
+      this.stencil(s < 0 ? "01" : "02", [s * 13.445, 1.05, 0.0], -s * Math.PI / 2, 1.2, 1.0, 0xe8e6da);
+      this.stencil(s < 0 ? "WEST RELAY" : "EAST RELAY", [s * 14.7, 1.2, 1.052], 0, 1.8, 0.26, 0xe8e6da);
+      this.stencil(s < 0 ? "GEN 1" : "GEN 2", [s * 8 + 0.18, 1.62, 11.49], 0, 0.8, 0.2, 0xe8e6da);
+      this.stencil("DANGER  600 V", [s * 6, 0.68, -18.44], 0, 1.7, 0.2, 0xe0a83a);
+      this.stencil(s < 0 ? "SBU 4471-0" : "SBU 2093-6", [s * 10 + 0.72, 2.0, -0.985], 0, 0.95, 0.16, 0xe8e6da);
+      this.stencil(s < 0 ? "SBU 4471-0" : "SBU 2093-6", [s * 8.42, 1.95, -3], -s * Math.PI / 2, 1.9, 0.32, 0xe8e6da);
     }
-    this.muzzleLight = new PointLight3D(0xffc070, 0, 6);
+    for (const [ry, dx, dz] of [[0, 0, 2.94], [Math.PI / 2, 2.94, 0], [-Math.PI / 2, -2.94, 0], [Math.PI, 0, -2.94]] as const) this.stencil("07", [dx, 1.36, -5 + dz], ry, 1.7, 1.45, 0xe8e6da);
+    this.stencil("AIRLOCK", [0, 3.95, 25.12], Math.PI, 1.9, 0.36, 0xe8e6da);
+
+    // ------------------------------------------------------------ storm glass, sea and sky
+    // Unlit: a full-width pane shaded by every lamp would cost more than the wall it stands in.
+    const pane = new Material3D({ color: 0x40606c, shading: "unlit", opacity: 0.08, alphaMode: "BLEND", doubleSided: true });
+    const window = (x: number, y: number, z: number, w: number, h: number, ry: number) => {
+      const g = root.add(new Mesh3D(this.quad, pane)).setPosition(x, y, z).setScale(w, h, 1);
+      g.rotation.y = ry;
+      g.castShadow = false;
+    };
+    for (const s of [-1, 1]) {
+      window(s * 24.62, 3.4, -3, 57, 4.4, -s * Math.PI / 2);
+      window(s * 16.4, 4.2, -31.62, 15.4, 6.1, 0);
+    }
+    const seaMat = this.surface(seaSurface(), { roughness: 0.9, metallic: 0, color: 0xd6e6ea, wettable: 0 });
+    seaMat.water = 0.05;
+    // No fog on it: a dark sea under the bright strip of horizon.
+    seaMat.fog = false;
+    this.swell = root.add(new Mesh3D(own(swellGeometry()), seaMat)).setPosition(0, -9, 0);
+    this.swell.castShadow = this.swell.receiveShadow = false;
+    for (const [at, r] of BEACONS) {
+      const b = root.add(new Mesh3D(this.sphere, this.glow(0xff3b30))).setPosition(...at).setScale(r);
+      b.castShadow = false;
+      this.beacons.push(b);
+    }
+    env.reflectionMap = stationProbe();
+    // The sky comes last: what the station covers is never shaded twice.
+    this.sky = root.add(new SkyDome3D(scene.camera3D, stormSky()));
 
     // ------------------------------------------------------------ first-person weapons
-    this.root.add(this.weaponRoot);
-    const guns = [pulseRifle(), scattergun()],
-      moving = [rifleMag(), scatterPump()];
-    for (const [i, model] of guns.entries()) {
-      const gun = this.mount(this.weaponRoot, model);
-      this.weaponParts.push(this.mount(gun, moving[i]));
-      // Give this gun's glowing inserts a material of their own.
-      const glow = this.mat(i ? P.amber : P.cyan, true);
-      const heat = new Material3D({ color: glow.color, shading: "unlit", toneMapped: false, emissive: glow.emissive, emissiveIntensity: glow.emissiveIntensity });
+    this.muzzleLight = new PointLight3D(0xffc070, 0, 6);
+    root.add(this.weaponRoot);
+    hands ??= { left: leftHand(), right: rightHand() };
+    for (const i of [0, 1]) {
+      const heat = glowing(HEAT, 0);
       const swap = (n: Node3D) => {
-        if (n instanceof Mesh3D && n.material === glow) n.material = heat;
-        for (const c of n.children) if (c instanceof Node3D) swap(c);
+        for (const m of n.findAll(Mesh3D)) if (m.material === this.glow(HEAT)) m.material = heat;
+        return n;
       };
-      swap(gun);
-      this.weaponGlows.push(heat);
-      this.weaponModels.push(gun);
+      const gun = swap(this.mount(this.weaponRoot, i ? "scattergun" : "rifle", i ? scattergun : pulseRifle, [0, 0, 0], GUN)),
+        part = this.mount(gun, i ? "pump" : "mag", i ? scatterPump : rifleMag, [0, 0, 0], GUN),
+        bolt = i ? null : this.mount(gun, "bolt", rifleBolt, [0, 0, 0], HAND);
+      this.hand(gun, "right", hands.right);
+      const left = this.hand(gun, "left", hands.left),
+        hold: V3 = i ? [-0.012, -0.022, 0.012] : [0, -0.008, 0.062];
+      left.setPosition(...hold);
       gun.visible = i === 0;
+      this.guns.push({ node: gun, part, bolt, left, hold, heat });
     }
-    this.muzzle = this.mesh(this.weaponRoot, this.sphere, 0, 0, -0.78, 0.06, 0.06, 0.2, 0xffe2a8, true);
-    this.muzzle.visible = false;
+    // The reflex sight's lens and dot.
+    const lens = this.guns[0].node.add(new Mesh3D(this.quad, new Material3D({ color: 0x8fd6e0, roughness: 0.03, metallic: 0, opacity: 0.14, alphaMode: "BLEND", doubleSided: true }))).setPosition(0, 0.0985, -0.084).setScale(0.038, 0.034, 1);
+    lens.castShadow = false;
+    const dot = this.guns[0].node.add(new Mesh3D(this.quad, flareMat)).setPosition(0, 0.099, -0.0835).setScale(0.012);
+    dot.tint = 0xff5a3a;
+    dot.glow = 2;
+    // Two seven-segment digits on the rifle's flank count its rounds.
+    this.readout = glowing(P.cyan, 0.4);
+    const panel = this.guns[0].node.add(new Node3D()),
+      z = READOUT.dir,
+      xl = Math.hypot(z[2], z[0]),
+      x: V3 = [z[2] / xl, 0, -z[0] / xl],
+      y: V3 = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    panel.setPosition(READOUT.at[0] + z[0] * 0.008, READOUT.at[1] + z[1] * 0.008, READOUT.at[2] + z[2] * 0.008);
+    eulerFromBasis([...x, ...y, ...z], panel.rotation);
+    for (let d = 0; d < 2; d++)
+      for (const [sx, sy, w, h] of SEGMENTS) {
+        const m = panel.add(new Mesh3D(this.cube, this.readout)).setPosition((d - 0.5) * 0.0165 + sx * 0.0135, sy * 0.0135, 0).setScale(w * 0.0135, h * 0.0135, 0.0004);
+        this.digits.push(m);
+      }
     this.weaponRoot.add(this.muzzleLight);
-    const flag = (n: Node3D) => {
-      if (n instanceof Mesh3D) {
-        n.renderLayer = "viewmodel";
-        n.castShadow = n.receiveShadow = false;
-        n.frustumCulled = false;
-      }
-      for (const c of n.children) if (c instanceof Node3D) flag(c);
-    };
-    flag(this.weaponRoot);
-  }
-
-  private surf = (t: SurfaceTextures, o: Material3DOptions = {}): Material3D =>
-    new Material3D({ ...t.material, map: t.map, normalMap: t.normalMap, metallicRoughnessMap: t.metallicRoughnessMap, ...o });
-
-  /** Visual swap when a relay comes back online: lamp, ring, beam and light go cyan. */
-  activateRelay(i: number): void {
-    this.gantries.activate(i);
-    const lamp = this.relayLamps[i];
-    lamp.color = lamp.emissive = P.cyan;
-    for (const c of this.relays[i].children)
-      if (c instanceof Mesh3D && c.geometry === this.ring) c.material = this.mat(P.cyan, true);
-    this.relayBeams[i].material = this.mat(P.cyan, true);
-    this.relayLights[i].color = P.cyan;
-    this.relayLights[i].intensity = 12;
-  }
-
-  /** Animated accents: beacons blink, relay beams pulse. */
-  animate(time: number): void {
-    this.scene.environment.windTime=time;
-    this.gantries.animate(time);
-    const on = Math.sin(time * 3.1) > 0.55;
-    for (const b of this.beacons) b.visible = on;
-    for (const [i, beam] of this.relayBeams.entries()) beam.setScale(0.05 + Math.sin(time * 4 + i) * 0.012, 1.3, 0.05 + Math.sin(time * 4 + i) * 0.012);
-  }
-
-  private beacon(x: number, y: number, z: number, r = 0.14): void {
-    const b = this.mesh(this.root, this.sphere, x, y, z, r, r, r, 0xff3b30, true);
-    b.castShadow = false;
-    this.beacons.push(b);
-  }
-
-  /** A cover barrier: painted steel body, grated cap, hazard bands and vents. */
-  private barrier(x: number, y: number, z: number, w: number, h: number, d: number): void {
-    const s = this.s,
-      root = this.root,
-      reactor = w >= 6;
-    this.tbox(root, x, y, z, w, h, d, reactor ? s.hex : s.panel, 0.55, 0.05);
-    this.tbox(root, x, y + h / 2 + 0.06, z, w + 0.12, 0.12, d + 0.12, s.bare, 0.6, 0.03);
-    if (!reactor) this.tbox(root, x, y + h / 2 + 0.125, z, w - 0.1, 0.01, d - 0.1, s.grate, 0.6, 0);
-    this.mount(root, this.model(`barrier/${w}/${h}/${d}`, () => barrierFrame(w, h, d)), [x, y, z]);
-    this.tbox(root, x, y - h / 2 + 0.11, z, w + 0.04, 0.22, d + 0.04, s.hazard, 1.2, 0);
-    for (const side of [-1, 1]) {
-      this.box(root, x + side * (w / 2 + 0.012), y + 0.1, z, 0.04, 0.05, d * 0.7, reactor ? P.cyan : P.amber, true).castShadow = false;
-      for (let k = 0; k < 4; k++) this.box(root, x + side * (w / 2 + 0.03), y - 0.45 + k * 0.16, z, 0.035, 0.05, d * 0.45, 0x1c2228);
+    this.weaponRoot.add(this.fill).setPosition(-0.5, 0.45, -0.65);
+    for (const m of this.weaponRoot.findAll(Mesh3D)) {
+      m.renderLayer = "viewmodel";
+      m.castShadow = m.receiveShadow = false;
+      m.frustumCulled = false;
     }
   }
 
-  private hazardFrame(cx: number, cz: number, w: number, d: number, t: number): void {
-    const s = this.s.hazard;
-    for (const sz of [-1, 1]) this.tbox(this.root, cx, 0.006, cz + sz * (d / 2), w + t, 0.012, t, s, 1.2, 0).castShadow = false;
-    for (const sx of [-1, 1]) this.tbox(this.root, cx + sx * (w / 2), 0.006, cz, t, 0.012, d - t, s, 1.2, 0).castShadow = false;
+  private surface(t: Omit<SurfaceTextures, "normalMap"> & Partial<SurfaceTextures>, o: ConstructorParameters<typeof Material3D>[0] = {}): Material3D {
+    return new Material3D({ ...t.material, map: t.map, normalMap: t.normalMap, metallicRoughnessMap: t.metallicRoughnessMap, ...o });
   }
-
-  private paint(x: number, z: number, w: number, d: number, color: number): void {
-    const m = this.root.add(new Mesh3D(this.cube, this.finish([color, 0.75, 0]))).setPosition(x, 0.004, z).setScale(w, 0.008, d);
-    m.castShadow = false;
+  private look(p: { slot: Slot | null; color: number }): Material3D {
+    return p.slot === null ? this.glow(p.color) : this.finish(p.slot);
   }
-
-  /** A box with world-scaled UVs, geometry cached per size. */
-  tbox(parent: Node3D, x: number, y: number, z: number, w: number, h: number, d: number, m: Material3D, uv = 0.5, bevel = 0.03): Mesh3D {
-    const key = `${w}/${h}/${d}/${uv}/${bevel}`;
-    let g = this.boxes.get(key);
-    if (!g) {
-      const b = bevel > 0 ? Geometry3D.beveledBox(w, h, d, Math.min(bevel, w / 3, h / 3, d / 3)) : Geometry3D.box(w, h, d);
-      g = this.scene.resources.own(new Geometry3D(b.positions, b.normals, b.indices, boxUV(b.positions, b.normals, uv)));
-      this.boxes.set(key, g);
-    }
-    return parent.add(new Mesh3D(g, m)).setPosition(x, y, z);
-  }
-
-  /** A Y-axis cylinder with world-scaled UVs. */
-  tcyl(parent: Node3D, x: number, y: number, z: number, r: number, h: number, m: Material3D, uv = 0.5): Mesh3D {
-    const key = `${r}/${h}/${uv}`;
-    let g = this.cylinders.get(key);
-    if (!g) {
-      const segs = 32,
-        c = Geometry3D.cylinder(r, h, segs),
-        p = c.positions,
-        out: number[] = [];
-      for (let i = 0; i < p.length / 3; i++) {
-        if (i < (segs + 1) * 2) out.push((Math.floor(i / 2) / segs) * Math.PI * 2 * r * uv, (p[i * 3 + 1] + h / 2) * uv);
-        else out.push(p[i * 3] * uv, p[i * 3 + 2] * uv);
-      }
-      g = this.scene.resources.own(new Geometry3D(c.positions, c.normals, c.indices, out));
-      this.cylinders.set(key, g);
-    }
-    return parent.add(new Mesh3D(g, m)).setPosition(x, y, z);
-  }
-
-  /** Backlit LED signage panel in a steel frame. `facing` rotates it to face +x/-x walls. */
-  private sign(text: string, x: number, y: number, z: number, w: number, h: number, ink: number, background: number, south = false, facing = 0): void {
-    const short = text.length < 4;
-    const texture = this.scene.resources.own(
-      Texture3D.fromText(text, {
-        width: short ? 128 : 512,
-        height: 128,
-        size: short ? 100 : 55,
-        color: ink,
-        background,
-      }),
-    );
-    const geometry = this.scene.resources.own(
-      new Geometry3D(
-        [-0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0],
-        [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
-        [0, 1, 2, 0, 2, 3],
-        [0, 0, 0, 1, 1, 1, 1, 0],
-      ),
-    );
-    const mesh = this.root
-      .add(new Mesh3D(geometry, new Material3D({ map: texture, shading: "unlit", toneMapped: false, color: 0xe6e6e6 })))
-      .setPosition(x, y, z)
-      .setScale(w, h, 1);
-    mesh.castShadow = false;
-    if (south) mesh.rotation.y = Math.PI;
-    if (facing) mesh.rotation.y = (-facing * Math.PI) / 2;
-    const frame = facing
-      ? this.box(this.root, x + facing * 0.03, y, z, 0.05, h + 0.1, w + 0.1, 0x1a1f24)
-      : this.box(this.root, x, y, z + (south ? 0.03 : -0.03), w + 0.1, h + 0.1, 0.05, 0x1a1f24);
-    frame.castShadow = false;
-    this.mount(this.root, this.model(`sign/${w}/${h}`, () => signFrame(w, h)), [x, y, z], south ? Math.PI : facing ? (-facing * Math.PI) / 2 : 0);
-  }
-
-  /**
-   * Shared solid-colour material. `glow` makes an unlit emissive accent that feeds bloom;
-   * otherwise a PBR paint with the given roughness and metalness.
-   */
-  mat(color: number, glow = false, roughness = 0.55, metallic = 0.25): Material3D {
-    const key = `${color}/${glow}/${roughness}/${metallic}`;
-    let m = this.materials.get(key);
+  /** The surface material of a finish. */
+  finish(name: Slot): Material3D {
+    let m = this.materials.get(name);
     if (!m) {
-      m = glow
-        ? new Material3D({ color, shading: "unlit", toneMapped: false, emissive: color, emissiveIntensity: 0.55 })
-        : new Material3D({ color, roughness, metallic });
-      this.materials.set(key, m);
+      if (name === "trim") m = this.surface(trimSurface());
+      else {
+        const l = LOOKS[name],
+          o = { color: l.color, roughness: l.rough, metallic: l.metal, wettable: l.wet ?? 0 };
+        m = l.skin ? this.surface(l.skin(), o) : new Material3D(o);
+      }
+      this.materials.set(name, m);
     }
     return m;
   }
-  mesh(parent: Node3D, g: Geometry3D, x: number, y: number, z: number, w: number, h: number, d: number, color: number, glow = false): Mesh3D {
-    return parent.add(new Mesh3D(g, this.mat(color, glow))).setPosition(x, y, z).setScale(w, h, d);
+  /** An unlit accent that feeds bloom. */
+  glow(color: number): Material3D {
+    const key = `glow/${color}`;
+    let m = this.materials.get(key);
+    if (!m) this.materials.set(key, (m = new Material3D({ color, shading: "unlit", emissive: color, emissiveIntensity: color === HOSTILE ? 0.4 : 0.9 })));
+    return m;
   }
-  finish([color, roughness, metallic]: Finish): Material3D {
-    return this.mat(color, false, roughness, metallic);
+  /** A plain paint, for scraps and scorched parts. */
+  plain(color: number, roughness: number, metallic: number): Material3D {
+    const key = `plain/${color}/${roughness}/${metallic}`;
+    let m = this.materials.get(key);
+    if (!m) this.materials.set(key, (m = new Material3D({ color, roughness, metallic })));
+    return m;
   }
-  box(parent: Node3D, x: number, y: number, z: number, w: number, h: number, d: number, color: number, glow = false): Mesh3D {
-    return this.mesh(parent, this.cube, x, y, z, w, h, d, color, glow);
+  /** Put a model in `parent`. Its geometry is built on first use and shared. */
+  mount(parent: Node3D, key: string, make: () => Model, at: V3 = [0, 0, 0], palette: Palette = PROP): Node3D {
+    const node = parent.add(new Node3D()).setPosition(...at);
+    for (const p of build(key, make, palette)) {
+      const m = node.add(new Mesh3D(p.g, this.look(p)));
+      if (p.slot === null) m.castShadow = false;
+    }
+    return node;
   }
+  private hand(gun: Node3D, side: string, h: HandModel): Node3D {
+    const node = this.mount(gun, `hand/${side}`, () => h.hard, [0, 0, 0], HAND);
+    node.add(new Mesh3D(h.glove, this.finish("glove")));
+    node.add(new Mesh3D(h.sleeve, this.finish("sleeve")));
+    return node;
+  }
+
+  /** Paint, spills and tyre marks on the deck, and the big stencils. */
+  private decals(deck: Mesh3D): void {
+    const marks: Partial<Record<Mark, Decal3D[]>> = {};
+    let seed = 9;
+    const r = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const put = (m: Mark, x: number, z: number, w: number, h: number, angle = 0) => {
+      (marks[m] ??= []).push({ center: new Vec3(x, 0, z), width: w, height: h, depth: 0.12, angle, offset: 0.004 + MARKS.indexOf(m) * 0.0006 });
+    };
+    for (const s of [-1, 1]) for (const z of [14.6, 1.8, -10.6]) put("arrow", s * 3.7, z, 0.9, 1.7, 0);
+    put("bars", 0, 22.6, 5.2, 1.5);
+    put("ring", 0, 13.2, 4.6, 4.6);
+    for (const [x, z] of [[8.6, 8.0], [-9.8, 12.6], [6.8, -5.6], [-7.6, -1.2], [1.4, -18.4], [-4.4, -22.6], [9.2, -14], [-9.6, -16.4]]) put("oil", x, z, 1.6 + r() * 1.7, 1.4 + r() * 1.5, r() * 6);
+    for (let i = 0; i < 9; i++) put("tyre", (i % 2 ? 1 : -1) * (7.4 + r() * 2.6), 20 - i * 5.6, 1.5, 4.4, (r() - 0.5) * 0.7);
+    for (let i = 0; i < 14; i++) put("rust", (r() - 0.5) * 44, 24 - r() * 54, 0.7 + r() * 1.1, 0.6 + r() * 1.2, r() * 6);
+    for (let i = 0; i < 16; i++) put("scuff", (r() - 0.5) * 24, 22 - r() * 50, 1.4 + r() * 1.6, 1 + r(), r() * 6);
+    // All of them in one mesh: each mark's corners are moved to its cell of the sheet.
+    const all: Geometry3D[] = [];
+    for (const [m, list] of Object.entries(marks) as [Mark, Decal3D[]][]) {
+      const g = projectDecals(deck, list),
+        i = MARKS.indexOf(m);
+      if (g) all.push(new Geometry3D(g.positions, g.normals, g.indices, g.uvs.map((v, k) => (k % 2 ? (Math.floor(i / 4) + v) / 2 : ((i % 4) + v) / 4))));
+    }
+    this.root.add(new Mesh3D(this.scene.resources.own(merge(all)), new Material3D({ map: markTexture(), alphaMode: "BLEND", roughness: 0.6, wettable: 1 }))).castShadow = false;
+    const words: Geometry3D[] = [];
+    for (const [text, x, z, w, h] of [["07", 0, 13.2, 2.7, 1.9], ["DECK A", -9.2, 17.6, 2.6, 0.6], ["DECK B", 9.2, 17.6, 2.6, 0.6], ["KEEP CLEAR", 0, -21.9, 3.0, 0.42]] as const) {
+      const g = projectDecals(deck, [{ center: new Vec3(x, 0, z), width: w, height: h, depth: 0.12, offset: 0.0095 }]),
+        [u, v, cw, ch] = letterCell(text);
+      // A projected mark runs its u to the west: turn the letters round.
+      if (g) words.push(new Geometry3D(g.positions, g.normals, g.indices, g.uvs.map((t, k) => (k % 2 ? v + t * ch : u + (1 - t) * cw))));
+    }
+    this.root.add(new Mesh3D(this.scene.resources.own(merge(words)), new Material3D({ map: letterTexture(), color: 0xb98a2c, alphaMode: "BLEND", roughness: 0.65, wettable: 1 }))).castShadow = false;
+  }
+  /** Painted lettering on a face turned `ry` about y. All of it shares one sheet, so it draws together. */
+  private stencil(text: string, at: V3, ry: number, w: number, h: number, color: number): void {
+    const m = this.root.add(new Mesh3D(this.quad, this.lettering)).setPosition(...at).setScale(w, h, 1);
+    m.uvRect.splice(0, 4, ...letterCell(text));
+    m.tint = color;
+    m.rotation.y = ry;
+    m.castShadow = false;
+  }
+  /** Backlit lettering. */
+  private sign(text: string, parent: Node3D, at: V3, w: number, h: number, color: number): Mesh3D {
+    const m = parent.add(new Mesh3D(this.quad, this.backlit)).setPosition(...at).setScale(w, h, 1);
+    m.uvRect.splice(0, 4, ...letterCell(text));
+    m.tint = color;
+    m.glow = 0.8;
+    m.castShadow = false;
+    return m;
+  }
+
+  /** A relay coming back online: its filament, strips, screen and light go from amber to cyan. */
+  activateRelay(i: number): void {
+    const g = this.relayGlows[i];
+    g.color = g.emissive = P.cyan;
+    g.emissiveIntensity = 1.5;
+    this.relayScreens[i].uvRect.splice(0, 4, ...letterCell(`RELAY ${i + 1}  ONLINE`));
+    this.relayScreens[i].tint = P.cyan;
+    this.relayLights[i].color = P.cyan;
+    this.relayLights[i].intensity = 26;
+  }
+
+  /** The station's slow movement: the core, the sea, beacons, lamp flares turned to the eye. */
+  animate(time: number, online: number, eye: Readonly<Vec3>): void {
+    this.scene.environment.windTime = time;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 2.3) * Math.sin(time * 1.1 + 2);
+    for (const [i, r] of this.rings.entries()) r.rotation.y = time * (0.35 + online * 0.5) * (i % 2 ? -1 : 1);
+    this.plasma[1].setScale(0.5 + pulse * 0.05, 2.85, 0.5 + pulse * 0.05);
+    this.plasma[2].setScale(0.8 + Math.sin(time * 3.7) * 0.03, 2.85, 0.8 + Math.sin(time * 3.7) * 0.03);
+    this.coreLight.intensity = 108 + pulse * 24 + online * 16;
+    this.swell.position.x = -((time * 4.2) % 120);
+    const on = Math.sin(time * 3.1) > 0.55;
+    for (const b of this.beacons) b.visible = on;
+    // A beam keeps its lamp's line and turns about it to face the eye.
+    for (const { mesh, up } of this.beams) {
+      const x = up.clone().cross(new Vec3(eye.x - mesh.position.x, eye.y - mesh.position.y, eye.z - mesh.position.z)).normalize(),
+        z = x.clone().cross(up);
+      eulerFromBasis([x.x, x.y, x.z, up.x, up.y, up.z, z.x, z.y, z.z], mesh.rotation);
+    }
+    for (const f of this.flares) {
+      const dx = eye.x - f.position.x,
+        dy = eye.y - f.position.y,
+        dz = eye.z - f.position.z;
+      f.rotation.set(0, 0, 0);
+      // Yaw then pitch, as an XYZ Euler.
+      const l = Math.hypot(dx, dy, dz) || 1,
+        h = Math.hypot(dx, dz) || 1,
+        zx = dx / l,
+        zy = dy / l,
+        zz = dz / l;
+      eulerFromBasis([dz / h, 0, -dx / h, (-zy * dx) / h, h / l, (-zy * dz) / h, zx, zy, zz], f.rotation);
+    }
+    for (const fan of this.fans) fan.rotation.y = time * 9;
+  }
+  /** Show `n` rounds on the rifle's read-out, red when it is nearly dry. */
+  showAmmo(n: number, low: boolean): void {
+    if (n === this.shown) return;
+    this.shown = n;
+    for (let d = 0; d < 2; d++) {
+      const bits = DIGITS[d ? n % 10 : Math.floor(n / 10) % 10];
+      for (let s = 0; s < 7; s++) this.digits[d * 7 + s].visible = !!(bits & (1 << s));
+    }
+    this.readout.color = this.readout.emissive = low ? P.red : P.cyan;
+  }
+
   /**
-   * A drone: a root that the game places and turns, a `rig` under it for banking and recoil,
-   * and the modelled body in chunks (`chunks`, each a node at its tumbling centre) that fly
-   * apart when it is destroyed. The blades spin in each duct (`rotors`, spun by the game) and
-   * the eye glows (`core`). Heavy drones are a size up.
+   * A drone: a root that the game places and turns, a `rig` under it for banking and recoil, and
+   * the modelled body in chunks, each a node at its tumbling centre. The blades spin in each duct and
+   * the eye glows (`core`). Armour chunks come off as it is hurt.
    */
   drone(heavy: boolean): DroneVisual {
-    const dm = (this.drones[heavy ? 1 : 0] ??= droneModel(heavy));
-    const root = this.root.add(new Node3D());
-    const rig = root.add(new Node3D());
-    const scale = heavy ? 1.14 : 1;
-    const frame = rig.add(new Node3D()).setScale(scale);
-    const chunks = dm.chunks.map((c) => {
-      const node = frame.add(new Node3D()).setPosition(...c.center);
-      this.mount(node, c.model, [-c.center[0], -c.center[1], -c.center[2]]);
+    const dm = (droneModels[heavy ? 1 : 0] ??= droneModel(heavy)),
+      id = heavy ? "bulwark" : "wasp";
+    const root = this.root.add(new Node3D()),
+      rig = root.add(new Node3D()),
+      scale = heavy ? 1.14 : 1,
+      frame = rig.add(new Node3D()).setScale(scale);
+    // In one piece it draws as one model plus its armour; the separate chunks wait for the end.
+    const whole = this.mount(frame, `${id}/whole`, () => ({ parts: dm.chunks.flatMap((c, i) => (dm.armour.includes(i) ? [] : c.model.parts)), glows: dm.chunks.flatMap((c, i) => (dm.armour.includes(i) ? [] : c.model.glows)) }), [0, 0, 0], DRONE),
+      hidden: Node3D[] = [];
+    const chunks = dm.chunks.map((c, i) => {
+      const node = frame.add(new Node3D()).setPosition(...c.center),
+        body = this.mount(node, `${id}/${i}`, () => c.model, [-c.center[0], -c.center[1], -c.center[2]], DRONE);
+      for (const m of body.findAll(Mesh3D)) m.castShadow = false;
+      if (!dm.armour.includes(i)) {
+        body.visible = false;
+        hidden.push(body);
+      }
       return { node, center: c.center, radius: c.radius * scale };
     });
+    const breakUp = () => {
+      whole.visible = false;
+      for (const n of hidden) n.visible = true;
+    };
     // Rotors, the eye and the lights ride on the chunk nearest them.
-    const near = (p: V3) => chunks.reduce((a, b) => (Math.hypot(p[0] - b.center[0], p[1] - b.center[1], p[2] - b.center[2]) < Math.hypot(p[0] - a.center[0], p[1] - a.center[1], p[2] - a.center[2]) ? b : a));
+    const solid = chunks.filter((_, i) => !dm.armour.includes(i)),
+      near = (p: V3) => solid.reduce((a, b) => (Math.hypot(p[0] - b.center[0], p[1] - b.center[1], p[2] - b.center[2]) < Math.hypot(p[0] - a.center[0], p[1] - a.center[1], p[2] - a.center[2]) ? b : a));
     const local = (p: V3, c: (typeof chunks)[number]): V3 => [p[0] - c.center[0], p[1] - c.center[1], p[2] - c.center[2]];
-    const rotors = dm.ducts.map((at) => {
-      const c = near(at);
-      return { node: this.mount(c.node, dm.blades, local(at, c)), chunk: c.node };
+    const rotors = dm.ducts.map(({ at, scale: s }) => {
+      const c = near(at),
+        node = this.mount(c.node, `${id}/blades`, () => dm.blades, local(at, c), DRONE).setScale(s, 1, s);
+      for (const m of node.findAll(Mesh3D)) m.castShadow = false;
+      return { node, chunk: c.node };
     });
-    const ec = near(dm.eye.at);
-    const core = this.mesh(ec.node, this.sphere, ...local(dm.eye.at, ec), ...dm.eye.scale, P.red, true);
+    const ec = near(dm.eye.at),
+      ball = (parent: Node3D, at: V3, scale3: V3) => {
+        const m = parent.add(new Mesh3D(this.sphere, this.glow(HOSTILE))).setPosition(...at).setScale(...scale3);
+        m.castShadow = false;
+        return m;
+      };
+    const core = ball(ec.node, local(dm.eye.at, ec), dm.eye.scale);
+    // A hot pupil inside the red lens.
+    const pupil = core.add(new Mesh3D(this.sphere, this.glow(0xff7a48))).setPosition(0, 0, -0.7).setScale(0.27, 0.27, 0.36);
+    pupil.castShadow = false;
     for (const l of dm.lights) {
       const c = near(l);
-      this.mesh(c.node, this.sphere, ...local(l, c), 0.032, 0.032, 0.032, P.red, true).castShadow = false;
+      ball(c.node, local(l, c), [0.026, 0.026, 0.026]);
     }
-    return { root, rig, frame, core, coreScale: dm.eye.scale, rotors, chunks, muzzles: dm.muzzles, eye: dm.eye.at, scale };
+    const lamp = frame.add(new SpotLight3D(0xff6a50, 34, 6, 14, 40)).setPosition(dm.eye.at[0], dm.eye.at[1], dm.eye.at[2] - 0.1);
+    lamp.direction.set(0, -0.36, -1);
+    const paint = this.finish(heavy ? "armour" : "hullLight"),
+      hull = frame.findAll(Mesh3D).filter((m) => m.material === paint);
+    for (const m of hull) m.glow = 0.28;
+    return { root, rig, frame, core, coreScale: dm.eye.scale, rotors, chunks: solid, armour: dm.armour.map((i) => chunks[i]), muzzles: dm.muzzles, eye: dm.eye.at, scale, lamp, hull, breakUp };
   }
   /** A spent casing (rifle) or shotgun shell, about to be thrown out of the port. */
   casing(shell: boolean): Node3D {
-    const n = new Node3D(),
-      brass = this.mat(0xc8a050, false, 0.3, 0.9);
+    const n = new Node3D();
     const add = (y: number, r: number, h: number, m: Material3D) => {
       const c = n.add(new Mesh3D(this.cylinder, m)).setPosition(0, y, 0).setScale(r, h, r);
       c.castShadow = false;
     };
     if (shell) {
-      add(0.007, 0.0125, 0.05, this.mat(0xa82a24, false, 0.5, 0.1));
-      add(-0.024, 0.0135, 0.014, brass);
+      add(0.007, 0.0125, 0.05, this.finish("shellRed"));
+      add(-0.024, 0.0135, 0.014, this.finish("brass"));
     } else {
-      add(0, 0.0065, 0.03, brass);
-      add(0.017, 0.0045, 0.006, this.mat(0x6a5a40, false, 0.4, 0.8));
+      add(0, 0.0065, 0.03, this.finish("brass"));
+      add(0.017, 0.0045, 0.006, this.finish("brass"));
     }
     return n;
   }
-  /** A model made once per scene by `make`, under `key`. */
-  private model(key: string, make: () => Model): Model {
-    let m = this.models.get(key);
-    if (!m) this.models.set(key, (m = make()));
-    return m;
-  }
-  /**
-   * Put a model in `parent` at `at`, turned `ry` about y. Its geometry is built on first use
-   * and shared; each part takes its finish on its surfaces and on its chamfers, and
-   * glowing inserts take the glow material.
-   */
-  mount(parent: Node3D, model: Model, at: V3 = [0, 0, 0], ry = 0): Node3D {
-    let list = this.built.get(model);
-    if (!list) {
-      list = [];
-      const own = (g: Geometry3D) => this.scene.resources.own(g);
-      for (const p of model.parts) {
-        const { body, edge } = p.shape.build();
-        const [color, roughness, metallic] = p.finish;
-        if (body) list.push({ g: own(body), m: this.mat(color, false, roughness, metallic), glow: false });
-        if (edge) list.push({ g: own(edge), m: this.mat(color, false, roughness, metallic), glow: false });
-      }
-      for (const gl of model.glows) {
-        const { body, edge } = gl.shape.build();
-        for (const g of [body, edge]) if (g) list.push({ g: own(g), m: this.mat(gl.color, true), glow: true });
-      }
-      this.built.set(model, list);
+  /** Geometry the scene will need that is not in it yet, for the warm-up. */
+  spares(): Geometry3D[] {
+    const out: Geometry3D[] = [];
+    for (const heavy of [false, true]) {
+      const d = this.drone(heavy);
+      for (const m of d.root.findAll(Mesh3D)) out.push(m.geometry);
+      d.root.destroy();
     }
-    const node = parent.add(new Node3D()).setPosition(at[0], at[1], at[2]);
-    node.rotation.y = ry;
-    for (const { g, m, glow } of list) if (glow) node.add(new Mesh3D(g, m)).castShadow = false;
-    else node.add(new Mesh3D(g, m));
-    return node;
+    return out;
   }
   navigation(): NavigationGrid3D {
     return new NavigationGrid3D(48, 56, 1, -24, -31, (x, z) => {
@@ -890,4 +732,50 @@ export class BreachArt {
       return 0;
     });
   }
+}
+
+/** A storm swell in rings that widen with distance: fine under the station, coarse at the horizon. It repeats every 120 m. */
+function swellGeometry(): Geometry3D {
+  const rings = 44,
+    segs = 72,
+    p: number[] = [],
+    n: number[] = [],
+    uv: number[] = [],
+    idx: number[] = [];
+  const k = (Math.PI * 2) / 120,
+    waves = [
+      [1, 0, 0.9, 0.3],
+      [2, 1, 0.55, 1.7],
+      [3, -2, 0.3, 4.1],
+      [5, 2, 0.16, 2.2],
+    ];
+  for (let i = 0; i <= rings; i++) {
+    const r = 10 + (i / rings) ** 2.4 * 900;
+    for (let j = 0; j <= segs; j++) {
+      const a = (j / segs) * Math.PI * 2,
+        x = Math.cos(a) * r + 60,
+        z = Math.sin(a) * r;
+      let h = 0,
+        dx = 0,
+        dz = 0;
+      const calm = Math.min(1, 260 / (r + 1));
+      for (const [ax, az, amp, ph] of waves) {
+        const t = (ax * x + az * z) * k + ph;
+        h += Math.sin(t) * amp * calm;
+        dx += Math.cos(t) * amp * ax * k * calm;
+        dz += Math.cos(t) * amp * az * k * calm;
+      }
+      const l = Math.hypot(dx, 1, dz);
+      p.push(x, h, z);
+      n.push(-dx / l, 1 / l, -dz / l);
+      uv.push(x / 80, z / 80);
+    }
+  }
+  for (let i = 0; i < rings; i++)
+    for (let j = 0; j < segs; j++) {
+      const a = i * (segs + 1) + j,
+        b = a + segs + 1;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  return new Geometry3D(p, n, idx, uv);
 }

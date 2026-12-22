@@ -1,6 +1,6 @@
 import { Vec3 } from "./math.ts";
 import { Texture3D } from "./texture.ts";
-import type { RenderFrame3D } from "./scene.ts";
+import { type RenderFrame3D, SpotLight3D } from "./scene.ts";
 
 export interface DiffusePatch3D {
   position: Vec3;
@@ -103,8 +103,13 @@ export class Radiosity3D {
       for (const light of frame.lights) {
         light.getWorldPosition(dir).sub(p.position);
         const d = dir.length;
+        let cone = 1;
+        if (light instanceof SpotLight3D && d > 0) {
+          const [x, y, z, w] = light.cone();
+          cone = Math.max(0, Math.min(1, -(dir.x * x + dir.y * y + dir.z * z) / d + w)) ** 2;
+        }
         if (d < light.range)
-          gather(dir, light.color, (light.intensity * (1 - (d / light.range) ** 4) ** 2) / (1 + d * d));
+          gather(dir, light.color, (light.intensity * cone * (1 - (d / light.range) ** 4) ** 2) / (1 + d * d));
       }
       const v = p.emission;
       if (v) {
@@ -113,6 +118,7 @@ export class Radiosity3D {
         this.direct[3 * i + 2] += v.z;
       }
     });
+    const albedo = this.patches.flatMap((p) => [0, 1, 2].map((c) => channel(p.albedo, c)));
     let read = this.total,
       write = this.other;
     read.set(this.direct);
@@ -122,7 +128,7 @@ export class Radiosity3D {
         for (let k = 0; k < n; k++) {
           const f = this.factors[i * n + k];
           if (!f) continue;
-          for (let c = 0; c < 3; c++) write[3 * i + c] += read[3 * k + c] * f * channel(this.patches[i].albedo, c);
+          for (let c = 0; c < 3; c++) write[3 * i + c] += read[3 * k + c] * f * albedo[3 * i + c];
         }
       [read, write] = [write, read];
     }

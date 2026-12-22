@@ -4,7 +4,9 @@
 // backend everything is a no-op.
 
 import { Rng } from "../core/rng.ts";
-import { AUDIO_CMD, type AudioBackend, type AudioBus, type Wave, voiceWords } from "./backend.ts";
+import { AUDIO_CMD, type AudioBackend, type AudioBus, WAVE_ID, type Wave, voiceWords } from "./backend.ts";
+import { encodedSeconds } from "./duration.ts";
+import { type BusOptions, type DuckOptions, type MixBus, Mixer, SILENT, type SoundHandle, type SoundOptions } from "./mixer.ts";
 
 export type { Wave } from "./backend.ts";
 
@@ -64,8 +66,13 @@ export interface PlayOptions {
   /** World position: panned and attenuated relative to `audio.listener`. */
   x?: number;
   y?: number;
+  z?: number;
   /** Loop a sample until `stop`. */
   loop?: boolean;
+  /** The bus to play on; the sound's own (`setSound`), else "sfx". */
+  bus?: string;
+  /** Who gives way at a voice limit; the sound's own, else 0. */
+  priority?: number;
 }
 
 export interface MoodOptions {
@@ -78,7 +85,6 @@ export interface MusicOptions extends MoodOptions {
   loop?: boolean;
 }
 
-/** Where sounds are heard from, for positional playback. */
 /** Effects on a bus, applied after its voices are mixed. */
 export interface BusEffects {
   /** Low-pass cutoff in Hz; muffles a bus (a pause menu, being underwater). */
@@ -89,9 +95,16 @@ export interface BusEffects {
   echo?: { time: number; feedback?: number; mix?: number };
 }
 
+/** Where sounds are heard from, for positional playback. */
 export interface Listener {
   x: number;
   y: number;
+  z?: number;
+  /**
+   * The unit vector to the listener's right, for a 3D camera: pan then follows the direction
+   * to the sound. Without it, pan follows the distance along x, as suits a 2D view.
+   */
+  right?: { x: number; y: number; z: number };
   /** Distance at which a sound is inaudible; panning reaches full left or right at half of it. */
   range: number;
 }
@@ -110,15 +123,71 @@ export class AudioEngine {
   private nextStep = 0;
   private stepIndex = 0;
   private _muted = false;
-  private _sfxVolume = 0.8;
-  private _musicVolume = 0.5;
   private musicBus: 1 | 2 = 1;
   private musicSample: number | null = null;
   private readonly effects: { sfx: BusEffects | null; music: BusEffects | null } = { sfx: null, music: null };
   /** Set this from the scene (the camera's centre, usually) for positional sounds. */
   listener: Listener = { x: 0, y: 0, range: 1200 };
 
+  private readonly mixer = new Mixer(
+    () => this.backend,
+    (at, range, near) => this.spatial(at, range, near),
+    { levels: (ramp) => this.pushLevels(ramp), filters: () => this.pushFilters(), musicPlaying: () => this.mood !== null || this.musicSample !== null },
+  );
+  private readonly sampleSeconds = new Map<number, number>();
+  /** Clock time the running music crossfade ends. */
+  private crossfadeEnds = 0;
+
   constructor(readonly backend: AudioBackend | null = null) {}
+
+  // --- Mixing -------------------------------------------------------------------
+
+  /**
+   * A named bus, created on first use. "sfx", "music" and "ui" exist from the start: `sfx`
+   * and `music` carry `sfxVolume` and `musicVolume`; `ui` plays through `sfx` and keeps
+   * sounding while paused. "master" is above them all.
+   */
+  bus(name: string, opts?: BusOptions): MixBus {
+    return this.mixer.bus(name, opts);
+  }
+
+  /** Set a sound's bus, limit, priority and reach. Works for effects and samples, before or after they are defined. */
+  setSound(name: string, opts: SoundOptions): void {
+    this.mixer.setSound(name, opts);
+  }
+
+  /** Lower bus `target` while anything sounds on bus `by` ("music" under "voice"). Returns the undo. */
+  duck(target: string, by: string, opts?: DuckOptions): () => void {
+    return this.mixer.duck(target, by, opts);
+  }
+
+  /** Most sound effects playing at once, 1 to 128; 64 by default. */
+  get maxVoices(): number {
+    return this.mixer.maxVoices;
+  }
+
+  set maxVoices(n: number) {
+    this.mixer.maxVoices = n;
+  }
+
+  /** Which of the sounds with the lowest priority gives way at a limit; "oldest" by default. */
+  get stealing(): "oldest" | "quietest" {
+    return this.mixer.steal;
+  }
+
+  set stealing(how: "oldest" | "quietest") {
+    this.mixer.steal = how;
+  }
+
+  /** Sound effects playing now. */
+  get voices(): number {
+    return this.mixer.count;
+  }
+
+  /** Once a frame, called by the App: moves sounds with the listener and releases ducks. */
+  update(): void {
+    this.mixer.update();
+  }
 
   get available(): boolean {
     return this.backend !== null;
@@ -133,49 +202,45 @@ export class AudioEngine {
   }
 
   get sfxVolume(): number {
-    return this._sfxVolume;
+    return this.mixer.bus("sfx").volume;
   }
 
   set sfxVolume(v: number) {
-    this._sfxVolume = v;
-    this.pushBus();
+    this.mixer.bus("sfx").volume = v;
   }
 
   get musicVolume(): number {
-    return this._musicVolume;
+    return this.mixer.bus("music").volume;
   }
 
   set musicVolume(v: number) {
-    this._musicVolume = v;
-    this.pushBus();
+    this.mixer.bus("music").volume = v;
   }
 
-  private _masterVolume = 1;
   private _paused = false;
 
   /** Scales both buses; the settings shell drives it. */
   get masterVolume(): number {
-    return this._masterVolume;
+    return this.mixer.bus("master").volume;
   }
 
   set masterVolume(v: number) {
-    this._masterVolume = Math.max(0, Math.min(1, v));
-    this.pushBus();
+    this.mixer.bus("master").volume = v;
   }
 
   get paused(): boolean {
     return this._paused;
   }
 
-  /** A pause menu's sound: effects silent, music ducked; `resume` restores both. */
+  /** A pause menu's sound: effects silent but for the `ui` bus, music ducked; `resume` restores both. */
   pause(): void {
     this._paused = true;
-    this.pushBus();
+    this.mixer.setPaused(true);
   }
 
   resume(): void {
     this._paused = false;
-    this.pushBus();
+    this.mixer.setPaused(false);
   }
 
   /** Start output. On the web this must come from a user gesture; the App calls it on the first input. */
@@ -184,9 +249,11 @@ export class AudioEngine {
     const was = this.backend.unlocked;
     this.backend.unlock();
     if (!was) {
-      this.pushBus();
+      this.pushLevels(null);
+      this.mixer.sync(0);
       this.backend.command([AUDIO_CMD.MUTE, this._muted ? 1 : 0]);
-      for (const bus of ["sfx", "music"] as const) if (this.effects[bus]) this.pushEffects(bus);
+      this.backend.mix?.({ op: "mute", on: this._muted });
+      for (const bus of ["sfx", "music"] as const) if (this.effects[bus] || this.mixer.cutoff(bus)) this.pushEffects(bus);
     }
     if (this.mood && this.schedulerId === null) this.startScheduler();
   }
@@ -206,22 +273,51 @@ export class AudioEngine {
 
   private pushEffects(bus: "sfx" | "music"): void {
     const fx = this.effects[bus];
-    const words = (b: number) => [AUDIO_CMD.BUS_FX, b, fx?.lowpass ?? 0, fx?.reverb?.mix ?? 0, fx?.reverb?.size ?? 0.5, fx?.echo?.time ?? 0, fx?.echo?.feedback ?? 0.35, fx?.echo?.mix ?? 0.5];
+    const own = fx?.lowpass ?? 0;
+    // The kernel has one filter per bus: the lowest cutoff on the way to the output.
+    const through = this.mixer.cutoff(bus);
+    const lowpass = own > 0 && through > 0 ? Math.min(own, through) : own || through;
+    const words = (b: number) => [AUDIO_CMD.BUS_FX, b, lowpass, fx?.reverb?.mix ?? 0, fx?.reverb?.size ?? 0.5, fx?.echo?.time ?? 0, fx?.echo?.feedback ?? 0.35, fx?.echo?.mix ?? 0.5];
     if (bus === "sfx") this.backend?.command(words(0));
     else {
       this.backend?.command(words(1));
       this.backend?.command(words(2));
     }
+    // The voice mixer filters each bus itself, so it gets only the effects.
+    this.backend?.mix?.({ op: "fx", name: bus, lowpass: own, reverbMix: fx?.reverb?.mix ?? 0, reverbSize: fx?.reverb?.size ?? 0.5, echoTime: fx?.echo?.time ?? 0, echoFeedback: fx?.echo?.feedback ?? 0.35, echoMix: fx?.echo?.mix ?? 0.5 });
   }
 
-  private pushBus(): void {
-    const m = this._masterVolume;
-    this.backend?.command([AUDIO_CMD.BUS, this._sfxVolume * m * (this._paused ? 0 : 1), this._musicVolume * m * (this._paused ? 0.35 : 1)]);
+  /** A bus's own filter changed: the kernel's copy follows. */
+  private pushFilters(): void {
+    if (!this.backend?.unlocked) return;
+    this.pushEffects("music");
+    if (!this.backend.mix) this.pushEffects("sfx");
+  }
+
+  /** What the music buses play at: the music volume under every bus above it and a pause. */
+  private get musicLevel(): number {
+    return this.mixer.level("music");
+  }
+
+  /** Tell the kernel its levels: at once, or over `ramp` seconds without cutting a crossfade short. */
+  private pushLevels(ramp: number | null): void {
+    const b = this.backend;
+    if (!b) return;
+    if (ramp === null) return b.command([AUDIO_CMD.BUS, this.mixer.level("sfx"), this.musicLevel]);
+    b.command([AUDIO_CMD.FADE, 0, this.mixer.level("sfx"), ramp]);
+    b.command([AUDIO_CMD.FADE, this.musicBus, this.musicLevel, Math.max(ramp, this.crossfadeEnds - b.time())]);
+  }
+
+  /** @internal The App hides and shows audio with the page: no frames run, so nothing should sound. */
+  setHidden(hidden: boolean): void {
+    if (hidden) this.backend?.suspend?.();
+    else this.backend?.resume?.();
   }
 
   setMuted(m: boolean): void {
     this._muted = m;
     this.backend?.command([AUDIO_CMD.MUTE, m ? 1 : 0]);
+    this.backend?.mix?.({ op: "mute", on: m });
   }
 
   toggleMuted(): boolean {
@@ -239,9 +335,15 @@ export class AudioEngine {
   async loadSample(name: string, bytes: ArrayBuffer): Promise<boolean> {
     if (!this.backend) return false;
     const id = this.sampleIds.get(name) ?? this.nextSampleId++;
-    const ok = await this.backend.loadSample(id, bytes);
+    const ok = await this.decode(this.backend, id, bytes, false);
     if (ok) this.sampleIds.set(name, id);
     return ok;
+  }
+
+  private async decode(b: AudioBackend, id: number, bytes: ArrayBuffer, music: boolean): Promise<boolean> {
+    if (!(await b.loadSample(id, bytes, music))) return false;
+    this.sampleSeconds.set(id, b.sampleSeconds?.(id) ?? encodedSeconds(new Uint8Array(bytes)) ?? 1);
+    return true;
   }
 
   hasSample(name: string): boolean {
@@ -263,7 +365,7 @@ export class AudioEngine {
       this.sampleIds.delete(name);
       return true;
     }
-    const ok = await b.loadSample(id, bytes);
+    const ok = await this.decode(b, id, bytes, true);
     if (ok) this.sampleIds.set(name, id);
     return ok;
   }
@@ -282,44 +384,80 @@ export class AudioEngine {
   }
 
   /** Pan and attenuation for a position relative to the listener. */
-  private spatial(opts: PlayOptions): { pan: number; gain: number } {
-    if (opts.pan !== undefined) return { pan: Math.max(-1, Math.min(1, opts.pan)), gain: 1 };
-    if (opts.x === undefined || opts.y === undefined) return { pan: 0, gain: 1 };
+  private spatial(at: { x: number; y: number; z: number }, range: number | undefined, near: number): { pan: number; gain: number } {
     const l = this.listener;
-    const dx = opts.x - l.x;
-    const dy = opts.y - l.y;
-    const dist = Math.hypot(dx, dy);
-    const gain = Math.max(0, 1 - dist / Math.max(1, l.range));
-    const pan = Math.max(-1, Math.min(1, dx / Math.max(1, l.range / 2)));
-    return { pan, gain: gain * gain };
+    const reach = Math.max(1, range ?? l.range);
+    const dx = at.x - l.x;
+    const dy = at.y - l.y;
+    const dz = at.z - (l.z ?? 0);
+    const dist = Math.hypot(dx, dy, dz);
+    const gain = near > 0 ? 1 - Math.max(0, dist - near) / Math.max(1e-6, reach - near) : 1 - dist / reach;
+    const side = l.right ? (dist > 0 ? (dx * l.right.x + dy * l.right.y + dz * l.right.z) / dist : 0) : dx / Math.max(1, l.range / 2);
+    return { pan: Math.max(-1, Math.min(1, side)), gain: Math.max(0, gain) ** 2 };
   }
 
-  play(name: string, opts: PlayOptions = {}): void {
+  /**
+   * Play an effect or a sample. The handle stops, moves and changes it while it plays; a
+   * caller with no use for that ignores it.
+   *
+   * A game may replace it with its own function, to layer sounds or pick a take. One that
+   * returns nothing is fine: callers then get a handle that does nothing.
+   */
+  get play(): (name: string, opts?: PlayOptions) => SoundHandle {
+    return this.playWith ?? this.playSound;
+  }
+  set play(fn: (name: string, opts?: PlayOptions) => SoundHandle | void) {
+    this.playWith = (name, opts) => fn.call(this, name, opts) ?? SILENT;
+  }
+  private playWith: ((name: string, opts?: PlayOptions) => SoundHandle) | null = null;
+
+  private playSound(name: string, opts: PlayOptions = {}): SoundHandle {
     const b = this.backend;
-    if (!b || !b.unlocked) return;
-    const { pan, gain } = this.spatial(opts);
-    if (gain <= 0) return;
+    if (!b || !b.unlocked) return SILENT;
     const sample = this.sampleIds.get(name);
-    if (sample !== undefined) {
-      b.command([AUDIO_CMD.SAMPLE, 0, 0, sample, (opts.volume ?? 1) * gain, opts.pitch ?? 1, pan, opts.loop ? 1 : 0]);
-      return;
-    }
-    const spec = this.sfx.get(name);
-    if (!spec) {
+    const spec = sample === undefined ? this.sfx.get(name) : undefined;
+    if (sample === undefined && !spec) {
       console.warn(`[blackiron] sfx "${name}" is not defined`);
-      return;
+      return SILENT;
     }
-    const repeat = Math.max(1, spec.repeat ?? 1);
-    const gap = spec.repeatGap ?? 0.05;
-    const now = b.time();
-    for (let i = 0; i < repeat; i++) this.voice(spec, 0, i === 0 ? 0 : now + i * ((spec.duration ?? 0.1) + gap), { ...opts, pan, volume: (opts.volume ?? 1) * gain });
+    const pitch = opts.pitch !== undefined && opts.pitch > 0 ? opts.pitch : 1;
+    const loop = opts.loop === true;
+    const pan = opts.pan !== undefined ? Math.max(-1, Math.min(1, opts.pan)) : 0;
+    const at = opts.pan === undefined && opts.x !== undefined && opts.y !== undefined ? { x: opts.x, y: opts.y, z: opts.z ?? 0 } : null;
+    const repeat = Math.max(1, spec?.repeat ?? 1);
+    const every = (spec?.duration ?? 0.1) + (spec?.repeatGap ?? 0.05);
+    const seconds = sample !== undefined ? (this.sampleSeconds.get(sample) ?? 1) : (repeat - 1) * every + (spec!.attack ?? 0.005) + (spec!.duration ?? 0.1) + (spec!.release ?? 0.08);
+    const peak = spec ? (spec.volume ?? 0.5) : 1;
+    return this.mixer.play({ name, bus: opts.bus, priority: opts.priority, volume: opts.volume ?? 1, pitch, pan, at, loop, sample: sample ?? null, seconds, peak }, (v) => {
+      if (!b.mix) {
+        const volume = v.gain * v.share;
+        if (sample !== undefined) return b.command([AUDIO_CMD.SAMPLE, 0, 0, sample, volume, pitch, v.pan, loop ? 1 : 0]);
+        const now = b.time();
+        const cut = v.cutoff > 0 ? { ...spec!, lowpass: spec!.lowpass ? Math.min(spec!.lowpass, v.cutoff) : v.cutoff } : spec!;
+        for (let i = 0; i < repeat; i++) this.voice(cut, 0, i === 0 ? 0 : now + i * every, { pitch, pan: v.pan, volume });
+        return;
+      }
+      // The start level shapes the envelope, as in the kernel; from silence, the sound's own does.
+      const start = v.gain > 0 ? v.gain : 1;
+      const now = b.time();
+      for (let i = 0; i < repeat; i++)
+        b.mix({
+          op: "play", id: v.id, bus: v.bus, at: i === 0 ? 0 : now + i * every, volume: peak * start, base: start, gain: v.gain / start, pan: v.pan, pitch, loop,
+          sample: sample ?? null, wave: WAVE_ID[spec?.wave ?? "square"], freq: spec?.freq ?? 0, freqEnd: spec?.freqEnd ?? 0,
+          duration: spec?.duration ?? 0.1, attack: spec?.attack ?? 0.005, release: spec?.release ?? 0.08,
+          lowpass: spec?.lowpass ?? 0, vibrato: spec?.vibrato ?? 0, vibratoRate: spec?.vibratoRate ?? 6,
+        });
+    });
   }
 
   /** Stop every sound on the effect bus, or on the music buses, with an optional fade. */
   stop(what: "sfx" | "music" | "all" = "all", fade = 0.05): void {
     const b = this.backend;
     if (!b) return;
-    if (what !== "music") b.command([AUDIO_CMD.STOP_BUS, 0, fade]);
+    if (what !== "music") {
+      b.command([AUDIO_CMD.STOP_BUS, 0, fade]);
+      this.mixer.stopAll(fade);
+    }
     if (what !== "sfx") {
       b.command([AUDIO_CMD.STOP_BUS, 1, fade]);
       b.command([AUDIO_CMD.STOP_BUS, 2, fade]);
@@ -358,12 +496,15 @@ export class AudioEngine {
     if (b && seconds > 0) {
       b.command([AUDIO_CMD.FADE, from, 0, seconds]);
       b.command([AUDIO_CMD.STOP_BUS, from, seconds]);
-      b.command([AUDIO_CMD.FADE, to, this._musicVolume, seconds]);
+      // From silence: the bus may still be at full level from before.
+      b.command([AUDIO_CMD.FADE, to, 0, 0]);
+      b.command([AUDIO_CMD.FADE, to, this.musicLevel, seconds]);
     } else if (b) {
       b.command([AUDIO_CMD.STOP_BUS, from, 0.05]);
-      b.command([AUDIO_CMD.FADE, to, this._musicVolume, 0]);
+      b.command([AUDIO_CMD.FADE, to, this.musicLevel, 0]);
     }
     this.musicBus = to;
+    this.crossfadeEnds = (b?.time() ?? 0) + Math.max(0, seconds);
     return to;
   }
 
