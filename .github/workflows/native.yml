@@ -48,15 +48,32 @@ jobs:
       - name: Kernel tests
         run: cargo test --locked --release --features physics,physics3d,render,codecs
         working-directory: kernel
-      - name: The committed Wasm kernel matches the source
-        run: |
-          bun kernel/build.ts --web-only
-          git diff --exit-code -- src/kernel/kernel.wasm.ts src/kernel/physics.wasm src/kernel/audio.wasm
+
+  wasm:
+    name: The committed Wasm matches the source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.13"
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32-unknown-unknown
+      - run: bun kernel/build.ts --web-only
+      - run: git diff --exit-code -- src/kernel/kernel.wasm.ts src/kernel/physics.wasm src/kernel/audio.wasm
+      # What to compare with, or to commit, when they differ.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rebuilt-wasm
+          path: |
+            src/kernel/kernel.wasm.ts
+            src/kernel/*.wasm
 
   host-linux:
     name: Host (Linux, V8, lavapipe)
     runs-on: ubuntu-latest
-    needs: engine
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -98,7 +115,6 @@ jobs:
   host-windows:
     name: Host (Windows, V8, WARP)
     runs-on: windows-latest
-    needs: engine
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -136,7 +152,6 @@ jobs:
   host-macos:
     name: Host (macOS, V8, Metal) and iOS build
     runs-on: macos-14
-    needs: engine
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
