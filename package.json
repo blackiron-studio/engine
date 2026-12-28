@@ -48,6 +48,7 @@
     "check:ci": "bun scripts/check-ci.ts",
     "check:native-content": "bun scripts/check-native-content.ts",
     "check:native-fps": "bun scripts/check-native-fps.ts",
+    "check:native-sheets": "bun scripts/check-native-sheets.ts",
     "check:native-net": "bun scripts/check-native-net.ts",
     "check:fps": "bun scripts/check-fps.ts",
     "check:fps-input": "bun scripts/check-fps-input.ts",

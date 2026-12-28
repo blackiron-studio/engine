@@ -17,6 +17,7 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 
 - Light on sprites with normal maps was wrong when the sprite was mirrored, turned or bent: a fighter facing left was lit from the wrong side.
 - The controls menu could not capture controller buttons in the browser.
+- `Sprite` nodes drew high-resolution art with hard pixel edges unless told otherwise. They now filter it the way it was defined, as the guide says; pixel art stays crisp. Set `sprite.smooth = false` for the old look.
 - An iPhone with two controllers let go of everything held when either was switched off, and two controllers released each other's buttons.
 - Android games lost their normal maps on returning from the background.
 - Canvas 2D drew sprite pools and node batches from the wrong place in the atlas.

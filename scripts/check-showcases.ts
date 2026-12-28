@@ -136,6 +136,8 @@ try {
     [
       chrome,
       "--headless",
+      // Software WebGL where there is no GPU, as on CI; Chrome no longer falls back to it unasked.
+      "--enable-unsafe-swiftshader",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-background-networking",

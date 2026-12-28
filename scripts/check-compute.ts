@@ -40,6 +40,8 @@ const proc = Bun.spawn(
   [
     browser,
     "--headless",
+    // Software WebGL where there is no GPU, as on CI; Chrome no longer falls back to it unasked.
+    "--enable-unsafe-swiftshader",
     "--disable-background-networking",
     "--no-first-run",
     "--no-default-browser-check",

@@ -6,19 +6,19 @@
 
 import { beforeAll, expect, test } from "bun:test";
 import { App } from "@blackiron-studio/engine/app";
-import { type Atlas, bakeAtlas, resetSpriteRegistry } from "@blackiron-studio/engine/art";
+import type { Atlas } from "@blackiron-studio/engine/art";
 import type { PlayScene as PlaySceneType } from "../src/scenes/play.ts";
 import type { YardTitle as YardTitleType } from "../src/scenes/title.ts";
+import { yardAtlas } from "./art.ts";
 
 let PlayScene: typeof PlaySceneType;
 let YardTitle: typeof YardTitleType;
 let atlas: Atlas;
 beforeAll(async () => {
-  resetSpriteRegistry();
+  // The art is modelled and shaded in code: a few seconds here, once at build time for players.
+  atlas = await yardAtlas();
   PlayScene = (await import("../src/scenes/play.ts")).PlayScene;
   YardTitle = (await import("../src/scenes/title.ts")).YardTitle;
-  atlas = bakeAtlas();
-  // The art is modelled and shaded in code: a few seconds here, once at build time for players.
 }, 60000);
 
 async function game() {

@@ -60,6 +60,7 @@ const proc = Bun.spawn(
   [
     chrome,
     ...(process.env.BLACKIRON_HEADED === "1" ? [] : ["--headless"]),
+    "--enable-unsafe-swiftshader",
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",

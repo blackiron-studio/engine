@@ -18,8 +18,8 @@ export class Sprite extends Node2D {
   flipY = false;
   tint = 0xffffff;
   additive = false;
-  /** Linear filtering, for imported high-resolution art. */
-  smooth = false;
+  /** Linear filtering; null, the default, does as the art was defined: smooth for high-resolution art, crisp for pixel art. */
+  smooth: boolean | null = null;
   /** Also drawn into the light pass: unaffected by darkness, and it blooms. */
   emissive = false;
   /** Origin override in pixels; null uses the sprite definition's origin. */
@@ -56,7 +56,7 @@ export class Sprite extends Node2D {
       flipY: this.flipY,
       tint: this.tint,
       additive: this.additive,
-      smooth: this.smooth,
+      smooth: this.smooth ?? undefined,
       emissive: this.emissive,
       ox: this.originX ?? undefined,
       oy: this.originY ?? undefined,
@@ -308,7 +308,7 @@ export class AnimatedSprite extends Sprite {
       flipY: this.flipY,
       tint: this.tint,
       additive: this.additive,
-      smooth: this.smooth,
+      smooth: this.smooth ?? undefined,
       emissive: this.emissive,
       ox: this.originX ?? undefined,
       oy: this.originY ?? undefined,

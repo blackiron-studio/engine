@@ -5,10 +5,11 @@
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { App } from "@blackiron-studio/engine/app";
-import { type Atlas, bakeAtlas, resetSpriteRegistry } from "@blackiron-studio/engine/art";
+import type { Atlas } from "@blackiron-studio/engine/art";
 import { PauseScene, SettingsScene } from "@blackiron-studio/engine/shell";
 import { auditUILayout } from "@blackiron-studio/engine/testkit";
 import type { PlayScene as PlaySceneType } from "../src/scenes/play.ts";
+import { yardAtlas } from "./art.ts";
 
 const project = (await Bun.file(new URL("../blackiron.json", import.meta.url)).json()) as {
   name: string;
@@ -20,11 +21,9 @@ let PlayScene: typeof PlaySceneType;
 let main: (app: App) => Promise<void>;
 let atlas: Atlas;
 beforeAll(async () => {
-  // The art registers its sprites on import: clear what other tests left first.
-  resetSpriteRegistry();
+  atlas = await yardAtlas();
   PlayScene = (await import("../src/scenes/play.ts")).PlayScene;
   main = (await import("../src/main.ts")).default;
-  atlas = bakeAtlas();
 }, 60000);
 
 const apps: App[] = [];

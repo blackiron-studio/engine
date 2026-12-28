@@ -1,0 +1,14 @@
+{
+  "name": "Blackiron 2D sheets acceptance",
+  "entry": "main.ts",
+  "art": "art.ts",
+  "viewport": { "width": 640, "height": 360, "scale": "fit" },
+  "renderer": "webgl2",
+  "fallback": false,
+  "render": { "scale": 1, "snap": "none", "mipmaps": true, "compress": true },
+  "post": { "bloom": 0, "vignette": 0 },
+  "seed": 1,
+  "fps": false,
+  "targets": ["web", "native"],
+  "snapshots": [{ "name": "sheets", "frame": 100 }]
+}

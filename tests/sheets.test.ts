@@ -175,6 +175,22 @@ describe("loading groups", () => {
     expect(JSON.stringify(ops())).toContain("one-wall");
   });
 
+  test("a sprite is filtered as its art was defined, unless told otherwise", async () => {
+    block("pixel", "#ff0000");
+    block("photo", "#00ff00", 60, { smooth: true });
+    const app = await makeApp();
+    const scene = new Scene();
+    const [pixel, photo, forced] = [new Sprite("pixel", 60, 60), new Sprite("photo", 160, 60), new Sprite("photo", 260, 60)];
+    forced.smooth = false;
+    for (const s of [pixel, photo, forced]) scene.add(s);
+    app.scenes.change(scene);
+    const draws: (boolean | undefined)[] = [];
+    const real = app.renderer.sprite.bind(app.renderer);
+    app.renderer.sprite = (d) => { draws.push(d.smooth ?? d.region.smooth); real(d); };
+    app.frame(1 / 60);
+    expect(draws).toEqual([undefined, true, false]);
+  });
+
   test("groups are refused what would break later", () => {
     expect(() => assetGroup("../up", () => {})).toThrow("letters");
     expect(() => assetGroup("later", (async () => {}) as never)).toThrow("synchronously");

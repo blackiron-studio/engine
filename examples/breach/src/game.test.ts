@@ -24,7 +24,8 @@ test("Signal Breach owns controllers, targets and scenes across repeated restart
     expect(scene.combat.targetCount).toBe(0);
   }
   app.destroy();
-});
+  // Fifteen worlds built and taken down: seven seconds on a shared CI machine.
+}, 30000);
 test("settings modal consumes Enter/Escape and rebinding without starting or resuming the game", async () => {
   const app = await createTestApp();
   await main(app);
