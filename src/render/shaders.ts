@@ -34,12 +34,13 @@ uniform sampler2D uNormals;
 uniform sampler2D uNormalsLinear;
 uniform sampler2D uNormalBuf;
 uniform sampler2D uScratch;
-uniform vec2 uTargetSize;
+uniform highp vec2 uTargetSize;
 uniform float uHasNormals;
 uniform float uMips;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outNormal;
-float hash21(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// Without sin(), and at full precision: the large angles it needs came out as garbage on some drivers, and drew black.
+float hash21(highp vec2 p) { highp vec3 q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
   int mode = int(vFlags.x + 0.5);
   int blend = mode & 3;
@@ -131,7 +132,7 @@ void main() {
 
 export const BRIGHT_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV;
 uniform sampler2D uTex;
 uniform float uThreshold;
 out vec4 outColor;
@@ -147,9 +148,9 @@ void main() {
 
 export const BLUR_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV;
 uniform sampler2D uTex;
-uniform vec2 uDir;
+uniform highp vec2 uDir;
 out vec4 outColor;
 void main() {
   float w0 = 0.227027, w1 = 0.1945946, w2 = 0.1216216, w3 = 0.054054, w4 = 0.016216;
@@ -164,7 +165,7 @@ void main() {
 /** Copies one texture into another; used to downsample the bloom chain. */
 export const COPY_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV;
 uniform sampler2D uTex;
 out vec4 outColor;
 void main() { outColor = vec4(texture(uTex, vUV).rgb, 1.0); }`;
@@ -175,7 +176,7 @@ void main() { outColor = vec4(texture(uTex, vUV).rgb, 1.0); }`;
  */
 export const DOF_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV;
 uniform sampler2D uScene;
 uniform sampler2D uBlur;
 uniform vec3 uFocus;
@@ -190,7 +191,7 @@ void main() {
 
 export const COMPOSITE_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV;
 uniform sampler2D uScene;
 uniform sampler2D uBloomA;
 uniform sampler2D uBloomB;
@@ -209,10 +210,10 @@ uniform float uBrightness;
 uniform float uGrain;
 uniform float uScanlines;
 uniform float uScanPeriod;
-uniform float uTime;
-uniform vec2 uOffset;
+uniform highp float uTime;
+uniform highp vec2 uOffset;
 out vec4 outColor;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float hash(highp vec2 p) { highp vec3 q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
   vec2 uv = clamp(vUV - uOffset, 0.0, 1.0);
   vec3 c = texture(uScene, uv).rgb;

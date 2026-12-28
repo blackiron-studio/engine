@@ -18,7 +18,11 @@ window.addEventListener("unhandledrejection", (e) =>
 const check = (condition: unknown, message: string) => {
   if (!condition) throw new Error(message);
 };
+// Software rendering takes seconds per frame, so CI asks (`?captures`) for the same mission with
+// only the pictures it keeps drawn. Every step is still simulated.
+const everyFrame = !new URLSearchParams(location.search).has("captures");
 async function capture(app: App, name: string) {
+  if (!everyFrame) app.frame(0);
   await fetch("/capture?name=" + name, {
     method: "POST",
     body: app.canvas!.toDataURL("image/png"),
@@ -26,7 +30,7 @@ async function capture(app: App, name: string) {
 }
 try {
   const app = await App.create({ canvas: "#blackiron", config: config as any });
-  const s = await exerciseBreach(app, capture);
+  const s = await exerciseBreach(app, capture, everyFrame);
   const frame = (n = 1) => {
     for (let i = 0; i < n; i++) app.frame(1 / 60);
   };
@@ -41,7 +45,8 @@ try {
   drain();
   const times: number[] = [];
   const waits: number[] = [];
-  for (let i = 0; i < 120; i++) {
+  const samples = everyFrame ? 120 : 6;
+  for (let i = 0; i < samples; i++) {
     const t = performance.now();
     frame();
     const submitted = performance.now();
@@ -68,8 +73,8 @@ try {
     ],
     diagnostics: s.diagnostics,
     renderer: app.renderer.diagnostics,
-    frameCpuMs: { median: times[60], p95: times[114] },
-    gpuWaitMs: { median: waits[60], p95: waits[114] },
+    frameCpuMs: { median: times[samples / 2], p95: times[Math.floor(samples * 0.95)] },
+    gpuWaitMs: { median: waits[samples / 2], p95: waits[Math.floor(samples * 0.95)] },
     errors,
     scope:
       "Real WebGL2 and game simulation; mouse pointer lock requires a separate user-gesture test.",

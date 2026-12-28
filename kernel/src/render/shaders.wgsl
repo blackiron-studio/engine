@@ -43,7 +43,8 @@ struct SpriteOut {
 
 struct Shaded { color: vec4<f32>, normal: vec4<f32> };
 
-fn hash21s(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453); }
+// Without sin(): drivers may return anything for the large angles it needs, which drew black.
+fn hash21s(p: vec2<f32>) -> f32 { var q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 
 // flags.x is blend (bits 0-1) plus 4 * material; flags.y the texture slot; extra the material's
 // parameters or a light's height and falloff. Output is premultiplied; additive draws carry no
@@ -223,7 +224,7 @@ struct PostUniforms {
   return vec4<f32>(mix(sharp, soft, k), 1.0);
 }
 
-fn hash21(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453); }
+fn hash21(p: vec2<f32>) -> f32 { var q = fract(p.xyx * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 
 @fragment fn composite_fragment(in: QuadOut) -> @location(0) vec4<f32> {
   let bloomStrength = pu.a.x;

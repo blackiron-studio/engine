@@ -13,17 +13,22 @@ window.addEventListener("error", (e) => errors.push(e.message));
 const check = (v: unknown, m: string) => {
   if (!v) throw Error(m);
 };
-const capture = async (app: App, name: string) =>
-  fetch("/capture?name=" + name, {
+// Software rendering takes seconds per frame, so CI asks (`?captures`) for the same mission with
+// only the pictures it keeps drawn. Every step is still simulated.
+const everyFrame = !new URLSearchParams(location.search).has("captures");
+const capture = async (app: App, name: string) => {
+  if (!everyFrame) app.frame(0);
+  await fetch("/capture?name=" + name, {
     method: "POST",
     body: app.canvas!.toDataURL("image/png"),
   });
+};
 try {
   const app = await App.create({ canvas: "#blackiron", config: config as any });
   await main(app);
   app.audio.setMuted(true);
   const frame = (n = 1) => {
-    for (let i = 0; i < n; i++) app.frame(1 / 60);
+    for (let i = 0; i < n; i++) app.frame(1 / 60, { render: everyFrame });
   };
   const press = (action: string) => {
     app.input.press(action);

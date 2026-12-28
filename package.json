@@ -8,6 +8,7 @@
   "bin": {
     "blackiron": "./cli/blackiron.ts"
   },
+  "sideEffects": ["./examples/**", "./templates/**", "./tests/**"],
   "exports": {
     ".": "./src/index.ts",
     "./core": "./src/core/index.ts",

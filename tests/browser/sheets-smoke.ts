@@ -187,6 +187,20 @@ export async function sheetsSmoke(): Promise<Record<string, unknown>> {
     });
     check(near(at(px, 40, 60), [255, 255, 255], 2), `a mesh does not flash: ${at(px, 40, 60)}`);
     check(near(at(px, 120, 60), [200, 0, 0], 2) && near(at(px, 107, 60), [0, 255, 0], 2) && near(at(px, 105, 60), [0, 0, 0], 0), `a mesh has no outline: ${at(px, 107, 60)}`);
+
+    // Grain stays within its strength, evenly spread, at whatever moment it is drawn.
+    const grey = new Uint8Array(W * H * 4);
+    for (let round = 0; round < 8; round++) {
+      renderer.begin(0x808080);
+      renderer.end(Object.assign(post(), { grain: 0.2 }));
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, grey);
+      let lo = 255, hi = 0, sum = 0, squares = 0;
+      for (let i = 0; i < grey.length; i += 4) { const v = grey[i]; lo = Math.min(lo, v); hi = Math.max(hi, v); sum += v; squares += (v - 128) ** 2; }
+      const mean = sum / (W * H), deviation = Math.sqrt(squares / (W * H));
+      report.grain = { lo, hi, mean: Math.round(mean), deviation: Math.round(deviation * 10) / 10 };
+      check(lo >= 101 && hi <= 155 && Math.abs(mean - 128) < 1.5 && Math.abs(deviation - 14.7) < 1, `grain is out of bounds: ${JSON.stringify(report.grain)}`);
+      await new Promise((done) => setTimeout(done, 37));
+    }
     const glError = gl.getError();
     check(glError === 0, `WebGL error ${glError}`);
     if (failures.length) throw new Error(`Sheet rendering regression: ${failures.join("; ")}`);

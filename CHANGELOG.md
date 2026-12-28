@@ -12,6 +12,7 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 - Controllers by number: `Gamepad1A` and `Gamepad2A` next to the plain `GamepadA`, `playerActions` to bind a set of actions per player, `input.lastPad` for joining, and one stick per controller in the browser ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)).
 - Rollback play: `RollbackSession` with input delay, prediction, correction, levelling of the two clocks and desync checks, and `Match` with `MatchRooms` for a relay server with room codes, reconnection and rematches. `blackiron relay` runs one.
 - `Skin2D` and `ctx.mesh` take a `material`: hit flash, dissolve, outline and silhouette on bent art.
+- Smaller builds: a game ships only the engine modules it uses. The example games lose 28 to 53 KB of compressed code each, and load less than they did on 0.33.0.
 
 **Fixed**
 
@@ -22,6 +23,8 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 - Android games lost their normal maps on returning from the background.
 - Canvas 2D drew sprite pools and node batches from the wrong place in the atlas.
 - App icons picked from high-resolution art were cut from a corner of it.
+- Film grain, and the `dissolve` material, could draw parts of the screen black on some drivers, because their noise took the sine of very large numbers at medium precision. Both now use another noise; the grain looks the same, and a half-dissolved sprite has other holes.
+- Bloom, grading and the final picture used medium-precision coordinates, which cannot name every pixel of a phone screen over 2048 pixels wide.
 - After a lost WebGL context the renderer freed objects of the old one, with warnings.
 
 **Changes to check when upgrading**

@@ -5,6 +5,8 @@ const engine = resolve(import.meta.dir, ".."),
   output = resolve(engine, ".blackiron/verification/lowline"),
   temp = await mkdtemp(join(tmpdir(), "blackiron-lowline-"));
 await mkdir(output, { recursive: true });
+// CI has no GPU: draw only the captures, and allow for the seconds each one takes.
+const software = !!process.env.GITHUB_ACTIONS;
 const build = await Bun.build({
   entrypoints: [resolve(engine, "tests/browser/lowline-smoke.ts")],
   target: "browser",
@@ -64,7 +66,7 @@ const proc = Bun.spawn(
     "--disable-background-networking",
     `--user-data-dir=${join(temp, "profile")}`,
     "--window-size=1280,850",
-    `http://127.0.0.1:${server.port}/`,
+    `http://127.0.0.1:${server.port}/${software ? "?captures" : ""}`,
   ],
   { stdout: "ignore", stderr: "ignore" },
 );
@@ -76,7 +78,7 @@ try {
       (_, reject) =>
         (timeout = setTimeout(
           () => reject(new Error("Lowline browser check timed out")),
-          60000,
+          software ? 360000 : 60000,
         )),
     ),
   ]);
