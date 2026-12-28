@@ -1,6 +1,8 @@
 // Builds the kernel for every target the engine ships to:
 //   - WebAssembly, embedded as base64 in src/kernel/kernel.wasm.ts (committed, so tests and
 //     builds work without a Rust toolchain)
+//     The compiler orders a few physics functions differently on ARM and Intel machines, so the
+//     committed files are those of the "Native and GPU validation" workflow, on Linux x64.
 //   - an XCFramework of static libraries for the iOS simulator and devices, in kernel/dist/
 // Usage: bun kernel/build.ts [--web-only | --ios-only [--ios-out path]]
 

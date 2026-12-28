@@ -151,7 +151,7 @@ jobs:
 
   host-macos:
     name: Host (macOS, V8, Metal) and iOS build
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -182,7 +182,7 @@ jobs:
         run: bun run check:native-sheets
       - name: Kernel framework and an iOS simulator build of the demo
         run: |
-          bun kernel/build.ts
+          bun kernel/build.ts --ios-only
           cd examples/demo && bun ../../cli/blackiron.ts export ios
           xcodebuild -project dist/ios/WispHollow/WispHollow.xcodeproj -scheme WispHollow -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
       - uses: actions/upload-artifact@v4
