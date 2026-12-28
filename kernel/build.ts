@@ -5,6 +5,7 @@
 // Usage: bun kernel/build.ts [--web-only | --ios-only [--ios-out path]]
 
 import { mkdir, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const root = import.meta.dir;
@@ -15,7 +16,11 @@ if (iosOnly && process.platform !== "darwin")
   throw new Error("iOS kernel requires macOS/Xcode");
 
 function run(cmd: string[], cwd = root): void {
-  const p = Bun.spawnSync(cmd, { cwd, stdout: "inherit", stderr: "inherit" });
+  // Panic messages name the source files of dependencies. Without the folder they were unpacked
+  // in, the committed Wasm is the same whoever builds it, and names nobody's home.
+  const sources = join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "registry", "src");
+  const flags = [...(process.env.RUSTFLAGS ?? "").split(/\s+/).filter(Boolean), `--remap-path-prefix=${sources}=/crates`];
+  const p = Bun.spawnSync(cmd, { cwd, stdout: "inherit", stderr: "inherit", env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f") } });
   if (p.exitCode !== 0) throw new Error(`${cmd.join(" ")} failed`);
 }
 

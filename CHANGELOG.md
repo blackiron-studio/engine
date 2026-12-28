@@ -25,6 +25,7 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 - App icons picked from high-resolution art were cut from a corner of it.
 - Film grain, and the `dissolve` material, could draw parts of the screen black on some drivers, because their noise took the sine of very large numbers at medium precision. Both now use another noise; the grain looks the same, and a half-dissolved sprite has other holes.
 - Bloom, grading and the final picture used medium-precision coordinates, which cannot name every pixel of a phone screen over 2048 pixels wide.
+- The physics and audio Wasm files came out different on every machine, and held the build machine's folder names. They are now the same wherever they are built.
 - After a lost WebGL context the renderer freed objects of the old one, with warnings.
 
 **Changes to check when upgrading**
