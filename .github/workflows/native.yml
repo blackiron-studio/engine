@@ -86,7 +86,7 @@ jobs:
       - name: System libraries (audio, controllers, software Vulkan, a virtual display)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev pkg-config mesa-vulkan-drivers xvfb
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-x11-0 pkg-config mesa-vulkan-drivers xvfb
       - run: bun install --frozen-lockfile
       - name: Host tests
         run: cargo test --locked --release --features v8
