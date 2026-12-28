@@ -375,7 +375,8 @@ mod tests {
     #[test]
     fn request_reports_refusal_and_timeout() {
         let mut net = Net::new();
-        net.request(1, serde_json::json!({ "url": "http://127.0.0.1:1/", "timeoutMs": 2000 }).to_string());
+        // Windows tries a refused connection again for two seconds before it says so.
+        net.request(1, serde_json::json!({ "url": "http://127.0.0.1:1/", "timeoutMs": 10000 }).to_string());
         let refused = wait(&mut net, 1);
         assert_eq!((refused[0].kind, refused[0].code), ("error", 0));
         assert_ne!(refused[0].data, "timeout");
