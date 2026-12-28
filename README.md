@@ -432,6 +432,8 @@ web the module is fetched only by games that enable it.
   Android device, and compares them with golden PNGs (a diff image on failure). Under that
   clock the platform reports `deterministic`, so an unseeded game seeds from a constant and
   the FPS pill is hidden; seed anything else from `app.rng` and two runs match.
+  `--draw-only` skips the comparison, for machines with another screen or other fonts than the
+  goldens were made on, and checks that every scene draws. CI uses it.
 - **CI.** `.github/workflows/ci.yml` runs the tests on Linux, builds the host with V8 on
   Linux, Windows and macOS, runs the harness on lavapipe, WARP and Metal, and uploads the
   demo builds as artifacts. Windows and Linux binaries cannot be produced from a Mac; CI is

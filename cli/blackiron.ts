@@ -37,7 +37,7 @@ blackiron <command> [options]
   run desktop [--fullscreen] [--size WxH] [--js v8|quickjs]
                                             Build the game and the host, open a window
   run android [--device serial]             Export, build the APK, install and launch
-  verify      [--host desktop|ios|android|all] [--update] [--only name] [--tolerance 0.005] [--js quickjs|v8]
+  verify      [--host desktop|ios|android|all] [--update | --draw-only] [--only name] [--tolerance 0.005] [--js quickjs|v8]
                                             Render every project's snapshots and compare with the goldens
   screens     [dir] [--devices iphone-se,iphone-15,ipad,laptop] [--steps "..."] [--out dir] [--strict]
                                             Screenshots on phones, tablets and desktops, with text and touch sizes checked

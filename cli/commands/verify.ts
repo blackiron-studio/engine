@@ -180,6 +180,9 @@ export async function verify(args: Args): Promise<void> {
   for (const h of hosts) if (!["desktop", "ios", "android"].includes(h)) throw new Error(`Unknown host "${h}". Hosts: desktop, ios, android, all.`);
   const update = args.bool("update");
   const only = args.str("only", "");
+  // For machines whose fonts and screen the goldens were not made on: did every scene draw at all?
+  const drawOnly = args.bool("draw-only");
+  if (drawOnly && update) throw new Error("--draw-only compares nothing, so it has nothing to --update");
   const tolerance = Number(args.str("tolerance", "0.005"));
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 1) throw new Error("tolerance must be between 0 and 1");
   const device = args.str("device", "iPhone 17 Pro");
@@ -208,6 +211,14 @@ export async function verify(args: Args): Promise<void> {
           if (host === "desktop") await renderDesktop(project, spec, actual, js);
           else if (host === "ios") await renderIos(project, spec, actual, device);
           else await renderAndroid(project, spec, actual, serial);
+          if (drawOnly) {
+            const { rgba } = decodePNG(new Uint8Array(await Bun.file(actual).arrayBuffer()));
+            const colours = new Set<number>();
+            for (let i = 0; i < rgba.length && colours.size < 16; i += 4) colours.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
+            const drawn = colours.size >= 16;
+            outcomes.push({ project: project.config.name, host, name: spec.name, status: drawn ? "pass" : "fail", detail: drawn ? "drawn" : "the picture is blank; see .actual.png" });
+            continue;
+          }
           if (!update && !existsSync(golden)) {
             outcomes.push({ project: project.config.name, host, name: spec.name, status: "fail", detail: "Missing golden; inspect .actual.png, then run --update to accept it" });
             continue;

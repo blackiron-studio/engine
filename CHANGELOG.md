@@ -26,6 +26,8 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 - Film grain, and the `dissolve` material, could draw parts of the screen black on some drivers, because their noise took the sine of very large numbers at medium precision. Both now use another noise; the grain looks the same, and a half-dissolved sprite has other holes.
 - Bloom, grading and the final picture used medium-precision coordinates, which cannot name every pixel of a phone screen over 2048 pixels wide.
 - The physics and audio Wasm files came out different on every machine, and held the build machine's folder names. They no longer hold any, and CI can reproduce them.
+- On Windows a request that ran out of time was reported as a network error instead of `"timeout"`.
+- Lumen Salvage did not start on the native hosts.
 - After a lost WebGL context the renderer freed objects of the old one, with warnings.
 
 **Changes to check when upgrading**

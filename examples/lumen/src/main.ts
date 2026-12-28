@@ -17,7 +17,8 @@ import {
 } from "@blackiron-studio/engine/three";
 import { CORES, createSalvage, droneMood, dronePosition, stepSalvage } from "./game.ts";
 
-const query = () => new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+// Native hosts have neither a location nor URLSearchParams.
+const query = (): { get(name: string): string | null } => (typeof location === "undefined" ? { get: () => null } : new URLSearchParams(location.search));
 const YAW = 0.62;
 /** Seconds the garden takes to wake after a core comes home. */
 const WAKE = 2.6;

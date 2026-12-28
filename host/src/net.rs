@@ -185,6 +185,7 @@ fn run_request(json: &str) -> Result<(i32, String), String> {
             }
         }
     }
+    let started = std::time::Instant::now();
     let result = match req["body"].as_str() {
         Some(body) => call.send_string(body),
         None => call.call(),
@@ -195,7 +196,9 @@ fn run_request(json: &str) -> Result<(i32, String), String> {
         Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => {
             let text = t.to_string();
-            return Err(if text.contains("timed out") || text.contains("timeout") { "timeout".into() } else { text });
+            // Windows words it differently, and in the system's language: a failure at the limit is the limit.
+            let late = started.elapsed() >= timeout || text.contains("os error 10060");
+            return Err(if late || text.contains("timed out") || text.contains("timeout") { "timeout".into() } else { text });
         }
     };
     let status = response.status() as i32;
