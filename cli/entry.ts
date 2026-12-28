@@ -43,16 +43,13 @@ if (typeof game.default === "function") {
 }
 `
       : `import * as game from ${entry};
-import { App, Atlas, NativePlatform } from ${engine};
+import { App, NativePlatform, loadBundledAtlas, nativeTextureFormats } from ${engine};
 globalThis.BLACKIRON_CONFIG = ${cfg};
 globalThis.__blackironBoot = async () => {
   const platform = new NativePlatform();
   let atlas;
   try {
-    const manifest = await platform.loadJson("atlas.json");
-    const bytes = await platform.loadBytes("atlas.bin");
-    const normals = manifest.normals ? new Uint8ClampedArray(await platform.loadBytes("atlas_n.bin")) : null;
-    atlas = Atlas.fromManifest(manifest, new Uint8ClampedArray(bytes), normals);
+    atlas = await loadBundledAtlas(platform, nativeTextureFormats(platform.host));
   } catch (err) {
     console.warn("[blackiron] no prebaked atlas, painting at boot:", String(err));
   }

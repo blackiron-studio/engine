@@ -23,7 +23,7 @@ use nodes::{n, NodeTable, FLAG_ADDITIVE, FLAG_ALIGN, FLAG_ALIVE, FLAG_FLIP_X, FL
 
 use std::f64::consts::PI;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const FLOATS_PER_VERT: usize = 12;
 pub const BATCH_STRIDE: usize = 8;
 pub const SCRATCH_WORDS: usize = 4096;
@@ -69,7 +69,8 @@ pub extern "C" fn blackiron_op_words(op: u32) -> u32 {
         OP_BEGIN => 4, OP_PASS => 3, OP_TRANSFORM => 7, OP_SPRITE => 19,
         OP_RECT => 8, OP_GLYPH => 12, OP_BATCH => 9, OP_PARTICLES => 8,
         OP_END | OP_CLIP_END | OP_PROJECTION_END => 1,
-        OP_CLIP | OP_NODES | OP_BATCH3 | OP_MESH => 5,
+        OP_CLIP | OP_NODES | OP_BATCH3 => 5,
+        OP_MESH => 7,
         OP_PROJECTION => 20, OP_TRANSFORM3 => 11, OP_LIGHT => 9, OP_QUAD => 12,
         _ => 0,
     }
@@ -455,7 +456,7 @@ impl Kernel {
     }
 
     /// Four explicit screen-space corners with their own texture coordinates.
-    fn push_points(&mut self, pts: [f64; 8], uvs: [f32; 8], r: f32, g: f32, b: f32, a: f32, mode: f32, slot: f32) {
+    fn push_points(&mut self, pts: [f64; 8], uvs: [f32; 8], r: f32, g: f32, b: f32, a: f32, mode: f32, slot: f32, p0: f32, p1: f32) {
         let mut v = [0.0f32; 4 * FLOATS_PER_VERT];
         for k in 0..4 {
             let c = k * FLOATS_PER_VERT;
@@ -469,6 +470,8 @@ impl Kernel {
             v[c + 7] = a;
             v[c + 8] = mode;
             v[c + 9] = slot;
+            v[c + 10] = p0;
+            v[c + 11] = p1;
         }
         self.emit_quad(v);
     }
@@ -497,11 +500,11 @@ impl Kernel {
         }
         let (u, v) = self.white;
         let (r, g, b) = rgb(color);
-        self.push_points(pts, [u, v, u, v, u, v, u, v], r, g, b, alpha, mode_of(flags), slot_of(flags));
+        self.push_points(pts, [u, v, u, v, u, v, u, v], r, g, b, alpha, mode_of(flags), slot_of(flags), 0.0, 0.0);
     }
 
     /// Textured triangles (x, y, u, v per vertex) through the current transform; each becomes a degenerate quad.
-    fn mesh(&mut self, at: usize, n: usize, tint: u32, alpha: f32, flags: u32) {
+    fn mesh(&mut self, at: usize, n: usize, tint: u32, alpha: f32, flags: u32, p0: f32, p1: f32) {
         let m = self.m;
         let (r, g, b) = rgb(tint);
         let mode = mode_of(flags);
@@ -525,7 +528,7 @@ impl Kernel {
             pts[7] = pts[5];
             uvs[6] = uvs[4];
             uvs[7] = uvs[5];
-            self.push_points(pts, uvs, r, g, b, alpha, mode, slot);
+            self.push_points(pts, uvs, r, g, b, alpha, mode, slot, p0, p1);
             t += 3;
         }
     }
@@ -677,8 +680,8 @@ impl Kernel {
                 }
                 OP_MESH => {
                     let n = s(1) as usize;
-                    self.mesh(i + 5, n, s(2) as u32, f(3), s(4) as u32);
-                    i += 5 + n * 4;
+                    self.mesh(i + 7, n, s(2) as u32, f(3), s(4) as u32, f(5), f(6));
+                    i += 7 + n * 4;
                 }
                 OP_BATCH => {
                     let id = s(1) as i32;

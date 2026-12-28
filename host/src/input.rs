@@ -1,5 +1,6 @@
 //! Keyboard codes and game controllers, delivered to the engine as the same names the web
-//! build uses (`KeyA`, `ArrowUp`, `GamepadA`, `GamepadLeftStickLeft`).
+//! build uses (`KeyA`, `ArrowUp`, `Gamepad1A`, `Gamepad2LeftStickLeft`): a controller's codes carry
+//! its number, and the engine takes them as the plain `GamepadA` as well.
 //!
 //! Controller state comes from gilrs on desktops and from the Android input system (through
 //! the JNI functions in `android.rs`) on phones; both feed the same [`PadState`], which is
@@ -27,21 +28,26 @@ pub struct PadState {
 }
 
 impl PadState {
-    /// Every engine key this state holds down.
-    pub fn active(&self, deadzone: f32) -> HashSet<String> {
-        let mut now: HashSet<String> = self.buttons.iter().map(|b| format!("Gamepad{b}")).collect();
-        for ((vx, vy), side) in [(self.left, "Left"), (self.right, "Right")] {
-            if vx < -deadzone { now.insert(format!("Gamepad{side}StickLeft")); }
-            if vx > deadzone { now.insert(format!("Gamepad{side}StickRight")); }
-            if vy > deadzone { now.insert(format!("Gamepad{side}StickUp")); }
-            if vy < -deadzone { now.insert(format!("Gamepad{side}StickDown")); }
-        }
-        if self.hat.0 < -0.5 { now.insert("GamepadDpadLeft".into()); }
-        if self.hat.0 > 0.5 { now.insert("GamepadDpadRight".into()); }
-        if self.hat.1 < -0.5 { now.insert("GamepadDpadUp".into()); }
-        if self.hat.1 > 0.5 { now.insert("GamepadDpadDown".into()); }
-        if self.triggers.0 > 0.5 { now.insert("GamepadL2".into()); }
-        if self.triggers.1 > 0.5 { now.insert("GamepadR2".into()); }
+    /// Every engine key this state holds down, as controller `number`.
+    pub fn active(&self, number: usize, deadzone: f32) -> HashSet<String> {
+        let mut now: HashSet<String> = self.buttons.iter().map(|b| format!("Gamepad{number}{b}")).collect();
+        let mut add = |on: bool, name: &str| {
+            if on { now.insert(format!("Gamepad{number}{name}")); }
+        };
+        add(self.left.0 < -deadzone, "LeftStickLeft");
+        add(self.left.0 > deadzone, "LeftStickRight");
+        add(self.left.1 > deadzone, "LeftStickUp");
+        add(self.left.1 < -deadzone, "LeftStickDown");
+        add(self.right.0 < -deadzone, "RightStickLeft");
+        add(self.right.0 > deadzone, "RightStickRight");
+        add(self.right.1 > deadzone, "RightStickUp");
+        add(self.right.1 < -deadzone, "RightStickDown");
+        add(self.hat.0 < -0.5, "DpadLeft");
+        add(self.hat.0 > 0.5, "DpadRight");
+        add(self.hat.1 < -0.5, "DpadUp");
+        add(self.hat.1 > 0.5, "DpadDown");
+        add(self.triggers.0 > 0.5, "L2");
+        add(self.triggers.1 > 0.5, "R2");
         now
     }
 }
@@ -144,6 +150,8 @@ pub struct Gamepads {
     #[cfg(not(target_os = "android"))]
     gilrs: Option<gilrs::Gilrs>,
     pads: HashMap<i32, PadState>,
+    /// Which device each controller number belongs to, from number 1; free ones are `None`.
+    numbers: Vec<Option<i32>>,
     down: HashSet<String>,
     deadzone: f32,
 }
@@ -168,6 +176,7 @@ impl Gamepads {
             #[cfg(not(target_os = "android"))]
             gilrs,
             pads: HashMap::new(),
+            numbers: Vec::new(),
             down: HashSet::new(),
             deadzone: 0.5,
         }
@@ -204,9 +213,23 @@ impl Gamepads {
 
     /// Edges between the last reported key set and the current pad states.
     fn settle(&mut self) -> Vec<(String, bool)> {
+        // A controller keeps its number while connected; a new one takes the lowest free number.
+        for held in &mut self.numbers {
+            if held.is_some_and(|id| !self.pads.contains_key(&id)) { *held = None; }
+        }
+        let mut new: Vec<i32> = self.pads.keys().copied().filter(|id| !self.numbers.contains(&Some(*id))).collect();
+        new.sort_unstable();
+        for id in new {
+            match self.numbers.iter_mut().find(|n| n.is_none()) {
+                Some(free) => *free = Some(id),
+                None => self.numbers.push(Some(id)),
+            }
+        }
         let mut now = HashSet::new();
-        for pad in self.pads.values() {
-            now.extend(pad.active(self.deadzone));
+        for (i, id) in self.numbers.iter().enumerate() {
+            if let Some(pad) = id.and_then(|id| self.pads.get(&id)) {
+                now.extend(pad.active(i + 1, self.deadzone));
+            }
         }
         let out = edges(&self.down, &now);
         self.down = now;
@@ -250,6 +273,7 @@ mod tests {
             #[cfg(not(target_os = "android"))]
             gilrs: None,
             pads: HashMap::new(),
+            numbers: Vec::new(),
             down: HashSet::new(),
             deadzone: 0.5,
         }
@@ -258,20 +282,20 @@ mod tests {
     #[test]
     fn android_buttons_and_axes_become_engine_key_edges() {
         let mut g = pads();
-        assert_eq!(g.apply(PadEvent::Button { device: 3, key: 96, down: true }), vec![("GamepadA".to_string(), true)]);
-        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 0, value: -0.9 }), vec![("GamepadLeftStickLeft".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Button { device: 3, key: 96, down: true }), vec![("Gamepad1A".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 0, value: -0.9 }), vec![("Gamepad1LeftStickLeft".to_string(), true)]);
         // Android's Y axis points down; the engine's points up.
-        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 1, value: -0.9 }), vec![("GamepadLeftStickUp".to_string(), true)]);
-        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 16, value: 1.0 }), vec![("GamepadDpadDown".to_string(), true)]);
-        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 18, value: 0.8 }), vec![("GamepadR2".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 1, value: -0.9 }), vec![("Gamepad1LeftStickUp".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 16, value: 1.0 }), vec![("Gamepad1DpadDown".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 18, value: 0.8 }), vec![("Gamepad1R2".to_string(), true)]);
         // Releasing produces the matching up edges and nothing else.
-        assert_eq!(g.apply(PadEvent::Button { device: 3, key: 96, down: false }), vec![("GamepadA".to_string(), false)]);
-        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 0, value: 0.0 }), vec![("GamepadLeftStickLeft".to_string(), false)]);
+        assert_eq!(g.apply(PadEvent::Button { device: 3, key: 96, down: false }), vec![("Gamepad1A".to_string(), false)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 0, value: 0.0 }), vec![("Gamepad1LeftStickLeft".to_string(), false)]);
         assert_eq!(g.apply(PadEvent::Axis { device: 3, axis: 0, value: 0.0 }), vec![]);
         // Unplugging releases whatever the pad still held.
         let mut up = g.apply(PadEvent::Removed { device: 3 });
         up.sort();
-        assert_eq!(up, vec![("GamepadDpadDown".to_string(), false), ("GamepadLeftStickUp".to_string(), false), ("GamepadR2".to_string(), false)]);
+        assert_eq!(up, vec![("Gamepad1DpadDown".to_string(), false), ("Gamepad1LeftStickUp".to_string(), false), ("Gamepad1R2".to_string(), false)]);
     }
 
     #[test]
@@ -279,14 +303,26 @@ mod tests {
         let mut g = pads();
         let mut out = g.apply(PadEvent::Button { device: 1, key: 100, down: true });
         out.extend(g.apply(PadEvent::Button { device: 1, key: 100, down: false }));
-        assert_eq!(out, vec![("GamepadY".to_string(), true), ("GamepadY".to_string(), false)]);
+        assert_eq!(out, vec![("Gamepad1Y".to_string(), true), ("Gamepad1Y".to_string(), false)]);
+    }
+
+    #[test]
+    fn controllers_have_numbers_and_keep_them() {
+        let mut g = pads();
+        let press = |device, down| PadEvent::Button { device, key: 96, down };
+        assert_eq!(g.apply(press(7, true)), vec![("Gamepad1A".to_string(), true)]);
+        assert_eq!(g.apply(press(4, true)), vec![("Gamepad2A".to_string(), true)]);
+        // The first goes away: the second is still the second, and the next to come is the first.
+        assert_eq!(g.apply(PadEvent::Removed { device: 7 }), vec![("Gamepad1A".to_string(), false)]);
+        assert_eq!(g.apply(press(4, false)), vec![("Gamepad2A".to_string(), false)]);
+        assert_eq!(g.apply(press(9, true)), vec![("Gamepad1A".to_string(), true)]);
     }
 
     #[test]
     fn small_stick_motion_stays_inside_the_deadzone() {
         let mut g = pads();
         assert_eq!(g.apply(PadEvent::Axis { device: 1, axis: 0, value: 0.3 }), vec![]);
-        assert_eq!(g.apply(PadEvent::Axis { device: 1, axis: 11, value: 0.7 }), vec![("GamepadRightStickRight".to_string(), true)]);
+        assert_eq!(g.apply(PadEvent::Axis { device: 1, axis: 11, value: 0.7 }), vec![("Gamepad1RightStickRight".to_string(), true)]);
     }
 
     #[test]

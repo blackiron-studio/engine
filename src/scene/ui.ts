@@ -1,7 +1,7 @@
 // Canvas-drawn UI: panels, nine-slice frames, buttons and bars that live on the scene's
 // `ui` layer and receive pointer routing from the Scene.
 
-import { type Atlas, type Region, sliceNine } from "../art/atlas.ts";
+import { type Region, sliceNine } from "../art/atlas.ts";
 import { measureText } from "../art/font.ts";
 import type { FontSpec } from "../render/types.ts";
 import type { DrawContext } from "./draw.ts";
@@ -120,9 +120,8 @@ export class Panel extends Node2D {
 /** A sprite stretched as nine slices: corners fixed, edges and centre scaled. */
 export class NineSlice extends Node2D {
   private parts: Region[] | null = null;
-  private forSprite = "";
+  private forRegion: Region | null = null;
   private forInset = -1;
-  private forAtlas: Atlas | null = null;
 
   constructor(
     public sprite: string,
@@ -137,12 +136,12 @@ export class NineSlice extends Node2D {
   }
 
   private slices(ctx: DrawContext): Region[] {
-    if (this.parts && this.forSprite === this.sprite && this.forInset === this.inset && this.forAtlas === ctx.atlas) return this.parts;
-    const parts = sliceNine(ctx.region(this.sprite), this.inset, ctx.atlas.width, ctx.atlas.height);
+    const region = ctx.region(this.sprite);
+    if (this.parts && this.forRegion === region && this.forInset === this.inset) return this.parts;
+    const parts = sliceNine(region, this.inset);
     this.parts = parts;
-    this.forSprite = this.sprite;
+    this.forRegion = region;
     this.forInset = this.inset;
-    this.forAtlas = ctx.atlas;
     return parts;
   }
 
@@ -171,16 +170,16 @@ export class NineSlice extends Node2D {
   }
 }
 
-const buttonSlices = new WeakMap<Atlas, Map<string, Region[]>>();
+const buttonSlices = new WeakMap<Region, Map<number, Region[]>>();
 
 function drawButtonSkin(ctx: DrawContext, name: string, width: number, height: number, inset: number): void {
-  let byName = buttonSlices.get(ctx.atlas);
-  if (!byName) { byName = new Map(); buttonSlices.set(ctx.atlas, byName); }
-  const key = `${name}:${inset}`;
-  let parts = byName.get(key);
+  const region = ctx.region(name);
+  let byInset = buttonSlices.get(region);
+  if (!byInset) { byInset = new Map(); buttonSlices.set(region, byInset); }
+  let parts = byInset.get(inset);
   if (!parts) {
-    parts = sliceNine(ctx.region(name), inset, ctx.atlas.width, ctx.atlas.height);
-    byName.set(key, parts);
+    parts = sliceNine(region, inset);
+    byInset.set(inset, parts);
   }
   const i = Math.min(parts[0].w, Math.max(0, width) / 2);
   const j = Math.min(parts[0].h, Math.max(0, height) / 2);

@@ -3,7 +3,8 @@
 // canvas, the overlay is its own canvas drawn last, and the grade uses CSS filters.
 // Sprite tint, LUTs, grain and scanlines are not supported here.
 
-import { texelSize, Atlas } from "../art/atlas.ts";
+import { texelSize, type Atlas, type Region } from "../art/atlas.ts";
+import { type AtlasSheet, sheetPixels } from "../art/sheets.ts";
 import { estimateText } from "./glyphs.ts";
 import {
   type FontSpec,
@@ -16,6 +17,7 @@ import {
   type RendererOptions,
   type RenderStats,
   type SpriteDraw,
+  type SpriteMaterial,
   type TextDraw,
   type TextSize,
   matIdentity,
@@ -54,7 +56,8 @@ export class Canvas2DRenderer implements Renderer {
   private bloom2!: Layer;
   private cur!: Layer;
   private measurer: CanvasRenderingContext2D;
-  private atlasCanvas: HTMLCanvasElement | null = null;
+  /** Each atlas sheet as a canvas, by number. */
+  private readonly sheets: ({ canvas: HTMLCanvasElement; mips: boolean } | null)[] = [];
   private atlas: Atlas | null = null;
   private backingW = 0;
   private backingH = 0;
@@ -132,14 +135,35 @@ export class Canvas2DRenderer implements Renderer {
 
   uploadAtlas(atlas: Atlas): void {
     this.atlas = atlas;
+    this.sheets.length = 0;
+    for (const sheet of atlas.sheets) if (sheet) this.uploadSheet(sheet);
+  }
+
+  uploadSheet(sheet: AtlasSheet): void {
+    const pixels = sheetPixels(sheet);
+    if (!pixels) return;
     const c = document.createElement("canvas");
-    c.width = atlas.width;
-    c.height = atlas.height;
+    c.width = sheet.width;
+    c.height = sheet.height;
     const cx = c.getContext("2d") as CanvasRenderingContext2D;
-    const img = cx.createImageData(atlas.width, atlas.height);
-    img.data.set(atlas.data);
+    const img = cx.createImageData(sheet.width, sheet.height);
+    img.data.set(pixels);
     cx.putImageData(img, 0, 0);
-    this.atlasCanvas = c;
+    while (this.sheets.length <= sheet.index) this.sheets.push(null);
+    this.sheets[sheet.index] = { canvas: c, mips: sheet.mips };
+  }
+
+  dropSheet(index: number): void {
+    if (this.sheets[index]) this.sheets[index] = null;
+  }
+
+  /** Draw a region's texels, shrinking art that has mipmaps with the browser's better filter. */
+  private blit(c: CanvasRenderingContext2D, r: Region, ox: number, oy: number): void {
+    const sheet = this.sheets[r.sheet ?? 0];
+    if (!sheet) return;
+    c.imageSmoothingQuality = sheet.mips ? "high" : "low";
+    const [tw, th] = texelSize(r);
+    c.drawImage(sheet.canvas, r.x, r.y, tw, th, -ox, -oy, r.w, r.h);
   }
 
   begin(clearColor: number): void {
@@ -227,18 +251,22 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   /** Textured triangles: each is clipped and the atlas drawn through the affine map its corners define. */
-  drawMesh(verts: ArrayLike<number>, count: number, _tint: number, alpha: number, additive = false, smooth = false): void {
-    if (!this.atlasCanvas || !this.atlas) return;
+  drawMesh(verts: ArrayLike<number>, count: number, _tint: number, alpha: number, additive = false, smooth = false, material?: SpriteMaterial): void {
+    if (!this.atlas) return;
     const m = this.m;
     const L = this.cur;
     const c = L.ctx;
-    const aw = this.atlas.width;
-    const ah = this.atlas.height;
+    // As for sprites, a flash is a second, brighter draw and the other materials draw plainly.
+    const flash = material?.kind === "flash" ? Math.min(1, material.p0 ?? 1) * 0.7 : 0;
     for (let t = 0; t + 2 < count; t += 3) {
       const o = t * 4;
-      const [x0, y0, u0, v0] = [verts[o], verts[o + 1], verts[o + 2] * aw, verts[o + 3] * ah];
-      const [x1, y1, u1, v1] = [verts[o + 4], verts[o + 5], verts[o + 6] * aw, verts[o + 7] * ah];
-      const [x2, y2, u2, v2] = [verts[o + 8], verts[o + 9], verts[o + 10] * aw, verts[o + 11] * ah];
+      const index = Math.max(0, Math.floor((verts[o + 2] + verts[o + 6] + verts[o + 10]) / 3));
+      const sheet = this.sheets[index];
+      if (!sheet) continue;
+      const aw = sheet.canvas.width, ah = sheet.canvas.height;
+      const [x0, y0, u0, v0] = [verts[o], verts[o + 1], (verts[o + 2] - index) * aw, verts[o + 3] * ah];
+      const [x1, y1, u1, v1] = [verts[o + 4], verts[o + 5], (verts[o + 6] - index) * aw, verts[o + 7] * ah];
+      const [x2, y2, u2, v2] = [verts[o + 8], verts[o + 9], (verts[o + 10] - index) * aw, verts[o + 11] * ah];
       const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
       if (Math.abs(det) < 1e-9) continue;
       const a = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) / det;
@@ -259,7 +287,13 @@ export class Canvas2DRenderer implements Renderer {
       c.globalAlpha = alpha;
       c.globalCompositeOperation = additive ? "lighter" : "source-over";
       c.imageSmoothingEnabled = smooth;
-      c.drawImage(this.atlasCanvas, 0, 0);
+      c.imageSmoothingQuality = sheet.mips ? "high" : "low";
+      c.drawImage(sheet.canvas, 0, 0);
+      if (flash > 0) {
+        c.globalAlpha = alpha * flash;
+        c.globalCompositeOperation = "lighter";
+        c.drawImage(sheet.canvas, 0, 0);
+      }
       c.restore();
       this.stats.drawCalls++;
     }
@@ -281,7 +315,7 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   sprite(d: SpriteDraw): void {
-    if (!this.atlasCanvas) return;
+    if (!this.atlas) return;
     const r = d.region;
     const sx = d.sx ?? 1;
     const sy = d.sy ?? 1;
@@ -307,13 +341,12 @@ export class Canvas2DRenderer implements Renderer {
     c.globalAlpha = d.alpha ?? 1;
     c.globalCompositeOperation = d.erase ? "destination-out" : d.additive ? "lighter" : "source-over";
     c.imageSmoothingEnabled = d.smooth ?? r.smooth ?? false;
-    const [tw, th] = texelSize(r);
-    c.drawImage(this.atlasCanvas, r.x, r.y, tw, th, -ox, -oy, r.w, r.h);
+    this.blit(c, r, ox, oy);
     // Materials are approximated: a flash brightens the sprite; the rest draw plainly.
     if (d.material?.kind === "flash" && (d.material.p0 ?? 1) > 0) {
       c.globalCompositeOperation = "lighter";
       c.globalAlpha = (d.alpha ?? 1) * Math.min(1, d.material.p0 ?? 1) * 0.7;
-      c.drawImage(this.atlasCanvas, r.x, r.y, tw, th, -ox, -oy, r.w, r.h);
+      this.blit(c, r, ox, oy);
       c.globalCompositeOperation = "source-over";
     }
     this.stats.sprites++;
@@ -502,6 +535,6 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   destroy(): void {
-    this.atlasCanvas = null;
+    this.sheets.length = 0;
   }
 }

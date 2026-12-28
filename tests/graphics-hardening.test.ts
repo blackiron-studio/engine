@@ -27,8 +27,8 @@ for (const [name, create] of backends) describe(name, () => {
     expect(k.stats[STAT.VERTICES]).toBe(0);
     expect(k.stats[STAT.DROPPED]).toBe(1);
     for (const count of [3, -3, 2, Infinity, NaN]) {
-      k.stream.set([OP.MESH, count, 0xffffff, 1, 0]);
-      k.run(5);
+      k.stream.set([OP.MESH, count, 0xffffff, 1, 0, 0, 0]);
+      k.run(7);
       expect(k.stats[STAT.VERTICES]).toBe(0);
       expect(k.stats[STAT.DROPPED]).toBe(1);
     }
@@ -62,7 +62,7 @@ for (const [name, create] of backends) describe(name, () => {
 test("every command has a complete protocol size", () => {
   for (const op of Object.values(OP)) expect(OP_WORDS[op]).toBeGreaterThan(0);
   expect(OP_WORDS[OP.SPRITE]).toBe(19);
-  expect(commandWords(new Float32Array([OP.MESH, 3, 0, 1, 0, ...Array(12).fill(0)]), 0, 17)).toBe(17);
+  expect(commandWords(new Float32Array([OP.MESH, 3, 0, 1, 0, 0, 0, ...Array(12).fill(0)]), 0, 19)).toBe(19);
 });
 
 test("atlas grows to the widest item and paints it only once", () => {
@@ -74,7 +74,7 @@ test("atlas grows to the widest item and paints it only once", () => {
 });
 test("atlas rejects oversize height and packing before output allocation", () => {
   const def = { name: "large", w: 48, h: 48, origin: [0, 0] as [number, number], seed: 1, index: 0, normal: null, style: "none" as const, paint: () => {} };
-  expect(() => bakeAtlas({ defs: [def, { ...def, name: "second" }], font: false, builtins: false, maxTextureSize: 64 })).toThrow("maximum texture size");
+  expect(() => bakeAtlas({ defs: [def, { ...def, name: "second" }], font: false, builtins: false, maxTextureSize: 64, maxSheets: 1 })).toThrow("maximum texture size");
   expect(() => bakeAtlas({ defs: [{ ...def, h: 80 }], font: false, builtins: false, maxTextureSize: 64 })).toThrow("maximum texture size");
 });
 

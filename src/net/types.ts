@@ -156,6 +156,39 @@ export abstract class BaseSocket implements Socket {
   }
 }
 
+/**
+ * A server's end of a connection some WebSocket server accepted, for `Peer`. Give it how to send
+ * and close, and call `receive` and `closed` from the server's own callbacks.
+ */
+export class AcceptedSocket extends BaseSocket {
+  constructor(
+    private readonly wire: { send(data: string | Uint8Array): unknown; close(code: number, reason: string): void },
+    url = "",
+  ) {
+    super(url);
+    this.emitOpen();
+  }
+
+  /** False when the wire says so, or the connection is closed. */
+  send(data: string | Uint8Array): boolean {
+    return this.state === "open" && this.wire.send(data) !== false;
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.state === "closed") return;
+    this.wire.close(code, reason);
+    this.emitClose({ code, reason, clean: true });
+  }
+
+  receive(data: string | Uint8Array): void {
+    this.emitMessage(data);
+  }
+
+  closed(code: number, reason: string): void {
+    this.emitClose({ code, reason, clean: code === 1000 || code === 1001 });
+  }
+}
+
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /** Base64 without `btoa`: the native script engines have none. */

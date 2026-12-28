@@ -23,18 +23,20 @@ void main() {
 
 export const SPRITE_FRAG = `#version 300 es
 precision mediump float;
-in vec2 vUV;
+in highp vec2 vUV; // a mediump coordinate cannot name every texel of a large sheet
 in vec4 vColor;
 in vec2 vFlags;
-in vec2 vExtra;
+in highp vec2 vExtra;
 uniform sampler2D uTex;
 uniform sampler2D uTexLinear;
 uniform highp sampler2DArray uGlyphs;
 uniform sampler2D uNormals;
+uniform sampler2D uNormalsLinear;
 uniform sampler2D uNormalBuf;
 uniform sampler2D uScratch;
 uniform vec2 uTargetSize;
 uniform float uHasNormals;
+uniform float uMips;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outNormal;
 float hash21(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -46,6 +48,9 @@ void main() {
   vec4 n = vec4(0.0);
   vec3 rgb;
   float a;
+  // How the texture runs across the screen: picks the mip level and turns normals with the sprite.
+  highp vec2 dx = dFdx(vUV);
+  highp vec2 dy = dFdy(vUV);
   if (slot == 3) {
     // A procedural light: uv runs -1..1 from the centre, p0 is the height in radius units, p1 the falloff.
     float d = length(vUV);
@@ -71,6 +76,7 @@ void main() {
   } else {
     vec4 t;
     if (slot == 0) { t = texture(uTex, vUV); n = texture(uNormals, vUV); }
+    else if (slot == 1 && uMips > 0.5) { t = textureGrad(uTexLinear, vUV, dx, dy); n = textureGrad(uNormalsLinear, vUV, dx, dy); if (n.a > 0.0) n.rgb /= n.a; }
     else if (slot == 1) { t = texture(uTexLinear, vUV); n = texture(uNormals, vUV); }
     else t = vec4(1.0, 1.0, 1.0, texture(uGlyphs, vec3(vUV, vExtra.x)).a);
     rgb = t.rgb * vColor.rgb;
@@ -97,6 +103,16 @@ void main() {
     outColor = vec4(0.0, 0.0, 0.0, a);
     outNormal = vec4(0.0);
     return;
+  }
+  if (n.a > 0.0) {
+    // Normals are painted for the sprite as drawn upright. Mirrored, turned or bent, their x and
+    // y follow the directions its u and v take on screen (dFdy and a normal's y both point up).
+    vec2 d = n.xy * 2.0 - 1.0;
+    highp vec2 ux = vec2(dx.x, dy.x);
+    highp vec2 vy = vec2(dx.y, dy.y);
+    highp float lu = length(ux);
+    highp float lv = length(vy);
+    if (lu > 0.0 && lv > 0.0) n.xy = (d.x * ux / lu - d.y * vy / lv) * 0.5 + 0.5;
   }
   // Premultiplied output; additive draws contribute colour but no coverage.
   outColor = vec4(rgb * a, a * (blend == 1 ? 0.0 : 1.0));

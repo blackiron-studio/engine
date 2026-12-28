@@ -3,8 +3,9 @@
 // and Unity's sprite skinning, without the editor: bones are line segments a game places over
 // the sprite (or takes from a Rig2D), weights come from distance, and the mesh follows.
 
-import type { Rect } from "../core/math.ts";
 import type { DrawContext } from "./draw.ts";
+import { type Region, texelSize } from "../art/atlas.ts";
+import type { SpriteMaterial } from "../render/types.ts";
 import { Node2D } from "./node.ts";
 import type { Rig2D } from "./rig.ts";
 
@@ -30,7 +31,10 @@ export interface SkinOptions {
   falloff?: number;
   tint?: number;
   alpha?: number;
+  /** Sample with linear filtering; as the sprite was painted when absent. */
   smooth?: boolean;
+  /** Flash, dissolve, outline or silhouette, as on a Sprite; `material` can change at any time. */
+  material?: SpriteMaterial | null;
 }
 
 interface Vertex {
@@ -61,13 +65,20 @@ export class Skin2D extends Node2D {
   readonly bones: SkinBone[];
   tint: number;
   smooth: boolean;
+  /** A fragment effect over the whole bent sprite: `{ kind: "flash", p0: 0..1 }` for a hit, `{ kind: "outline" }` in the tint colour. */
+  material: SpriteMaterial | null;
   private readonly cols: number;
   private readonly rows: number;
   private readonly influences: number;
   private readonly falloff: number;
   private vertices: Vertex[] = [];
   private indices: number[] = [];
-  private region: Rect & { u0: number; v0: number; u1: number; v1: number; ox: number; oy: number } | null = null;
+  private region: Region | null = null;
+  /** The atlas state the region was read from. */
+  private regionVersion = -1;
+  /** Whether the grid reaches one texel past the art, as an outline needs. */
+  private grown = false;
+  private readonly followSprite: boolean;
   private readonly poses = new Map<string, BonePose>();
   private buffer = new Float32Array(0);
   private rig: Rig2D | null = null;
@@ -84,14 +95,24 @@ export class Skin2D extends Node2D {
     this.tint = opts.tint ?? 0xffffff;
     this.alpha = opts.alpha ?? 1;
     this.smooth = opts.smooth ?? false;
+    this.followSprite = opts.smooth === undefined;
+    this.material = opts.material ?? null;
     this.name = "skin";
   }
 
   override ready(): void {
-    const app = this.scene?.attachedApp;
-    if (!app) return;
-    const r = app.atlas.region(this.spriteName);
+    this.refresh();
+  }
+
+  /** Read the sprite's region and cut it up, now and whenever art comes or goes. */
+  private refresh(): void {
+    const atlas = this.scene?.attachedApp?.atlas;
+    if (!atlas) return;
+    this.regionVersion = atlas.version;
+    const r = atlas.region(this.spriteName);
+    if (r === this.region) return;
     this.region = r;
+    if (this.followSprite) this.smooth = !!r.smooth;
     this.build();
   }
 
@@ -101,11 +122,14 @@ export class Skin2D extends Node2D {
     if (!r) return;
     const cols = this.cols;
     const rows = this.rows;
+    const [tw, th] = texelSize(r);
+    const grow = this.grown ? 1 : 0;
     this.vertices = [];
     for (let j = 0; j <= rows; j++) {
       for (let i = 0; i <= cols; i++) {
-        const fx = i / cols;
-        const fy = j / rows;
+        // Grown by one texel all round, in place and in the texture alike.
+        const fx = i / cols + (i === 0 ? -grow / tw : i === cols ? grow / tw : 0);
+        const fy = j / rows + (j === 0 ? -grow / th : j === rows ? grow / th : 0);
         const x = fx * r.w - r.ox;
         const y = fy * r.h - r.oy;
         const { bones, weights } = this.weightsAt(x, y);
@@ -184,6 +208,12 @@ export class Skin2D extends Node2D {
   }
 
   override render(ctx: DrawContext): void {
+    if (this.regionVersion !== ctx.atlas.version) this.refresh();
+    const outline = this.material?.kind === "outline";
+    if (outline !== this.grown) {
+      this.grown = outline;
+      this.build();
+    }
     if (!this.region || this.vertices.length === 0) return;
     const buf = this.buffer;
     let o = 0;
@@ -195,7 +225,7 @@ export class Skin2D extends Node2D {
       buf[o++] = v.u;
       buf[o++] = v.v;
     }
-    ctx.mesh(buf, this.indices.length, { tint: this.tint, alpha: this.alpha, smooth: this.smooth });
+    ctx.mesh(buf, this.indices.length, { tint: this.tint, alpha: this.alpha, smooth: this.smooth, material: this.material });
   }
 }
 

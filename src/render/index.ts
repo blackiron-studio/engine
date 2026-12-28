@@ -7,7 +7,7 @@ import { WebGL2Renderer } from "./webgl2.ts";
 export * from "./types.ts";
 export { WebGL2Renderer, Canvas2DRenderer, FakeRenderer };
 export { GlyphCache, estimateText, type Glyph } from "./glyphs.ts";
-export { NativeRenderer, CMD, PASS_ID, TEX, POST, PROTOCOL_VERSION, FLOATS_PER_VERT, type BlackironHostApi, type GlyphBitmap } from "./native.ts";
+export { NativeRenderer, CMD, PASS_ID, TEX, POST, PROTOCOL_VERSION, FLOATS_PER_VERT, type BlackironHostApi, type GlyphBitmap, nativeTextureFormats } from "./native.ts";
 export { buildLut, lutPreset, resolveLut, type LutName } from "./lut.ts";
 
 export type RendererChoice = RendererKind | "auto";

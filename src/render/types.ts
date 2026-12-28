@@ -3,6 +3,7 @@
 
 import type { RenderFrame3D, RenderStats3D } from "../three/scene.ts";
 import type { Atlas, Region } from "../art/atlas.ts";
+import type { AtlasSheet } from "../art/sheets.ts";
 import type { Rect } from "../core/math.ts";
 import type { Kernel, ProjectionMatrix } from "../kernel/protocol.ts";
 
@@ -247,6 +248,10 @@ export interface Renderer {
   /** Called by the App whenever the canvas's CSS size or device pixel ratio changes. */
   resize(cssWidth: number, cssHeight: number, dpr: number): void;
   uploadAtlas(atlas: Atlas): void;
+  /** Take one more texture sheet, or a new version of one. Renderers without it get `uploadAtlas` again. */
+  uploadSheet?(sheet: AtlasSheet): void;
+  /** Free a sheet; what still draws from it draws nothing. */
+  dropSheet?(index: number): void;
   begin(clearColor: number): void;
   /** Switch target. The light pass clears to `clear` (the ambient colour). */
   setPass(pass: Pass, clear?: number): void;
@@ -280,7 +285,7 @@ export interface Renderer {
   /** Four points (x0, y0 … x3, y3) in the current space filled with one colour; `erase` for shadows. */
   drawQuad?(points: ArrayLike<number>, color: number, alpha: number, erase?: boolean): void;
   /** Textured triangles: `count` vertices of (x, y, u, v) in the current space, u and v in atlas units. */
-  drawMesh?(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive?: boolean, smooth?: boolean): void;
+  drawMesh?(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive?: boolean, smooth?: boolean, material?: SpriteMaterial): void;
   /** Add the scratch target onto the light target; call from the light pass. */
   blitScratch?(): void;
   /** Clip subsequent draws to a rect in the current transform's space, until `unclip`. */

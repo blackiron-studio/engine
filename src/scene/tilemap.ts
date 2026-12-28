@@ -70,6 +70,8 @@ export class TileMap extends Node2D implements Occluding {
   private animBatch = -1;
   private animCap = 0;
   private dirty = true;
+  /** The atlas state the batches were written from. */
+  private atlasVersion = -1;
   private readonly animCells: AnimCell[] = [];
   private animRates: number[] = [];
   private animKey = "";
@@ -298,6 +300,12 @@ export class TileMap extends Node2D implements Occluding {
       this.releaseBatches();
       this.kernel = k;
       this.staticBatch = k.createBatch(this.cols * this.rows);
+    }
+    if (this.atlasVersion !== ctx.atlas.version) {
+      // Art came or went: tiles that were missing may be there now.
+      this.atlasVersion = ctx.atlas.version;
+      this.smoothTiles = null;
+      this.dirty = true;
     }
     if (this.dirty) this.rebuild(ctx, k);
     else if (this.animCells.length > 0 && this.frameKey() !== this.animKey) this.rebuildAnimated(ctx, k);

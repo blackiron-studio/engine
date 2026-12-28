@@ -1,6 +1,7 @@
 // Blackiron's render passes in WGSL: the same maths as the WebGL2 and Metal shaders.
 
-struct SpriteUniforms { viewport: vec2<f32>, target_size: vec2<f32> };
+// mips.x is 1 when a sheet has mipmaps.
+struct SpriteUniforms { viewport: vec2<f32>, target_size: vec2<f32>, mips: vec4<f32> };
 @group(0) @binding(0) var<uniform> su: SpriteUniforms;
 // The atlas is bound twice: OpenGL backends need one sampler per texture binding.
 @group(0) @binding(1) var atlas_nearest: texture_2d<f32>;
@@ -11,6 +12,8 @@ struct SpriteUniforms { viewport: vec2<f32>, target_size: vec2<f32> };
 @group(0) @binding(6) var normals_atlas: texture_2d<f32>;
 @group(0) @binding(7) var normal_buf: texture_2d<f32>;
 @group(0) @binding(8) var scratch: texture_2d<f32>;
+@group(0) @binding(9) var normals_linear: texture_2d<f32>;
+@group(0) @binding(10) var trilinear: sampler;
 
 struct SpriteIn {
   @location(0) pos: vec2<f32>,
@@ -54,6 +57,9 @@ fn shade(in: SpriteOut) -> Shaded {
   var n = vec4<f32>(0.0);
   var rgb = vec3<f32>(0.0);
   var a = 0.0;
+  // How the texture runs across the screen: picks the mip level and turns normals with the sprite.
+  let dx = dpdx(in.uv);
+  let dy = dpdy(in.uv);
   if (slot == 3) {
     let d = length(in.uv);
     let atten = pow(clamp(1.0 - d, 0.0, 1.0), max(in.extra.y, 0.01));
@@ -77,6 +83,10 @@ fn shade(in: SpriteOut) -> Shaded {
     if (slot == 0) {
       t = textureSampleLevel(atlas_nearest, nearest, in.uv, 0.0);
       n = textureSampleLevel(normals_atlas, nearest, in.uv, 0.0);
+    } else if (slot == 1 && su.mips.x > 0.5) {
+      t = textureSampleGrad(atlas_linear, trilinear, in.uv, dx, dy);
+      n = textureSampleGrad(normals_linear, trilinear, in.uv, dx, dy);
+      if (n.a > 0.0) { n = vec4<f32>(n.rgb / n.a, n.a); }
     } else if (slot == 1) {
       t = textureSampleLevel(atlas_linear, linear, in.uv, 0.0);
       n = textureSampleLevel(normals_atlas, nearest, in.uv, 0.0);
@@ -110,6 +120,19 @@ fn shade(in: SpriteOut) -> Shaded {
     out.color = vec4<f32>(0.0, 0.0, 0.0, a);
     out.normal = vec4<f32>(0.0);
     return out;
+  }
+  if (n.a > 0.0) {
+    // Normals are painted for the sprite as drawn upright. Mirrored, turned or bent, their x and
+    // y follow the directions its u and v take on screen. Screen y points down here, a normal's up.
+    let d = n.xy * 2.0 - 1.0;
+    let ux = vec2<f32>(dx.x, -dy.x);
+    let vy = vec2<f32>(dx.y, -dy.y);
+    let lu = length(ux);
+    let lv = length(vy);
+    if (lu > 0.0 && lv > 0.0) {
+      let turned = (d.x * ux / lu - d.y * vy / lv) * 0.5 + 0.5;
+      n = vec4<f32>(turned, n.z, n.a);
+    }
   }
   let keep = select(1.0, 0.0, blend == 1);
   out.color = vec4<f32>(rgb * a, a * keep);

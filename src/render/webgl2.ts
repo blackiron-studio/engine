@@ -1,6 +1,6 @@
 import { cinematicBloom3D } from "../three/cinematic.ts";
 import { GpuProfiler } from "./gpu-profiler.ts";
-// WebGL2 backend: one sprite batch over three textures (atlas nearest, atlas linear,
+// WebGL2 backend: one sprite batch over three textures (atlas sheet nearest, the same linear,
 // glyphs), a scene target at native or scaled resolution, a light target multiplied in,
 // an untouched overlay target for UI, a two-level bloom chain, LUT grading, grain and
 // scanlines, all composed in one final pass.
@@ -8,6 +8,8 @@ import { GpuProfiler } from "./gpu-profiler.ts";
 import { WebGL3DStage } from "../three/webgl.ts";
 import type { RenderFrame3D, RenderStats3D } from "../three/scene.ts";
 import type { Atlas } from "../art/atlas.ts";
+import { type AtlasSheet, mipChain, sheetBytes, sheetPixels, splitBySheet } from "../art/sheets.ts";
+import type { TextureFormat } from "../art/texture-codec.ts";
 import type { Rect } from "../core/math.ts";
 import { FLOATS_PER_VERT, type Kernel, type ProjectionMatrix, STAT } from "../kernel/protocol.ts";
 import { StreamWriter } from "../kernel/stream.ts";
@@ -26,6 +28,7 @@ import {
   type RendererOptions,
   type RenderStats,
   type SpriteDraw,
+  type SpriteMaterial,
   type TextDraw,
   type TextSize,
 } from "./types.ts";
@@ -58,10 +61,10 @@ export class WebGL2Renderer implements Renderer {
     const mesh = this.stage3D?.resources ?? { geometries: 0, textures: 0, geometryBytes: 0, textureBytes: 0, instanceBytes: 0, targetBytes: 0 };
     const targets = [this.scene, this.overlay, this.light, this.scratch, this.bloomA, this.bloomB, this.bloomC, this.bloomD, this.dofA, this.dofB, this.dofOut];
     const targetBytes = targets.reduce((sum, t) => sum + (t ? t.w * t.h * 4 : 0), 0);
-    const atlasBytes = this.atlas ? this.atlas.width * this.atlas.height * 4 * (this.hasNormals ? 2 : 1) : 0;
+    const atlasBytes = this.sheets.reduce((sum, t) => sum + (t?.bytes ?? 0), 0);
     const buffers = this.kernel.maxQuads * (FLOATS_PER_QUAD * 4 + 6 * 4);
     const normals = this.sceneNormal ? this.fbW * this.fbH * 4 : 0;
-    return { buffers, normals, dropped: this.kernel.stats[STAT.DROPPED], gpu: this.gpuProfiler?.report ?? { supported: false, samples: 0, pending: 0, medianMs: null, p95Ms: null }, mesh,
+    return { buffers, normals, atlasBytes, dropped: this.kernel.stats[STAT.DROPPED], gpu: this.gpuProfiler?.report ?? { supported: false, samples: 0, pending: 0, medianMs: null, p95Ms: null }, mesh,
       estimatedGpuBytes: normals + buffers + mesh.geometryBytes + mesh.textureBytes + mesh.instanceBytes + mesh.targetBytes + targetBytes + atlasBytes + this.glyphLayers * 1024 * 1024 * 4,
       stats: { ...this.stats }, stats3D: { ...this.stats3D } };
   }
@@ -86,6 +89,7 @@ export class WebGL2Renderer implements Renderer {
   private quadVao!: WebGLVertexArrayObject;
   private samplerNearest!: WebGLSampler;
   private samplerLinear!: WebGLSampler;
+  private samplerMips!: WebGLSampler;
   private scene: Target | null = null;
   private overlay: Target | null = null;
   private light: Target | null = null;
@@ -93,7 +97,6 @@ export class WebGL2Renderer implements Renderer {
   private scratch: Target | null = null;
   /** Second attachment of the scene target: the normals of what was drawn, for lit shading. */
   private sceneNormal: WebGLTexture | null = null;
-  private normalsTex: WebGLTexture | null = null;
   private blankTex: WebGLTexture | null = null;
   private hasNormals = false;
   private bloomA: Target | null = null;
@@ -104,7 +107,16 @@ export class WebGL2Renderer implements Renderer {
   private dofA: Target | null = null;
   private dofB: Target | null = null;
   private dofOut: Target | null = null;
-  private atlasTex: WebGLTexture | null = null;
+  /** The atlas sheets on the GPU, by number. */
+  private readonly sheets: ({ color: WebGLTexture | null; normals: WebGLTexture | null; mips: boolean; bytes: number } | null)[] = [];
+  private boundSheet = -1;
+  private hasMips = false;
+  /** The GL constant of each compressed form this GPU samples. */
+  private compressed: Partial<Record<TextureFormat, number>> = {};
+  /** Stretches of this frame's draws on one sheet: sheet, first vertex, vertex count. */
+  private readonly runs: number[] = [];
+  /** Where each draw's stretches end in `runs`. */
+  private readonly runEnds: number[] = [];
   private atlas: Atlas | null = null;
   private glyphTex: WebGLTexture | null = null;
   private glyphLayers = 0;
@@ -126,8 +138,8 @@ export class WebGL2Renderer implements Renderer {
     this.stage3D = null;
     this.gpuProfiler = null;
     this.init();
-    if (this.atlas) this.uploadAtlas(this.atlas);
     this.lost = false;
+    if (this.atlas) this.uploadAtlas(this.atlas);
   };
 
   textVersion = 0;
@@ -171,7 +183,7 @@ export class WebGL2Renderer implements Renderer {
 
   private init(): void {
     const gl = this.gl;
-    this.spriteProg = this.program(SPRITE_VERT, SPRITE_FRAG, ["uViewport", "uTex", "uTexLinear", "uGlyphs", "uNormals", "uNormalBuf", "uScratch", "uTargetSize", "uHasNormals"]);
+    this.spriteProg = this.program(SPRITE_VERT, SPRITE_FRAG, ["uViewport", "uTex", "uTexLinear", "uGlyphs", "uNormals", "uNormalsLinear", "uMips", "uNormalBuf", "uScratch", "uTargetSize", "uHasNormals"]);
     this.brightProg = this.program(QUAD_VERT, BRIGHT_FRAG, ["uTex", "uThreshold"]);
     this.blurProg = this.program(QUAD_VERT, BLUR_FRAG, ["uTex", "uDir"]);
     this.copyProg = this.program(QUAD_VERT, COPY_FRAG, ["uTex"]);
@@ -225,6 +237,11 @@ export class WebGL2Renderer implements Renderer {
 
     this.samplerNearest = this.sampler(gl.NEAREST);
     this.samplerLinear = this.sampler(gl.LINEAR);
+    this.samplerMips = this.sampler(gl.LINEAR);
+    gl.samplerParameteri(this.samplerMips, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    this.compressed = {};
+    if (gl.getExtension("EXT_texture_compression_bptc")) this.compressed.bc7 = 0x8e8c;
+    if (gl.getExtension("WEBGL_compressed_texture_etc")) this.compressed.etc2 = 0x9278;
 
     this.glyphTex = gl.createTexture();
     this.glyphLayers = 0;
@@ -234,8 +251,14 @@ export class WebGL2Renderer implements Renderer {
     this.blankTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.blankTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-    this.normalsTex = null;
-    this.hasNormals = false;
+    // Any sheets and targets were the lost context's: its restore makes them again, and must not
+    // free them here.
+    this.sheets.length = 0;
+    this.scene = this.overlay = this.light = this.scratch = null;
+    this.bloomA = this.bloomB = this.bloomC = this.bloomD = null;
+    this.dofA = this.dofB = this.dofOut = null;
+    this.sceneNormal = null;
+    this.hasNormals = this.hasMips = false;
     this.lutTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, 256, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
@@ -250,7 +273,6 @@ export class WebGL2Renderer implements Renderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
-    this.atlasTex = null;
     this.fbW = 0;
     this.fbH = 0;
     this.glyphs?.markUploaded();
@@ -383,45 +405,112 @@ export class WebGL2Renderer implements Renderer {
   }
 
   uploadAtlas(atlas: Atlas): void {
-    const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
-    // A lost context answers null; the restore uploads the atlas kept below.
-    if (limit && (atlas.width > limit || atlas.height > limit)) throw new RangeError(`Atlas ${atlas.width}×${atlas.height} exceeds this GPU's maximum texture size ${limit}`);
+    // Check every sheet first, so an atlas that does not fit leaves the one in use alone.
+    for (const sheet of atlas.sheets) if (sheet) this.checkSize(sheet);
     this.kernel.setWhite(atlas.whiteU, atlas.whiteV);
     // A sprite named "shadow" is what the kernel draws under nodes that ask for one.
     if (atlas.has("shadow")) {
       const sh = atlas.region("shadow");
       this.kernel.setShadow(sh.w, sh.h, sh.ox, sh.oy, sh.u0, sh.v0, sh.u1, sh.v1);
     }
-    const gl = this.gl;
     this.atlas = atlas;
-    if (this.atlasTex) gl.deleteTexture(this.atlasTex);
+    for (let i = this.sheets.length - 1; i >= 0; i--) this.freeSheet(i);
+    this.sheets.length = 0;
+    for (const sheet of atlas.sheets) if (sheet) this.placeSheet(sheet);
+    this.sheetsChanged();
+  }
+
+  uploadSheet(sheet: AtlasSheet): void {
+    this.checkSize(sheet);
+    this.placeSheet(sheet);
+    this.sheetsChanged();
+  }
+
+  dropSheet(index: number): void {
+    this.freeSheet(index);
+    this.sheetsChanged();
+  }
+
+  private checkSize(sheet: AtlasSheet): void {
+    // A lost context answers null; the restore uploads what the atlas holds then.
+    const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
+    if (limit && (sheet.width > limit || sheet.height > limit)) throw new RangeError(`Atlas ${sheet.width}×${sheet.height} exceeds this GPU's maximum texture size ${limit}`);
+  }
+
+  private freeSheet(index: number): void {
+    const t = this.sheets[index];
+    if (!t) return;
+    if (t.color) this.gl.deleteTexture(t.color);
+    if (t.normals) this.gl.deleteTexture(t.normals);
+    this.sheets[index] = null;
+  }
+
+  private placeSheet(sheet: AtlasSheet): void {
+    this.freeSheet(sheet.index);
+    while (this.sheets.length <= sheet.index) this.sheets.push(null);
+    const held = !!(sheet.data || sheet.encoded);
+    this.sheets[sheet.index] = { color: held ? this.sheetTexture(sheet, "color") : null, normals: held && sheet.hasNormals ? this.sheetTexture(sheet, "normals") : null, mips: sheet.mips, bytes: held ? sheetBytes(sheet) : 0 };
+    if (!sheet.reload || this.lost) return;
+    if (held) {
+      // The GPU has them, and they can be read again should the context be lost.
+      sheet.data = sheet.normals = sheet.encoded = null;
+      return;
+    }
+    sheet.reload().then(
+      () => {
+        if (this.atlas?.sheets[sheet.index] !== sheet) return;
+        this.placeSheet(sheet);
+        this.sheetsChanged();
+      },
+      (err) => console.warn("[blackiron] could not read a texture sheet again:", String(err)),
+    );
+  }
+
+  private sheetTexture(sheet: AtlasSheet, kind: "color" | "normals"): WebGLTexture {
+    const gl = this.gl;
     const tex = gl.createTexture() as WebGLTexture;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, atlas.width, atlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(atlas.data.buffer, atlas.data.byteOffset, atlas.data.byteLength));
+    const packed = sheet.encoded && this.compressed[sheet.encoded.format] ? sheet.encoded : null;
+    let levels: ArrayBufferView[];
+    if (packed) levels = (kind === "color" ? packed.color : packed.normals) ?? [];
+    else {
+      const pixels = sheetPixels(sheet, kind);
+      levels = !pixels ? [] : sheet.mips ? mipChain(pixels, sheet.width, sheet.height, kind) : [pixels];
+    }
+    levels.forEach((level, l) => {
+      const w = Math.max(1, sheet.width >> l), h = Math.max(1, sheet.height >> l);
+      const bytes = new Uint8Array(level.buffer, level.byteOffset, level.byteLength);
+      if (packed) gl.compressedTexImage2D(gl.TEXTURE_2D, l, this.compressed[packed.format] as number, w, h, 0, bytes);
+      else gl.texImage2D(gl.TEXTURE_2D, l, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    });
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, Math.max(0, levels.length - 1));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, null);
-    this.atlasTex = tex;
-    if (this.normalsTex) gl.deleteTexture(this.normalsTex);
-    this.normalsTex = null;
-    this.hasNormals = false;
-    if (atlas.normals) {
-      const nt = gl.createTexture() as WebGLTexture;
-      gl.bindTexture(gl.TEXTURE_2D, nt);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, atlas.width, atlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(atlas.normals.buffer, atlas.normals.byteOffset, atlas.normals.byteLength));
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      this.normalsTex = nt;
-      this.hasNormals = true;
-    }
+    return tex;
+  }
+
+  private sheetsChanged(): void {
+    this.hasNormals = this.sheets.some((t) => t?.normals);
+    this.hasMips = this.sheets.some((t) => t?.mips);
     if (this.hasNormals !== !!this.sceneNormal) this.resetNormals();
+  }
+
+  /** Point the atlas units at one sheet; a sheet that was let go is a clear texel. */
+  private bindSheet(index: number): void {
+    if (this.boundSheet === index) return;
+    this.boundSheet = index;
+    const gl = this.gl;
+    const color = this.sheets[index]?.color ?? this.blankTex, normals = this.sheets[index]?.normals ?? this.blankTex;
+    for (const [unit, tex] of [[gl.TEXTURE0, color], [gl.TEXTURE1, color], [gl.TEXTURE3, normals], [gl.TEXTURE6, normals]] as const) {
+      gl.activeTexture(unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   private uploadGlyphs(): void {
@@ -453,12 +542,8 @@ export class WebGL2Renderer implements Renderer {
     gl.uniform1i(this.spriteProg.u.uTex, 0);
     gl.uniform1i(this.spriteProg.u.uTexLinear, 1);
     gl.uniform1i(this.spriteProg.u.uGlyphs, 2);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
     gl.bindSampler(0, this.samplerNearest);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
-    gl.bindSampler(1, this.samplerLinear);
+    gl.bindSampler(1, this.hasMips ? this.samplerMips : this.samplerLinear);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.glyphTex);
     gl.bindSampler(2, this.samplerLinear);
@@ -466,9 +551,12 @@ export class WebGL2Renderer implements Renderer {
     gl.uniform1i(this.spriteProg.u.uNormalBuf, 4);
     gl.uniform1i(this.spriteProg.u.uScratch, 5);
     gl.uniform1f(this.spriteProg.u.uHasNormals, this.hasNormals ? 1 : 0);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, this.normalsTex ?? this.blankTex);
+    gl.uniform1i(this.spriteProg.u.uNormalsLinear, 6);
+    gl.uniform1f(this.spriteProg.u.uMips, this.hasMips ? 1 : 0);
     gl.bindSampler(3, this.samplerNearest);
+    gl.bindSampler(6, this.samplerMips);
+    this.boundSheet = -1;
+    this.bindSheet(0);
     this.bindPassTextures(0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.vao);
@@ -524,9 +612,9 @@ export class WebGL2Renderer implements Renderer {
     this.writer.quad(points, color, alpha, erase);
   }
 
-  drawMesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false): void {
+  drawMesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false, material?: SpriteMaterial): void {
     if (this.lost) return;
-    this.writer.mesh(verts, count, tint, alpha, additive, smooth);
+    this.writer.mesh(verts, count, tint, alpha, additive, smooth, material);
   }
 
   blitScratch(): void {
@@ -625,6 +713,19 @@ export class WebGL2Renderer implements Renderer {
     }
   }
 
+  /** Cut every draw where it changes sheet, before its vertices go to the GPU. */
+  private splitDraws(vertices: Float32Array, cmds: Uint32Array, n: number): void {
+    this.runs.length = this.runEnds.length = 0;
+    for (let i = 0; i < n; ) {
+      const c = cmds[i];
+      if (c === CMD.DRAW) {
+        splitBySheet(vertices, cmds[i + 1], cmds[i + 2], (sheet, first, count) => this.runs.push(sheet, first, count));
+        this.runEnds.push(this.runs.length);
+      }
+      i += c === CMD.SCISSOR ? 5 : c === CMD.BEGIN ? 2 : c === CMD.END ? 1 : 3;
+    }
+  }
+
   /** Replay the kernel's command list into the GL targets: one vertex upload, one draw per DRAW. */
   private playback(): void {
     if (!this.scene || !this.overlay || !this.light) return;
@@ -634,10 +735,13 @@ export class WebGL2Renderer implements Renderer {
     const vertexCount = st[STAT.VERTICES];
     this.uploadGlyphs();
     this.bindBatchTextures();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    if (vertexCount > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.vertices, 0, vertexCount * FLOATS_PER_VERT);
     const cmds = k.commands;
     const n = st[STAT.COMMANDS];
+    const split = this.sheets.length > 1;
+    if (split) this.splitDraws(k.vertices, cmds, n);
+    let draw = 0, run = 0;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    if (vertexCount > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, k.vertices, 0, vertexCount * FLOATS_PER_VERT);
     let lightCleared = false;
     let target: { w: number; h: number } = this.scene;
     gl.disable(gl.SCISSOR_TEST);
@@ -713,8 +817,14 @@ export class WebGL2Renderer implements Renderer {
         case CMD.DRAW: {
           const first = cmds[i + 1];
           const count = cmds[i + 2];
-          gl.drawElements(gl.TRIANGLES, (count / 4) * 6, gl.UNSIGNED_INT, (first / 4) * 6 * 4);
-          this.stats.drawCalls++;
+          if (!split) {
+            gl.drawElements(gl.TRIANGLES, (count / 4) * 6, gl.UNSIGNED_INT, (first / 4) * 6 * 4);
+            this.stats.drawCalls++;
+          } else for (const end = this.runEnds[draw++]; run < end; run += 3) {
+            this.bindSheet(this.runs[run]);
+            gl.drawElements(gl.TRIANGLES, (this.runs[run + 2] / 4) * 6, gl.UNSIGNED_INT, (this.runs[run + 1] / 4) * 6 * 4);
+            this.stats.drawCalls++;
+          }
           i += 3;
           break;
         }

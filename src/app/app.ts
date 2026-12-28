@@ -5,6 +5,7 @@ import { nativePointerCapture, nativePointerMotion } from "../input/native-point
 // frames and input), and headless (tests and tools).
 
 import { type Atlas, bakeAtlas } from "../art/atlas.ts";
+import { assetGroupNames, isAssetGroup } from "../art/groups.ts";
 import { rgbOf } from "../art/color.ts";
 import { resolveAssets } from "../art/images.ts";
 import { NativeAudioBackend } from "../audio/native.ts";
@@ -25,6 +26,7 @@ import { Profiler } from "./profiler.ts";
 import { type DevicePreset, type Insets, type ScreenAudit, type ScreenInfo, type TextAudit, type UIConfig, describeScreen, devicePreset, sameScreen } from "./screen.ts";
 import { ActionMap } from "../input/actions.ts";
 import { GamepadInput } from "../input/gamepad.ts";
+import { splitPadCode } from "../input/pads.ts";
 import { Pointer } from "../input/pointer.ts";
 import { HeadlessPlatform } from "../platform/headless.ts";
 import { detectPlatform } from "../platform/index.ts";
@@ -103,6 +105,16 @@ export interface RenderConfig {
   snap: "world" | "all" | "none";
   /** Draw between fixed steps, so motion is even on 90, 120 and 144 Hz screens; off by default. See docs/INTERPOLATION.md. */
   interpolate?: boolean;
+  /**
+   * Shrink smooth art through mipmaps, so high-resolution sprites drawn small neither shimmer nor
+   * break up; off by default. Takes a third more texture memory. See docs/HD-ART.md.
+   */
+  mipmaps?: boolean;
+  /**
+   * Ship smooth art block-compressed (BC7 or ETC2, whichever the player's GPU reads): a quarter of
+   * the texture memory, with a little loss. Pixel art stays exact. Applies to builds. See docs/HD-ART.md.
+   */
+  compress?: boolean;
 }
 
 export interface PhysicsConfig {
@@ -531,6 +543,82 @@ export class App {
     renderer.uploadAtlas(atlas);
   }
 
+  /** Loading groups being read or painted right now. */
+  private readonly loadingArt = new Map<string, Promise<void>>();
+  /** Groups let go of while they were still loading. */
+  private readonly unwantedArt = new Set<string>();
+  private artSwitch: Promise<void> = Promise.resolve();
+
+  /** Art groups ready to draw. */
+  get loadedArt(): string[] {
+    return this.atlas.loadedGroups();
+  }
+
+  /**
+   * Load art defined inside `assetGroup(name, …)`, and wait until it can be drawn. Groups already
+   * loaded are left as they are. Load before creating the scene that shows them.
+   */
+  async loadArt(...groups: string[]): Promise<void> {
+    // One after the other: each holds a sheet's pixels in memory while it is prepared.
+    for (const group of new Set(groups)) {
+      if (this.atlas.hasGroup(group)) continue;
+      this.unwantedArt.delete(group);
+      let job = this.loadingArt.get(group);
+      if (!job) {
+        job = this.loadGroup(group).finally(() => this.loadingArt.delete(group));
+        this.loadingArt.set(group, job);
+      }
+      await job;
+    }
+  }
+
+  private async loadGroup(name: string): Promise<void> {
+    const { prebaked } = this.atlas;
+    let art: Atlas | null = null;
+    if (prebaked?.has(name)) {
+      try {
+        art = await prebaked.load(name);
+      } catch (err) {
+        if (!isAssetGroup(name)) throw err;
+        console.warn(`[blackiron] prebaked art group "${name}" unavailable, painting it:`, String(err));
+      }
+    } else if (!isAssetGroup(name)) throw new Error(`No art group is called "${name}"; defined: ${assetGroupNames().join(", ") || "none"}`);
+    art ??= bakeAtlas({ group: name, images: await resolveAssets(this.platform, name), font: false, builtins: false, mipmaps: this.config.render.mipmaps, compress: this.config.render.compress });
+    if (this.unwantedArt.delete(name) || this.destroyed) return;
+    // The atlas in use now: a game may have swapped it while this was loading.
+    const { atlas, renderer } = this;
+    const sheets = atlas.addGroup(name, art);
+    try {
+      if (renderer.uploadSheet) for (const sheet of sheets) renderer.uploadSheet(sheet);
+      else renderer.uploadAtlas(atlas);
+    } catch (err) {
+      this.unloadArt(name);
+      throw err;
+    }
+  }
+
+  /** Let go of art groups and their texture memory. Leave the scenes that draw them first. */
+  unloadArt(...groups: string[]): void {
+    for (const group of groups) {
+      if (this.loadingArt.has(group)) this.unwantedArt.add(group);
+      for (const sheet of this.atlas.removeGroup(group)) this.renderer.dropSheet?.(sheet);
+    }
+  }
+
+  /**
+   * Have exactly these art groups loaded, as between levels: the others are let go first, so the two
+   * sets are never in memory together.
+   */
+  useArt(...groups: string[]): Promise<void> {
+    // In the order asked for, so that the last call decides what stays.
+    const job = this.artSwitch.then(async () => {
+      this.unloadArt(...[...this.loadedArt, ...this.loadingArt.keys()].filter((g) => !groups.includes(g)));
+      await this.loadArt(...groups);
+    });
+    this.artSwitch = job.catch(() => {});
+    return job;
+  }
+
   /** Kept for 0.1 callers. */
   get headless(): boolean {
     return this.mode === "headless";
@@ -543,7 +631,7 @@ export class App {
     const { width, height } = config.viewport;
     if (mode === "web" && config.fonts?.length) await loadFonts(config.fonts);
     // A prebaked atlas already holds the imported images; only paint (and load them) without one.
-    const atlas = opts.atlas ?? bakeAtlas({ images: await resolveAssets(platform) });
+    const atlas = opts.atlas ?? bakeAtlas({ images: await resolveAssets(platform), mipmaps: config.render.mipmaps, compress: config.render.compress });
     if (mode === "headless") {
       const app = new App(platform, config, null, opts.renderer ?? new FakeRenderer(width, height), atlas, "headless");
       app.renderer.resize(width, height, 1);
@@ -709,12 +797,17 @@ export class App {
     return this.theme;
   }
 
-  /** A key edge from any host: the scene (a focused text field) may consume it before the action map. */
+  /**
+   * A key edge from any host: the scene (a focused text field) may consume it before the action map.
+   * A numbered controller's button reaches the scene under its plain code first ("GamepadA", unless
+   * another controller already holds it), then as "Gamepad2A".
+   */
   keyEvent(code: string, down: boolean): boolean {
-    const taken = this.scene?.onKey(code, down) ?? false;
+    const plain = splitPadCode(code)?.code;
     // A release always reaches the action map: the key may have gone down before a text field took focus.
-    if (!down) return this.input.keyUp(code) || taken;
-    return taken || this.input.keyDown(code);
+    const bound = down ? false : this.input.keyUp(code);
+    const taken = (plain && !this.input.codeDown(plain) && this.scene?.onKey(plain, down)) || (this.scene?.onKey(code, down) ?? false);
+    return bound || taken || (down && this.input.keyDown(code));
   }
 
   /** Typed text from any host, delivered to the scene on the next frame. */
@@ -812,7 +905,7 @@ export class App {
     const prof = this.profiler.isEnabled ? this.profiler : null;
     prof?.beginFrame();
     prof?.begin("input");
-    if (this.mode === "web") this.gamepad.poll(this.input);
+    if (this.mode === "web") this.gamepad.poll(this.input, (code, down) => this.keyEvent(code, down));
     if (this.pointer.down && this.pointer.type === "touch") this.input.lastDevice = "touch";
     releaseIdleTouches(this);
     const scene = this.scene;

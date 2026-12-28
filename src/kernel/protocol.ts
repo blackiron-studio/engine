@@ -3,7 +3,7 @@
 // and BEGIN / PASS / DRAW / END commands. Retained batches and particle emitters live in
 // the kernel and are drawn with one op each.
 
-export const KERNEL_VERSION = 5;
+export const KERNEL_VERSION = 6;
 
 export const OP = { BEGIN: 1, PASS: 2, TRANSFORM: 3, SPRITE: 4, RECT: 5, GLYPH: 6, BATCH: 7, PARTICLES: 8, END: 9, CLIP: 10, CLIP_END: 11, NODES: 12, PROJECTION: 13, PROJECTION_END: 14, TRANSFORM3: 15, BATCH3: 16, LIGHT: 17, QUAD: 18, MESH: 19 } as const;
 
@@ -20,8 +20,8 @@ export const MATERIAL = { NONE: 0, FLASH: 1, DISSOLVE: 2, OUTLINE: 3, SILHOUETTE
 /** The flags word of a draw op: blend in bits 0-1, slot in bits 2-4, material in bits 5-8. */
 export const drawFlags = (blend: number, slot = 0, material = 0): number => (blend & 3) | ((slot & 7) << 2) | ((material & 15) << 5);
 
-/** Words each op occupies, including the op code. MESH is its five-word header; add count × 4. */
-export const OP_WORDS: Record<number, number> = { 1: 4, 2: 3, 3: 7, 4: 19, 5: 8, 6: 12, 7: 9, 8: 8, 9: 1, 10: 5, 11: 1, 12: 5, 13: 20, 14: 1, 15: 11, 16: 5, 17: 9, 18: 12, 19: 5 };
+/** Words each op occupies, including the op code. MESH is its seven-word header; add count × 4. */
+export const OP_WORDS: Record<number, number> = { 1: 4, 2: 3, 3: 7, 4: 19, 5: 8, 6: 12, 7: 9, 8: 8, 9: 1, 10: 5, 11: 1, 12: 5, 13: 20, 14: 1, 15: 11, 16: 5, 17: 9, 18: 12, 19: 7 };
 
 export const STAT = { VERTICES: 0, COMMANDS: 1, DRAWS: 2, SPRITES: 3, DROPPED: 4, PARTICLES: 5, BATCHES: 6, EMITTERS: 7, COUNT: 8 } as const;
 

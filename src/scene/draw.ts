@@ -296,7 +296,7 @@ export class DrawContext {
       smooth: o.smooth,
       ox: o.ox,
       oy: o.oy,
-      material: o.material ? this.materialParams(o.material) : undefined,
+      material: o.material ? this.materialParams(o.material, r.sheet ?? 0) : undefined,
       erase: o.erase,
     };
     this.renderer.sprite(draw);
@@ -304,10 +304,12 @@ export class DrawContext {
   }
 
   /** Fill in a material's parameters: outlines need the atlas texel size, the others their defaults. */
-  private materialParams(m: SpriteMaterial): SpriteMaterial {
+  private materialParams(m: SpriteMaterial, sheet: number): SpriteMaterial {
     switch (m.kind) {
-      case "outline":
-        return { kind: "outline", p0: 1 / this.atlas.width, p1: 1 / this.atlas.height };
+      case "outline": {
+        const s = this.atlas.sheets?.[sheet] ?? this.atlas;
+        return { kind: "outline", p0: 1 / s.width, p1: 1 / s.height };
+      }
       case "flash":
         return { kind: "flash", p0: m.p0 ?? 1, p1: 0 };
       case "dissolve":
@@ -341,11 +343,14 @@ export class DrawContext {
     this.renderer.drawQuad(points, color, alpha * this.alpha, erase);
   }
 
-  /** Textured triangles: `count` vertices of (x, y, u, v), u and v in atlas units. */
-  mesh(verts: ArrayLike<number>, count: number, o: { tint?: number; alpha?: number; additive?: boolean; smooth?: boolean } = {}): void {
+  /**
+   * Textured triangles: `count` vertices of (x, y, u, v), u and v in atlas units, as a region gives
+   * them. All on one sheet. An outline material needs a clear texel around the art in the mesh.
+   */
+  mesh(verts: ArrayLike<number>, count: number, o: { tint?: number; alpha?: number; additive?: boolean; smooth?: boolean; material?: SpriteMaterial | null } = {}): void {
     if (!this.renderer.drawMesh) return;
     this.apply();
-    this.renderer.drawMesh(verts, count, o.tint ?? 0xffffff, (o.alpha ?? 1) * this.alpha, o.additive ?? false, o.smooth ?? false);
+    this.renderer.drawMesh(verts, count, o.tint ?? 0xffffff, (o.alpha ?? 1) * this.alpha, o.additive ?? false, o.smooth ?? false, o.material ? this.materialParams(o.material, Math.max(0, Math.floor((verts[2] + verts[6]) / 2))) : undefined);
   }
 
   /** Add the scratch target onto the light target; call after `beginPass("light")`. */

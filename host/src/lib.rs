@@ -24,9 +24,9 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode,Window, WindowId};
 
 use bundle::Bundle;
-use js::{Js, Screen, TextureUpload};
+use js::{Js, Screen, TextureUpload, Upload};
 use script::EngineKind;
-use blackiron_kernel::render::{Frame, Renderer, SurfaceSource};
+use blackiron_kernel::render::{Frame, Renderer, SheetFormat, SheetUpload, SurfaceSource};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub const MAX_QUADS: usize = 32768;
@@ -65,7 +65,9 @@ struct App {
     js: Option<Js>,
     audio: Option<audio::AudioOut>,
     gamepads: input::Gamepads,
-    textures: [Option<TextureUpload>; 3],
+    /// Kept for the next surface: Android takes the renderer away in the background.
+    textures: [Option<TextureUpload>; 4],
+    sheets: std::collections::BTreeMap<(u32, bool), SheetUpload>,
     start: Instant,
     mouse: (f64, f64),
     mouse_down: bool,
@@ -177,11 +179,24 @@ impl App {
             if let Err(error) = renderer.submit_mesh(&packet) { log::error!("3D submission failed: {error}"); }
         }
         js.state.borrow_mut().mesh_resources = renderer.mesh_resources();
-        for u in uploads {
-            let slot = u.slot;
-            renderer.upload_texture(slot, u.w, u.h, &u.rgba);
-            if slot < 3 {
-                self.textures[slot] = Some(u);
+        for upload in uploads {
+            match upload {
+                Upload::Texture(u) => {
+                    let slot = u.slot;
+                    renderer.upload_texture(slot, u.w, u.h, &u.rgba);
+                    if slot < self.textures.len() {
+                        self.textures[slot] = Some(u);
+                    }
+                }
+                Upload::Sheet(u) => {
+                    if renderer.upload_sheet(&u) {
+                        self.sheets.insert((u.sheet, u.normals), u);
+                    }
+                }
+                Upload::DropSheet(sheet) => {
+                    renderer.drop_sheet(sheet);
+                    self.sheets.retain(|k, _| k.0 != sheet);
+                }
             }
         }
         #[cfg(target_os = "android")]
@@ -269,7 +284,9 @@ impl ApplicationHandler for App {
             let text = text::TextSystem::new(&opts.bundle);
             let source = opts.bundle.read_text("game.js").unwrap_or_default();
             let screen = self.screen();
-            let mut js = Js::new(opts.engine, opts.bundle, storage, text, shared, rate, screen, MAX_QUADS, STREAM_WORDS, opts.fixed_dt.is_some());
+            let formats = self.renderer.as_ref().map(|r| r.texture_formats()).unwrap_or_default();
+            let formats = formats.iter().map(|f| if *f == SheetFormat::Bc7 { "bc7" } else { "etc2" }).collect::<Vec<_>>().join(",");
+            let mut js = Js::new(opts.engine, opts.bundle, storage, text, shared, rate, screen, MAX_QUADS, STREAM_WORDS, opts.fixed_dt.is_some(), formats);
             if source.is_empty() {
                 log::error!("game.js missing from the bundle");
             }
@@ -282,6 +299,9 @@ impl ApplicationHandler for App {
             let mut r = make_renderer(&window, if self.snapshot.is_some() && self.size.0 > 0.0 { Some(self.size) } else { None });
             for t in self.textures.iter().flatten() {
                 r.upload_texture(t.slot, t.w, t.h, &t.rgba);
+            }
+            for u in self.sheets.values() {
+                r.upload_sheet(u);
             }
             self.renderer = Some(r);
             let screen = self.screen();
@@ -466,7 +486,8 @@ pub fn run(event_loop: EventLoop<()>, opts: RunOptions) {
         js: None,
         audio: None,
         gamepads: input::Gamepads::new(),
-        textures: [None, None, None],
+        textures: [None, None, None, None],
+        sheets: Default::default(),
         start: Instant::now(),
         mouse: (0.0, 0.0),
         mouse_down: false,

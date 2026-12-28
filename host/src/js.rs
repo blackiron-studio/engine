@@ -12,6 +12,7 @@ use std::time::Instant;
 use blackiron_kernel::audio::Audio;
 use blackiron_kernel::nodes::NODE_WORDS;
 use blackiron_kernel::physics::Physics;
+use blackiron_kernel::render::{SheetFormat, SheetUpload};
 use blackiron_kernel::Kernel;
 
 use crate::bundle::Bundle;
@@ -34,6 +35,13 @@ pub struct TextureUpload {
     pub rgba: Vec<u8>,
 }
 
+/// What the script asked of the GPU's textures, in order.
+pub enum Upload {
+    Texture(TextureUpload),
+    Sheet(SheetUpload),
+    DropSheet(u32),
+}
+
 pub struct FrameOut {
     pub post: Vec<f32>,
     pub vertex_count: usize,
@@ -47,7 +55,9 @@ pub struct HostState {
     pub bundle: Bundle,
     pub storage: Storage,
     pub text: TextSystem,
-    pub uploads: Vec<TextureUpload>,
+    pub uploads: Vec<Upload>,
+    /// Compressed texture forms the GPU samples, comma separated: "bc7", "etc2".
+    pub texture_formats: String,
     pub frame: Option<FrameOut>,
     pub mesh_packet: Option<String>,
     pub boot_failed: bool,
@@ -161,7 +171,7 @@ fn copy_into(dst: &mut [f32], src: &[f32], n: usize) -> usize {
 }
 
 impl Js {
-    pub fn new(kind: EngineKind, bundle: Bundle, storage: Storage, text: TextSystem, audio: Option<Arc<Mutex<Audio>>>, audio_rate: u32, screen: Screen, max_quads: usize, stream_words: usize, deterministic: bool) -> Js {
+    pub fn new(kind: EngineKind, bundle: Bundle, storage: Storage, text: TextSystem, audio: Option<Arc<Mutex<Audio>>>, audio_rate: u32, screen: Screen, max_quads: usize, stream_words: usize, deterministic: bool, texture_formats: String) -> Js {
         let mut engine = crate::script::create(kind);
         let state = Rc::new(RefCell::new(HostState {
             kernel: Kernel::new(max_quads, stream_words),
@@ -171,6 +181,7 @@ impl Js {
             storage,
             text,
             uploads: Vec::new(),
+            texture_formats,
             mesh_packet: None,
             boot_failed:false,
             mesh_resources: (0, 0, 0),
@@ -248,10 +259,30 @@ impl Js {
         reg(e, "__blackironHost", "uploadTexture", Box::new(move |a| {
             let (slot, w, h) = (arg(a, 0).int().max(0) as usize, arg(a, 1).int().max(0) as u32, arg(a, 2).int().max(0) as u32);
             if let Val::Bytes(rgba) = arg(a, 3) {
-                st.borrow_mut().uploads.push(TextureUpload { slot, w, h, rgba: rgba.clone() });
+                st.borrow_mut().uploads.push(Upload::Texture(TextureUpload { slot, w, h, rgba: rgba.clone() }));
             }
             Val::Undefined
         }));
+        let st = state.clone();
+        reg(e, "__blackironHost", "uploadSheet", Box::new(move |a| {
+            let n = |i: usize| arg(a, i).int().max(0) as u32;
+            let format = match arg(a, 2).text().as_str() {
+                "bc7" => SheetFormat::Bc7,
+                "etc2" => SheetFormat::Etc2,
+                _ => SheetFormat::Rgba8,
+            };
+            if let Val::Bytes(bytes) = arg(a, 6) {
+                st.borrow_mut().uploads.push(Upload::Sheet(SheetUpload { sheet: n(0), normals: n(1) != 0, format, w: n(3), h: n(4), levels: n(5), bytes: bytes.clone() }));
+            }
+            Val::Undefined
+        }));
+        let st = state.clone();
+        reg(e, "__blackironHost", "dropSheet", Box::new(move |a| {
+            st.borrow_mut().uploads.push(Upload::DropSheet(arg(a, 0).int().max(0) as u32));
+            Val::Undefined
+        }));
+        let st = state.clone();
+        reg(e, "__blackironHost", "textureFormats", Box::new(move |_| Val::Str(st.borrow().texture_formats.clone())));
         let st = state.clone();
         reg(e, "__blackironHost", "rendererDiagnostics", Box::new(move |_| {
             let (g, t, bytes) = st.borrow().mesh_resources;

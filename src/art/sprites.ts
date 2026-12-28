@@ -9,6 +9,7 @@ import { resetDirections } from "./directions.ts";
 import { resetAnimationSets } from "./spritesets.ts";
 import { BLOB_MASKS } from "../core/tilemap.ts";
 import { resetRigs } from "./rigs.ts";
+import { currentAssetGroup, resetAssetGroups } from "./groups.ts";
 
 export interface SpriteSpec {
   w: number;
@@ -57,6 +58,8 @@ export interface SpriteDef {
   edge?: SpriteEdge;
   density?: number;
   smooth?: boolean;
+  /** The loading group it was defined in; absent for the main atlas. */
+  group?: string;
 }
 
 export interface AnimationDef {
@@ -87,6 +90,7 @@ export function defineSprite(name: string, spec: SpriteSpec, paint: PaintFn): st
     edge: spec.edge,
     density: spec.density && spec.density !== 1 ? spec.density : undefined,
     smooth: spec.smooth ?? (spec.density ?? 1) > 1,
+    ...(currentAssetGroup() ? { group: currentAssetGroup() } : {}),
   });
   return name;
 }
@@ -188,6 +192,7 @@ export function resetSpriteRegistry(): void {
   resetDirections();
   resetRigs();
   autotileModes.clear();
+  resetAssetGroups();
 }
 
 /** The rng handed to a painter is derived from the sprite's own seed, so art is reproducible. */

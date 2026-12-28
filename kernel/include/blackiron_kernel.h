@@ -115,7 +115,12 @@ BlackironRenderer *blackiron_render_new_metal_layer(void *layer, uint32_t width,
 void blackiron_render_free(BlackironRenderer *r);
 void blackiron_render_resize(BlackironRenderer *r, uint32_t width, uint32_t height);
 void blackiron_render_upload_texture(BlackironRenderer *r, uint32_t slot, uint32_t width, uint32_t height, const uint8_t *rgba);
-// Draw the kernel's frame (10 floats per vertex, the command words and the post array);
+// One map of an atlas sheet. format: 0 RGBA8 (level 0; the other levels are made from it), 1 BC7, 2 ETC2 RGBA8 (all levels).
+int32_t blackiron_render_upload_sheet(BlackironRenderer *r, uint32_t sheet, int32_t normals, uint32_t format, uint32_t width, uint32_t height, uint32_t levels, const uint8_t *bytes, uint32_t len);
+void blackiron_render_drop_sheet(BlackironRenderer *r, uint32_t sheet);
+// Compressed forms the GPU samples: 1 BC7, 2 ETC2, 3 both.
+uint32_t blackiron_render_texture_formats(const BlackironRenderer *r);
+// Draw the kernel's frame (12 floats per vertex, the command words and the post array);
 // with `capture` the presented image is read back for blackiron_render_capture_*.
 const char *blackiron_physics3d_json(const uint8_t *input, uint32_t len);
 uint64_t blackiron_render_mesh_resource(const BlackironRenderer *r, uint32_t index);

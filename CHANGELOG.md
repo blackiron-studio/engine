@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.34.0 — Art by level, two players and rollback (2026-12-28)
+
+Removes the limit that all 2D art had to fit one texture, and fills the gaps that stood in the way of a two-player game with large painted art.
+
+**New**
+
+- Several texture sheets: art that does not fit one 4096 × 4096 texture goes on to the next, up to 64. Games need no change, and those that fit one sheet keep exactly the layout they had.
+- Loading groups: define a level's art inside `assetGroup("harbour", …)` and load it with `app.useArt("harbour")`. The old level's art leaves memory first. Builds pack each group into files of its own ([docs/HD-ART.md](docs/HD-ART.md)).
+- `"render": { "compress": true }` ships smooth art as BC7 or ETC2, a quarter of the texture memory. `"mipmaps": true` keeps smooth art clean when it is drawn small. Pixel art stays exact under both.
+- Controllers by number: `Gamepad1A` and `Gamepad2A` next to the plain `GamepadA`, `playerActions` to bind a set of actions per player, `input.lastPad` for joining, and one stick per controller in the browser ([docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)).
+- Rollback play: `RollbackSession` with input delay, prediction, correction, levelling of the two clocks and desync checks, and `Match` with `MatchRooms` for a relay server with room codes, reconnection and rematches. `blackiron relay` runs one.
+- `Skin2D` and `ctx.mesh` take a `material`: hit flash, dissolve, outline and silhouette on bent art.
+
+**Fixed**
+
+- Light on sprites with normal maps was wrong when the sprite was mirrored, turned or bent: a fighter facing left was lit from the wrong side.
+- The controls menu could not capture controller buttons in the browser.
+- An iPhone with two controllers let go of everything held when either was switched off, and two controllers released each other's buttons.
+- Android games lost their normal maps on returning from the background.
+- Canvas 2D drew sprite pools and node batches from the wrong place in the atlas.
+- App icons picked from high-resolution art were cut from a corner of it.
+- After a lost WebGL context the renderer freed objects of the old one, with warnings.
+
+**Changes to check when upgrading**
+
+- Lit games whose art makes up for the mirrored light, by flipping the light or painting two versions, should stop doing so.
+- `Atlas` has `sheets`; `atlas.data` and `atlas.normals` are those of the first. A region's `u0` and `u1` pass 1 on later sheets: their whole part is the sheet. Shaders and tools that read them must take it off.
+- `defineSprite` art over the limit no longer throws when it can go on another sheet. `bakeAtlas({ maxSheets: 1 })` keeps the old error.
+- Scenes that override `onKey` now hear controller buttons in the browser as well, as they did natively.
+- Kernel stream version 6: rebuild native hosts together with the game.
+
 ## 0.33.0 — Hardening, local shadows, a sound mixer and rebuilt examples (2026-12-22)
 
 A full review of the engine: about 95 defects fixed, nearly all with a test that failed first (`tests/audit-*.test.ts`), then the largest gaps it found.

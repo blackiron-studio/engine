@@ -3,6 +3,7 @@
 // used, and hints seen once stay seen through the settings store.
 
 import type { App } from "../app/app.ts";
+import { splitPadCode } from "../input/pads.ts";
 import type { DrawContext } from "../scene/draw.ts";
 import { Node2D } from "../scene/node.ts";
 import { wrapText } from "../scene/text.ts";
@@ -40,8 +41,9 @@ const PAD_NAMES: Record<string, string> = {
   GamepadRightStickUp: "Right stick ↑", GamepadRightStickDown: "Right stick ↓", GamepadRightStickLeft: "Right stick ←", GamepadRightStickRight: "Right stick →",
 };
 
-/** A readable name for a key or button code. */
-export function keyName(code: string): string {
+/** A readable name for a key or button code; a numbered controller's button goes by the button alone. */
+export function keyName(raw: string): string {
+  const code = splitPadCode(raw)?.code ?? raw;
   if (PAD_NAMES[code]) return PAD_NAMES[code];
   if (KEY_NAMES[code]) return KEY_NAMES[code];
   if (code.startsWith("Key")) return code.slice(3);

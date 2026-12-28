@@ -45,6 +45,59 @@ defineSprite("ui.coin", { w: 24, h: 24, density: 3 }, (p) => {
 - Built-ins `__ring` and `__disc` are now smooth and round at any size; `__blob` and
   `__cone` sample smoothly.
 
+### Several texture sheets, and art by level
+
+Art that does not fit one 4096 × 4096 texture goes on to further sheets by itself; nothing in a
+game changes. A single picture must still fit one. What stays loaded all the time still takes
+memory all the time, though: 64 MB a full sheet, twice that with normal maps. Put the art of a
+level, or of one fighter, in a group, and load it when it is needed:
+
+```ts
+import { assetGroup, defineImageSprite } from "@blackiron-studio/engine/art";
+
+assetGroup("harbour", () => {
+  defineImageSprite("harbour.back", "assets/harbour.png", { smooth: true });
+  defineHarbourProps();
+});
+
+app.scenes.change(new LoadingScene());        // first leave the scene that shows the old art
+await app.useArt("harbour", "fighter-ada");   // exactly these: the others are let go first
+app.scenes.change(new Harbour());
+```
+
+- `app.loadArt(...groups)` adds, `app.unloadArt(...groups)` lets go, `app.useArt(...groups)` does
+  both. `app.loadedArt` lists what is there. A sprite whose group is not loaded draws the magenta
+  placeholder and says which group it is missing.
+- A build paints and packs every group ahead of time into files of its own, fetched when asked
+  for. Definitions run at start as before, so animations and hitboxes are known at once.
+- The function given to `assetGroup` must not be `async`: import modules first, then define.
+- `blackiron atlas` lists every sheet and group with the memory it takes.
+
+### Smaller in memory, cleaner when shrunk
+
+Two switches in `blackiron.json`, both for `smooth` art only; pixel art stays exact.
+
+```json
+{ "render": { "compress": true, "mipmaps": true } }
+```
+
+- `compress` ships smooth sheets as BC7 and ETC2 blocks, and each player's GPU gets the one it
+  reads: a quarter of the memory. The loss is small and shows most in smooth gradients. Where a
+  GPU reads neither, the game still runs, on plain textures. Builds only; `dev` and a
+  `--single-file` export, which paint their art at start, show it plain.
+  A web download can grow, as blocks pack less well than flat colour does. A native build holds
+  both forms.
+- `mipmaps` keeps smaller copies of smooth sheets, so art painted at 4K neither shimmers nor breaks
+  up when it is drawn small. It takes a third more memory, so together the two take a third of
+  plain art. The copies go down to an eighth of the size.
+
+### Light on turned and bent sprites
+
+Normal maps follow the sprite: mirrored with `flipX`, turned, or bent by a `Skin2D`, the side
+toward the light is the bright one. `Skin2D` takes a `material` like a `Sprite` does, so a bent
+painting can flash when hit (`{ kind: "flash", p0: 1 }`), dissolve, or carry an outline. An outline
+needs a clear border in the art. The Canvas 2D fallback shows the flash only.
+
 ### Art direction that reads as professional
 
 - Draw silhouettes first, then three values of light: a gradient body, a darker occlusion

@@ -243,4 +243,6 @@ Exporting with the `mock` provider prints a warning.
 - Android networking is compiled from the same Rust code as desktop but was not built or
   run on a device for this release.
 - UDP, WebRTC and peer-to-peer. One reliable ordered stream per connection.
-- Lockstep or rollback netcode. The helpers suit server-authoritative games.
+
+
+Rollback play, listed here until 0.33, came with 0.34: see [MULTIPLAYER.md](MULTIPLAYER.md).

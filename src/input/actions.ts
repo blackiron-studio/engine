@@ -1,6 +1,8 @@
 // Named actions bound to key codes. Games ask "is jump down?" and never see raw keys,
 // so touch buttons and gamepads can drive the same actions later.
 
+import { splitPadCode } from "./pads.ts";
+
 export type Binding = string | string[];
 
 export interface ActionEvent {
@@ -12,6 +14,8 @@ export class ActionMap {
   private readonly bindings = new Map<string, string[]>();
   /** What the player last pressed with; menus and hints show matching glyphs. */
   lastDevice: "keyboard" | "gamepad" | "touch" = "keyboard";
+  /** The controller that last pressed something, from 1; 0 before any did. For "press a button to join". */
+  lastPad = 0;
   private readonly byCode = new Map<string, string[]>();
   private readonly codesDown = new Set<string>();
   private readonly down = new Map<string, number>();
@@ -101,27 +105,46 @@ export class ActionMap {
     return { x, y };
   }
 
-  /** Feed a raw key code going down; returns true if it maps to an action. */
+  /**
+   * Feed a raw key code going down; returns true if it maps to an action. A numbered controller's
+   * code, like "Gamepad2A", holds the plain "GamepadA" down as well.
+   */
   keyDown(code: string): boolean {
-    if (this.codesDown.has(code)) return this.byCode.has(code);
-    this.codesDown.add(code);
+    const pad = splitPadCode(code);
+    if (this.codesDown.has(code)) return this.byCode.has(code) || (!!pad && this.byCode.has(pad.code));
+    const codes = pad && !this.codesDown.has(pad.code) ? [pad.code, code] : [code];
+    for (const c of codes) this.codesDown.add(c);
     this.lastDevice = code.startsWith("Gamepad") ? "gamepad" : "keyboard";
-    const acts = this.byCode.get(code);
-    if (!acts) return false;
-    this.source = {};
-    try { for (const a of acts) this.press(a); }
-    finally { this.source = null; }
-    return true;
+    if (pad) this.lastPad = pad.pad;
+    return this.edge(codes, true);
   }
 
   keyUp(code: string): boolean {
-    if (!this.codesDown.delete(code)) return this.byCode.has(code);
-    const acts = this.byCode.get(code);
-    if (!acts) return false;
+    const pad = splitPadCode(code);
+    if (!this.codesDown.delete(code)) return this.byCode.has(code) || (!!pad && this.byCode.has(pad.code));
+    const codes = [code];
+    // The plain code stays down while another controller holds the same button.
+    if (pad && ![...this.codesDown].some((c) => splitPadCode(c)?.code === pad.code) && this.codesDown.delete(pad.code)) codes.push(pad.code);
+    return this.edge(codes, false);
+  }
+
+  /** Whether a raw key code is held. */
+  codeDown(code: string): boolean {
+    return this.codesDown.has(code);
+  }
+
+  /** One physical edge, for every action its codes are bound to. */
+  private edge(codes: string[], down: boolean): boolean {
+    let bound = false;
     this.source = {};
-    try { for (const a of acts) this.release(a); }
-    finally { this.source = null; }
-    return true;
+    try {
+      for (const code of codes) for (const a of this.byCode.get(code) ?? []) {
+        bound = true;
+        if (down) this.press(a);
+        else this.release(a);
+      }
+    } finally { this.source = null; }
+    return bound;
   }
 
   /** Press an action directly (touch controls, tests). Reference counted per source. */

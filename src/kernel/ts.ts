@@ -521,7 +521,7 @@ export class TsKernel implements Kernel {
   }
 
   /** Textured triangles (x, y, u, v per vertex) through the current transform; each becomes a degenerate quad. */
-  private mesh(at: number, n: number, tint: number, alpha: number, flags: number): void {
+  private mesh(at: number, n: number, tint: number, alpha: number, flags: number, p0: number, p1: number): void {
     const s = this.stream;
     const m = this.m;
     const r = ((tint >> 16) & 255) / 255;
@@ -544,7 +544,7 @@ export class TsKernel implements Kernel {
       pts[7] = pts[5];
       pts[14] = pts[12];
       pts[15] = pts[13];
-      this.pushPoints(pts, 0, 0, r, g, b, alpha, mode, slot);
+      this.pushPoints(pts, 0, 0, r, g, b, alpha, mode, slot, p0, p1);
     }
   }
 
@@ -655,8 +655,8 @@ export class TsKernel implements Kernel {
           break;
         case OP.MESH: {
           const n = s[i + 1];
-          this.mesh(i + 5, n, s[i + 2], s[i + 3], s[i + 4]);
-          i += 5 + n * 4;
+          this.mesh(i + 7, n, s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6]);
+          i += 7 + n * 4;
           break;
         }
         case OP.RECT:

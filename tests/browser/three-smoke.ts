@@ -1,6 +1,7 @@
 import { contentSmoke } from "./content-smoke.ts";
 import { paletteSmoke } from "./palette-smoke.ts";
 import { graphicsSmoke } from "./graphics-smoke.ts";
+import { sheetsSmoke } from "./sheets-smoke.ts";
 import { bakeAtlas } from "../../src/art/atlas.ts";
 import { WebGL2Renderer } from "../../src/render/webgl2.ts";
 import { defaultPost } from "../../src/render/types.ts";
@@ -25,6 +26,7 @@ window.onerror = (event) => {
 async function run(): Promise<void> {
   try {
     const graphics = await graphicsSmoke();
+    const sheets = await sheetsSmoke();
     const canvas = document.querySelector("canvas")!;
     const renderer = new WebGL2Renderer(canvas, 800, 600, { scale: 1 });
     renderer.resize(800, 600, 1);
@@ -610,6 +612,7 @@ async function run(): Promise<void> {
       artPixels,
       responses, indirect, reflected, taaRevealError, stability, optics,
       graphics,
+      sheets,
       palette,
       content,
       crowd,

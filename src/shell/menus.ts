@@ -5,6 +5,7 @@
 import type { App } from "../app/app.ts";
 import { measureText as measurePixel } from "../art/font.ts";
 import type { DrawContext } from "../scene/draw.ts";
+import { padCode, splitPadCode } from "../input/pads.ts";
 import { Anchor, Column, FocusGroup, layoutBox } from "../scene/layout.ts";
 import { Node2D } from "../scene/node.ts";
 import { Scene } from "../scene/scene.ts";
@@ -532,8 +533,11 @@ export class ControlsScene extends MenuScene {
     if (!down) return false;
     if (code !== "Escape") {
       const isPad = code.startsWith("Gamepad");
-      const keep = this.settings.bindingsOf(c.action).filter((k) => k.startsWith("Gamepad") !== isPad);
-      this.settings.rebind(c.action, [code, ...keep]);
+      const codes = this.settings.bindingsOf(c.action);
+      const keep = codes.filter((k) => k.startsWith("Gamepad") !== isPad);
+      // An action tied to one player's controller stays with it, whichever one is in hand here.
+      const own = isPad ? codes.map(splitPadCode).find((p) => p) : null;
+      this.settings.rebind(c.action, [own ? padCode(own.pad, code) : code, ...keep]);
     }
     c.button.text = this.text(c.action);
     this.capturing = null;

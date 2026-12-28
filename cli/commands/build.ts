@@ -4,10 +4,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { atlasManifest, bakeAtlas } from "../../src/art/atlas.ts";
-import { filterAtlasRows } from "../../src/art/prebaked.ts";
-import { resolveAssets } from "../../src/art/images.ts";
-import { HeadlessPlatform } from "../../src/platform/headless.ts";
+import { atlasFiles, bakeProjectArt, describeAtlas } from "../art.ts";
 import type { Args } from "../args.ts";
 import { bundle, gzipSize, kb } from "../bundle.ts";
 import { type PrebakedRef, writeEntry } from "../entry.ts";
@@ -28,21 +25,23 @@ export interface BuildOutput {
 async function prebakeWebAtlas(project: Project, dist: string): Promise<PrebakedRef | null> {
   if (!project.artPath) return null;
   const t = performance.now();
-  await import(project.artPath);
-  const atlas = bakeAtlas({ images: await resolveAssets(new HeadlessPlatform({ root: project.root })) });
-  const data = Bun.gzipSync(filterAtlasRows(atlas.data, atlas.width), { level: 9 });
-  const normals = atlas.normals ? Bun.gzipSync(filterAtlasRows(atlas.normals, atlas.width), { level: 9 }) : null;
-  const manifest = atlasManifest(atlas);
-  const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(manifest)).update(data);
-  if (normals) hash.update(normals);
-  const id = hash.digest("hex");
-  const base = "atlas-" + id;
-  await Bun.write(resolve(dist, "assets", base + ".pack"), data);
-  if (normals) await Bun.write(resolve(dist, "assets", base + "_n.pack"), normals);
-  await Bun.write(resolve(dist, "assets", base + ".json"), JSON.stringify({ id, ...manifest }));
-  console.log(
-    `  prebaked ${atlas.all().filter((x) => !x.name.startsWith("__")).length} sprites into ${atlas.width}x${atlas.height} (${kb(data.length + (normals?.length ?? 0))}) in ${(performance.now() - t).toFixed(0)} ms`,
-  );
+  const [main, ...groups] = await bakeProjectArt(project);
+  const write = async (built: typeof main, more: Partial<typeof main.manifest>): Promise<{ base: string; id: string }> => {
+    // Name the files after what is in them, so a cached page never meets art of another build.
+    const STEM = "atlas-@";
+    const { manifest, files } = await atlasFiles(project, built, STEM, "web");
+    const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify({ ...manifest, ...more }));
+    for (const f of files) hash.update(f.data);
+    const id = hash.digest("hex"), base = "atlas-" + id;
+    for (const f of files) await Bun.write(resolve(dist, "assets", f.name.replace(STEM, base)), f.data);
+    await Bun.write(resolve(dist, "assets", base + ".json"), JSON.stringify({ id, ...manifest, ...more }).replaceAll(STEM, base));
+    console.log(`  prebaked ${describeAtlas(built)} (${kb(files.reduce((n, f) => n + f.data.length, 0))})`);
+    return { base, id };
+  };
+  const names: Record<string, string> = {};
+  for (const g of groups) names[g.group] = `${(await write(g, {})).base}.json`;
+  const { base, id } = await write(main, groups.length ? { groups: names } : {});
+  console.log(`  art ready in ${(performance.now() - t).toFixed(0)} ms`);
   return { base: "./assets/" + base, id };
 }
 
@@ -133,22 +132,16 @@ export async function buildNative(
     });
     await Bun.write(resolve(dir, "game.js"), r.js);
     if (project.artPath) {
-      await import(project.artPath);
       // Imported sheets under assets/ join the prebaked atlas, read from disk the way the page would fetch them.
-      const images = await resolveAssets(
-        new HeadlessPlatform({ root: project.root }),
-      );
-      const atlas = bakeAtlas({ images });
-      await Bun.write(resolve(dir, "atlas.bin"), atlas.data);
-      if (atlas.normals)
-        await Bun.write(resolve(dir, "atlas_n.bin"), atlas.normals);
-      await Bun.write(
-        resolve(dir, "atlas.json"),
-        JSON.stringify(atlasManifest(atlas)),
-      );
-      console.log(
-        `  baked ${atlas.all().filter((x) => !x.name.startsWith("__")).length} sprites into ${atlas.width}x${atlas.height}`,
-      );
+      const [main, ...groups] = await bakeProjectArt(project);
+      const named = Object.fromEntries(groups.map((g) => [g.group, `atlas-${g.group}.json`]));
+      for (const built of [main, ...groups]) {
+        const stem = built.group ? `atlas-${built.group}` : "atlas";
+        const { manifest, files } = await atlasFiles(project, built, stem, "native");
+        for (const f of files) await Bun.write(resolve(dir, f.name), f.data);
+        await Bun.write(resolve(dir, `${stem}.json`), JSON.stringify(built === main && groups.length ? { ...manifest, groups: named } : manifest));
+        console.log(`  baked ${describeAtlas(built)}`);
+      }
     }
     await bundleFonts(project, dir);
     await copyAssets(project, resolve(dir, "assets"));

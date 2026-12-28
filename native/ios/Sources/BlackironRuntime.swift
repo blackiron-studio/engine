@@ -22,6 +22,9 @@ func blackironLog(_ message: String) {
     func loadImage(_ path: String) -> JSValue
     func decodeImage(_ bytes: JSValue) -> JSValue
     func uploadTexture(_ slot: Int, _ width: Int, _ height: Int, _ rgba: JSValue)
+    func uploadSheet(_ sheet: Int, _ normals: Int, _ format: String, _ width: Int, _ height: Int, _ levels: Int, _ bytes: JSValue)
+    func dropSheet(_ sheet: Int)
+    func textureFormats() -> String
     func submit3D(_ packet: String)
     func physics3D(_ command: String) -> String
     func rendererDiagnostics() -> JSValue
@@ -203,6 +206,22 @@ func blackironLog(_ message: String) {
     func uploadTexture(_ slot: Int, _ width: Int, _ height: Int, _ rgba: JSValue) {
         guard let (ptr, len) = BlackironHost.typedArrayBytes(rgba, in: context), len >= width * height * 4 else { return }
         renderer.uploadTexture(slot: slot, width: width, height: height, bytes: ptr)
+    }
+
+    func uploadSheet(_ sheet: Int, _ normals: Int, _ format: String, _ width: Int, _ height: Int, _ levels: Int, _ bytes: JSValue) {
+        guard sheet >= 0, width > 0, height > 0, let (ptr, len) = BlackironHost.typedArrayBytes(bytes, in: context) else { return }
+        let code: UInt32 = format == "bc7" ? 1 : format == "etc2" ? 2 : 0
+        if !renderer.uploadSheet(sheet, normals: normals != 0, format: code, width: width, height: height, levels: max(1, levels), bytes: ptr, length: len) {
+            NSLog("[blackiron] texture sheet %d was refused", sheet)
+        }
+    }
+
+    func dropSheet(_ sheet: Int) {
+        if sheet >= 0 { renderer.dropSheet(sheet) }
+    }
+
+    func textureFormats() -> String {
+        renderer.textureFormats
     }
 
     func rendererDiagnostics() -> JSValue {

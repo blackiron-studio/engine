@@ -7,6 +7,8 @@ import type { RenderFrame3D } from "../three/scene.ts";
 // engine portable: everything above it is unchanged between the browser and a phone.
 
 import type { Atlas } from "../art/atlas.ts";
+import { type AtlasSheet, MIP_LEVELS, sheetPixels } from "../art/sheets.ts";
+import { type TextureFormat, TEXTURE_FORMATS } from "../art/texture-codec.ts";
 import type { NativeAudioHost } from "../audio/native.ts";
 import type { Rect } from "../core/math.ts";
 import { type Kernel, type ProjectionMatrix, STAT } from "../kernel/protocol.ts";
@@ -25,6 +27,7 @@ import {
   type RendererOptions,
   type RenderStats,
   type SpriteDraw,
+  type SpriteMaterial,
   type TextDraw,
   type TextSize,
 } from "./types.ts";
@@ -35,6 +38,25 @@ export const PASS_ID: Record<Pass, number> = { world: 0, light: 1, overlay: 2, s
 /** Texture slots the host keeps. */
 export const TEX = { ATLAS: 0, GLYPHS: 1, LUT: 2, NORMALS: 3 } as const;
 export const FLOATS_PER_VERT = 12;
+
+const bytesOf = (a: Uint8ClampedArray): Uint8Array => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+
+function joined(levels: Uint8Array[]): Uint8Array {
+  if (levels.length === 1) return levels[0];
+  const out = new Uint8Array(levels.reduce((n, l) => n + l.length, 0));
+  let at = 0;
+  for (const l of levels) {
+    out.set(l, at);
+    at += l.length;
+  }
+  return out;
+}
+
+/** Compressed texture forms a native host's GPU samples. */
+export function nativeTextureFormats(host: Pick<BlackironHostApi, "textureFormats">): TextureFormat[] {
+  const names = (host.textureFormats?.() ?? "").split(",");
+  return TEXTURE_FORMATS.filter((f) => names.includes(f));
+}
 /** Layout of the post Float32Array. */
 export const POST = {
   BLOOM: 0, THRESHOLD: 1, PASSES: 2, VIGNETTE: 3, TINT_R: 4, TINT_G: 5, TINT_B: 6, TINT_AMOUNT: 7,
@@ -74,6 +96,14 @@ export interface BlackironHostApi {
   decodeImage?(bytes: Uint8Array): { width: number; height: number; data: Uint8Array } | null;
   loadImage?(path: string): { width: number; height: number; data: Uint8Array } | null;
   uploadTexture(slot: number, width: number, height: number, rgba: Uint8Array): void;
+  /**
+   * One map of an atlas sheet. A compressed `format` brings every mip level, one after the other;
+   * "rgba8" brings the first and the host makes the rest. Hosts without it draw one sheet.
+   */
+  uploadSheet?(sheet: number, normals: number, format: string, width: number, height: number, levels: number, bytes: Uint8Array): void;
+  dropSheet?(sheet: number): void;
+  /** Compressed forms the GPU samples, comma separated: "bc7", "etc2". */
+  textureFormats?(): string;
   /** Present the frame the kernel just produced: `vertexCount` vertices and `commandCount` command words. */
   submit(post: Float32Array, vertexCount: number, commandCount: number): void;
   meshProtocol?(): number;
@@ -346,9 +376,40 @@ export class NativeRenderer implements Renderer {
       const sh = atlas.region("shadow");
       this.kernel.setShadow(sh.w, sh.h, sh.ox, sh.oy, sh.u0, sh.v0, sh.u1, sh.v1);
     }
-    this.host.uploadTexture(TEX.ATLAS, atlas.width, atlas.height, new Uint8Array(atlas.data.buffer, atlas.data.byteOffset, atlas.data.byteLength));
-    if (atlas.normals) this.host.uploadTexture(TEX.NORMALS, atlas.width, atlas.height, new Uint8Array(atlas.normals.buffer, atlas.normals.byteOffset, atlas.normals.byteLength));
+    for (const index of this.sheets) this.host.dropSheet?.(index);
+    this.sheets.clear();
+    for (const sheet of atlas.sheets) if (sheet) this.uploadSheet(sheet);
   }
+
+  uploadSheet(sheet: AtlasSheet): void {
+    const host = this.host;
+    if (!host.uploadSheet) {
+      // A host from before 0.34 has room for one plain sheet.
+      if (sheet.index > 0) throw new Error("This native host draws a single texture sheet; rebuild it with this version of the engine");
+      const color = sheetPixels(sheet), normals = sheet.hasNormals ? sheetPixels(sheet, "normals") : null;
+      if (color) host.uploadTexture(TEX.ATLAS, sheet.width, sheet.height, bytesOf(color));
+      if (normals) host.uploadTexture(TEX.NORMALS, sheet.width, sheet.height, bytesOf(normals));
+      return;
+    }
+    if (this.sheets.has(sheet.index)) host.dropSheet?.(sheet.index);
+    this.sheets.add(sheet.index);
+    const levels = sheet.mips ? MIP_LEVELS : 1;
+    const packed = sheet.encoded && nativeTextureFormats(host).includes(sheet.encoded.format) ? sheet.encoded : null;
+    for (const kind of ["color", "normals"] as const) {
+      if (kind === "normals" && !sheet.hasNormals) continue;
+      const pixels = packed ? packed[kind] : sheetPixels(sheet, kind);
+      if (pixels) host.uploadSheet(sheet.index, kind === "normals" ? 1 : 0, packed ? packed.format : "rgba8", sheet.width, sheet.height, levels, Array.isArray(pixels) ? joined(pixels) : bytesOf(pixels));
+    }
+    // The host keeps a copy for when the system takes its surface away, so this one can go.
+    if (sheet.reload) sheet.data = sheet.normals = sheet.encoded = null;
+  }
+
+  dropSheet(index: number): void {
+    if (this.sheets.delete(index)) this.host.dropSheet?.(index);
+  }
+
+  /** Numbers of the sheets the host holds. */
+  private readonly sheets = new Set<number>();
 
   drawLight(d: LightDraw): void {
     this.writer.light(d.x, d.y, d.radius, d.color, d.intensity, d.falloff, d.height);
@@ -358,8 +419,8 @@ export class NativeRenderer implements Renderer {
     this.writer.quad(points, color, alpha, erase);
   }
 
-  drawMesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false): void {
-    this.writer.mesh(verts, count, tint, alpha, additive, smooth);
+  drawMesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false, material?: SpriteMaterial): void {
+    this.writer.mesh(verts, count, tint, alpha, additive, smooth, material);
   }
 
   blitScratch(): void {

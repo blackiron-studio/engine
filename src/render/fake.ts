@@ -3,6 +3,7 @@
 
 import type { RenderFrame3D } from "../three/scene.ts";
 import type { Atlas } from "../art/atlas.ts";
+import type { AtlasSheet } from "../art/sheets.ts";
 import { estimateText } from "./glyphs.ts";
 import {
   type FontSpec,
@@ -27,7 +28,7 @@ export type FakeOp =
   | { op: "sprite"; name: string; x: number; y: number; sx: number; sy: number; rot: number; alpha: number; tint: number; additive: boolean; smooth: boolean; material: SpriteMaterial | null; erase: boolean; pass: Pass; transform: Mat }
   | { op: "light"; x: number; y: number; radius: number; color: number; intensity: number; falloff: number; height: number; pass: Pass; transform: Mat }
   | { op: "quad"; points: number[]; color: number; alpha: number; erase: boolean; pass: Pass; transform: Mat }
-  | { op: "mesh"; count: number; tint: number; alpha: number; pass: Pass; transform: Mat }
+  | { op: "mesh"; count: number; tint: number; alpha: number; smooth: boolean; material: SpriteMaterial | null; pass: Pass; transform: Mat }
   | { op: "blit"; pass: Pass }
   | { op: "rect"; x: number; y: number; w: number; h: number; color: number; alpha: number; additive: boolean; pass: Pass; transform: Mat }
   | { op: "text"; text: string; x: number; y: number; font: FontSpec; color: number; align: string; pass: Pass; transform: Mat }
@@ -68,6 +69,19 @@ export class FakeRenderer implements Renderer {
 
   uploadAtlas(atlas: Atlas): void {
     this.atlas = atlas;
+    this.sheets.clear();
+    for (const s of atlas.sheets) if (s) this.sheets.add(s.index);
+  }
+
+  /** Numbers of the atlas sheets held. */
+  readonly sheets = new Set<number>();
+
+  uploadSheet(sheet: AtlasSheet): void {
+    this.sheets.add(sheet.index);
+  }
+
+  dropSheet(index: number): void {
+    this.sheets.delete(index);
   }
 
   begin(clearColor: number): void {
@@ -125,9 +139,9 @@ export class FakeRenderer implements Renderer {
     this.ops.push({ op: "quad", points: Array.from(points as number[]), color, alpha, erase, pass: this.pass, transform: [...this.m] as Mat });
   }
 
-  drawMesh(_verts: ArrayLike<number>, count: number, tint: number, alpha: number): void {
+  drawMesh(_verts: ArrayLike<number>, count: number, tint: number, alpha: number, _additive = false, smooth = false, material?: SpriteMaterial): void {
     this.stats.sprites += Math.floor(count / 3);
-    this.ops.push({ op: "mesh", count, tint, alpha, pass: this.pass, transform: [...this.m] as Mat });
+    this.ops.push({ op: "mesh", count, tint, alpha, smooth, material: material ?? null, pass: this.pass, transform: [...this.m] as Mat });
   }
 
   blitScratch(): void {

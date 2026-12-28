@@ -31,6 +31,21 @@ final class BlackironRenderer {
         blackiron_render_upload_texture(handle, UInt32(slot), UInt32(width), UInt32(height), bytes.assumingMemoryBound(to: UInt8.self))
     }
 
+    /// One map of an atlas sheet; `format` is 0 for RGBA, 1 for BC7, 2 for ETC2.
+    func uploadSheet(_ sheet: Int, normals: Bool, format: UInt32, width: Int, height: Int, levels: Int, bytes: UnsafeRawPointer, length: Int) -> Bool {
+        blackiron_render_upload_sheet(handle, UInt32(sheet), normals ? 1 : 0, format, UInt32(width), UInt32(height), UInt32(levels), bytes.assumingMemoryBound(to: UInt8.self), UInt32(length)) != 0
+    }
+
+    func dropSheet(_ sheet: Int) {
+        blackiron_render_drop_sheet(handle, UInt32(sheet))
+    }
+
+    /// Compressed texture forms the GPU samples, as the script names them.
+    var textureFormats: String {
+        let bits = blackiron_render_texture_formats(handle)
+        return [bits & 1 != 0 ? "bc7" : nil, bits & 2 != 0 ? "etc2" : nil].compactMap { $0 }.joined(separator: ",")
+    }
+
     func meshResources() -> [String: Double] {
         ["geometries": Double(blackiron_render_mesh_resource(handle, 0)), "textures": Double(blackiron_render_mesh_resource(handle, 1)), "meshBytes": Double(blackiron_render_mesh_resource(handle, 2))]
     }

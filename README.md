@@ -1,5 +1,7 @@
 # Blackiron Engine
 
+**0.34.0** spreads 2D art over several texture sheets, [loads it by level and compresses it](docs/HD-ART.md#several-texture-sheets-and-art-by-level), lights mirrored and bent sprites correctly, gives each controller its own player and adds [rollback play online](docs/MULTIPLAYER.md). See the [changelog](CHANGELOG.md).
+
 **0.33.0** fixes about 95 defects and adds shadowed local lights, cascaded sun shadows, a [sound mixer](docs/AUDIO.md), [render interpolation](docs/INTERPOLATION.md) and eight rebuilt examples. See the [changelog](CHANGELOG.md).
 
 **0.32.4** adds [art direction controls](docs/ART-DIRECTION.md) for WebGL2 and native wgpu. Tune lighting, colour, outlines, contact shadows and fog independently. Build the offline Tidekeep comparison with `bun scripts/export-art-lab.ts Art-Lab.html`.
@@ -504,7 +506,7 @@ it; `new Rig2D("knight-rig")` stands it up; `play("walk")`, `layer("upper", "swi
 `aim("head", x, y)`, `face(dx)` and `onEvent` drive it with the engine's procedural clips
 (idle, walk, run, swing, thrust, hurt, fall, cast, carry) or keyframed clips from JSON.
 `Skin2D` cuts a single sprite into a weighted mesh that bones bend, on its own or following a
-rig. `examples/knight` (Vigil) shows the sheet and the rig side by side in its Animation lab; Wisp Hollow's hero is the rig.
+rig, with the same materials (flash, outline) as a sprite. `examples/knight` (Vigil) shows the sheet and the rig side by side in its Animation lab; Wisp Hollow's hero is the rig.
 
 ## Lights, shadows and materials
 

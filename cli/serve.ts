@@ -162,8 +162,11 @@ export async function serve(entries: ServeEntry[], opts: ServeOptions): Promise<
       }
       if (sub === "/dev/atlas.png") {
         if (project.artPath) await import(project.artPath);
-        const atlas = bakeAtlas();
-        return new Response(encodePNG(atlas.width, atlas.height, atlas.data), { headers: { "content-type": MIME[".png"] } });
+        // ?group=name shows a loading group, ?sheet=1 a further sheet.
+        const atlas = bakeAtlas({ group: url.searchParams.get("group") ?? undefined, mipmaps: project.config.render?.mipmaps, compress: project.config.render?.compress });
+        const sheet = atlas.sheets[Number(url.searchParams.get("sheet") ?? 0)];
+        if (!sheet?.data) return new Response("No such sheet", { status: 404 });
+        return new Response(encodePNG(sheet.width, sheet.height, sheet.data), { headers: { "content-type": MIME[".png"] } });
       }
       if (req.method === "POST" && sub === "/dev/screenshot") {
         // Browsers name the page a POST comes from; any site the developer visits could send one.

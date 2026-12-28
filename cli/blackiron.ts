@@ -22,6 +22,7 @@ blackiron <command> [options]
                                             Dev server with rebuild on change; --server runs the game's own server beside it
   services    [--port 4250] [--data file.json] [--apple-audience bundle.id] [--google-audience client-id]
                                             Run the reference player service (guest sign-in, cloud saves, account linking)
+  relay       [--port 4260] [--players 2]   Run the match relay for online play (docs/MULTIPLAYER.md)
   gallery     [dirs...] [--port 4200]       Serve the demo and every starter behind one menu
   build       [--report] [--target native]  Bundle into dist/ (native: one script + prebaked atlas)
   export web  [--single-file] [--out path]  Web build; single-file inlines JS into HTML
@@ -85,6 +86,8 @@ async function main(): Promise<void> {
       return (await import("./commands/atlas.ts")).atlas(args);
     case "art":
       return (await import("./commands/art.ts")).art(args);
+    case "relay":
+      return (await import("./commands/relay.ts")).relay(args);
     case "services":
       return (await import("./commands/services.ts")).services(args);
     case "new":

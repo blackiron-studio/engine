@@ -2,7 +2,7 @@
 // turn sprite, rect, glyph, batch and particle calls into stream words.
 
 import type { Mat, SpriteDraw, SpriteMaterial } from "../render/types.ts";
-import { BLEND, type Kernel, MATERIAL, OP, type ProjectionMatrix, SLOT, drawFlags } from "./protocol.ts";
+import { BLEND, type Kernel, MATERIAL, OP, OP_WORDS, type ProjectionMatrix, SLOT, drawFlags } from "./protocol.ts";
 
 const MATERIAL_CODE: Record<SpriteMaterial["kind"], number> = { none: MATERIAL.NONE, flash: MATERIAL.FLASH, dissolve: MATERIAL.DISSOLVE, outline: MATERIAL.OUTLINE, silhouette: MATERIAL.SILHOUETTE };
 
@@ -146,16 +146,18 @@ export class StreamWriter {
   }
 
   /** Textured triangles: `count` vertices of (x, y, u, v) from `verts`, in the current space. */
-  mesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false): void {
+  mesh(verts: ArrayLike<number>, count: number, tint: number, alpha: number, additive = false, smooth = false, material?: SpriteMaterial | null): void {
     const n = count - (count % 3);
-    const s = this.room(5 + n * 4);
+    const s = this.room(OP_WORDS[OP.MESH] + n * 4);
     if (!s || n < 3) return;
     let i = this.length;
     s[i++] = OP.MESH;
     s[i++] = n;
     s[i++] = tint & 0xffffff;
     s[i++] = alpha;
-    s[i++] = plainFlags(additive, smooth);
+    s[i++] = spriteFlags({ additive, smooth, material });
+    s[i++] = material?.p0 ?? 0;
+    s[i++] = material?.p1 ?? 0;
     for (let k = 0; k < n * 4; k++) s[i++] = verts[k];
     this.length = i;
   }

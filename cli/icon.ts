@@ -1,6 +1,8 @@
 // Native app icons share an opaque compositor. Dedicated PNG files are resized smoothly;
 // atlas sprites keep whole-pixel enlargement and can shrink to fit the icon.
 
+import type { AtlasManifest } from "../src/art/atlas.ts";
+import { decodeTexture } from "../src/art/texture-codec.ts";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { decodePNG } from "./png.ts";
@@ -43,7 +45,7 @@ export async function renderIcon(project: Project, nativeDir: string, size: numb
       if (ios.icon) throw Error(`App icon sprite "${ios.icon}" is missing.`);
       return { rgba, sprite: null };
     }
-    const manifest = JSON.parse(await Bun.file(manifestFile).text()) as { width: number; height: number; sprites: Record<string, { x: number; y: number; w: number; h: number }> };
+    const manifest = JSON.parse(await Bun.file(manifestFile).text()) as Pick<AtlasManifest, "width" | "height" | "sprites" | "sheets">;
     const names = Object.keys(manifest.sprites).filter((n) => !n.startsWith("__"));
     const largest = [...names].sort((a, b) => manifest.sprites[b].w * manifest.sprites[b].h - manifest.sprites[a].w * manifest.sprites[a].h)[0];
     pick = ios.icon ?? ["icon", "hero", "hero.idle", "hero.idle.0", "player"].find((n) => manifest.sprites[n]) ?? largest ?? null;
@@ -52,11 +54,16 @@ export async function renderIcon(project: Project, nativeDir: string, size: numb
       if (ios.icon) throw Error(`App icon sprite "${ios.icon}" is missing.`);
       return { rgba, sprite: null };
     }
-    r = rect;
-    width = manifest.width;
-    data = new Uint8Array(await Bun.file(join(nativeDir, "atlas.bin")).arrayBuffer());
-    if (!Number.isInteger(width) || width < 1 || data.length !== width * manifest.height * 4 ||
-        r.x < 0 || r.y < 0 || r.x + r.w > width || r.y + r.h > manifest.height)
+    const d = rect.density ?? 1;
+    // Texels, not logical units: an icon wants all the detail the sprite has.
+    r = d === 1 ? rect : { x: rect.x, y: rect.y, w: Math.round(rect.w * d), h: Math.round(rect.h * d) };
+    const sheet = manifest.sheets?.[rect.sheet ?? 0] ?? { width: manifest.width, height: manifest.height, color: { raw: "atlas.bin" } };
+    width = sheet.width;
+    const packed = !sheet.color.raw && sheet.color.bc7;
+    data = new Uint8Array(await Bun.file(join(nativeDir, packed || sheet.color.raw || "atlas.bin")).arrayBuffer());
+    if (packed) data = new Uint8Array(decodeTexture("bc7", data, sheet.width, sheet.height).buffer);
+    if (!Number.isInteger(width) || width < 1 || data.length !== width * sheet.height * 4 ||
+        r.x < 0 || r.y < 0 || r.x + r.w > width || r.y + r.h > sheet.height)
       throw Error("Invalid app icon atlas.");
   }
   if (![r.x, r.y, r.w, r.h].every(Number.isInteger) || r.w < 1 || r.h < 1)

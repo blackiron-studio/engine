@@ -121,6 +121,8 @@ export class SpritePool extends Node2D {
   private readonly opts: SpritePoolOptions;
   private readonly animations = new Map<string, { base: number; count: number }>();
   private frameRegions: Region[] = [];
+  /** The atlas state the frames were read from. */
+  private atlasVersion = -1;
   private pending: SpawnOptions[] = [];
   private dirtyLo = Number.POSITIVE_INFINITY;
   private dirtyHi = -1;
@@ -433,6 +435,10 @@ export class SpritePool extends Node2D {
   override render(ctx: DrawContext): void {
     if (!this.ensure()) return;
     const k = this.kernel as Kernel;
+    if (this.atlasVersion !== ctx.atlas.version) {
+      if (this.atlasVersion >= 0) this.uploadFrames();
+      this.atlasVersion = ctx.atlas.version;
+    }
     this.flush();
     if (ctx.renderer.drawNodes && ctx.kernel === k) {
       ctx.nodes(this.id, { tint: this.tint, additive: this.additive, smooth: this.smooth });
@@ -460,6 +466,15 @@ export class SpritePool extends Node2D {
         region.v0 = d[b + N.V0];
         region.u1 = d[b + N.U1];
         region.v1 = d[b + N.V1];
+        // Canvas 2D draws from texels, which follow from the texture coordinates.
+        const sheet = Math.max(0, Math.floor((region.u0 + region.u1) / 2));
+        const size = ctx.atlas.sheets?.[sheet];
+        if (size) {
+          region.sheet = sheet;
+          region.x = Math.round((region.u0 - sheet) * size.width);
+          region.y = Math.round(region.v0 * size.height);
+          region.density = region.w > 0 ? Math.round((region.u1 - region.u0) * size.width) / region.w : 1;
+        }
       }
       const tint = d[b + N.TINT];
       const opts = {

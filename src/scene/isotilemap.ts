@@ -72,6 +72,8 @@ export class IsoTileMap extends Node2D {
   private cellStart = new Int32Array(0);
   private cellCount = new Uint8Array(0);
   private dirty = true;
+  /** The atlas state the instances were built from. */
+  private atlasVersion = -1;
   private tintsDirty = false;
   /**
    * Sample tiles with linear filtering. Null (the default) follows the tiles: smooth when
@@ -279,6 +281,10 @@ export class IsoTileMap extends Node2D {
 
   override render(ctx: DrawContext): void {
     const k = ctx.kernel;
+    if (this.atlasVersion !== ctx.atlas.version) {
+      this.atlasVersion = ctx.atlas.version;
+      this.dirty = true;
+    }
     if (k && ctx.renderer.drawBatch3) {
       if (this.dirty || this.kernel !== k || this.batch < 0) {
         this.release();

@@ -5,6 +5,7 @@
 //! one frame per tick; the C ABI at the bottom is what Swift calls.
 
 mod mesh;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use wgpu::util::DeviceExt;
@@ -77,6 +78,66 @@ const CMD_DRAW: u32 = 3;
 const CMD_END: u32 = 4;
 const CMD_SCISSOR: u32 = 5;
 
+/// How a sheet's pixels are stored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SheetFormat {
+    Rgba8,
+    Bc7,
+    Etc2,
+}
+
+impl SheetFormat {
+    pub fn from_code(code: u32) -> Option<SheetFormat> {
+        match code {
+            0 => Some(SheetFormat::Rgba8),
+            1 => Some(SheetFormat::Bc7),
+            2 => Some(SheetFormat::Etc2),
+            _ => None,
+        }
+    }
+
+    fn wgpu(self) -> wgpu::TextureFormat {
+        match self {
+            SheetFormat::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+            SheetFormat::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
+            SheetFormat::Etc2 => wgpu::TextureFormat::Etc2Rgba8Unorm,
+        }
+    }
+
+    /// Bytes of one level: 4 per texel, or 16 per 4x4 block.
+    fn level_bytes(self, w: u32, h: u32) -> usize {
+        match self {
+            SheetFormat::Rgba8 => w as usize * h as usize * 4,
+            _ => w.div_ceil(4) as usize * h.div_ceil(4) as usize * 16,
+        }
+    }
+}
+
+/// One map of a texture sheet as the script hands it over. Compressed sheets bring all their
+/// `levels`, one after the other; plain ones bring the first and the rest are made here.
+#[derive(Clone)]
+pub struct SheetUpload {
+    pub sheet: u32,
+    pub normals: bool,
+    pub format: SheetFormat,
+    pub w: u32,
+    pub h: u32,
+    pub levels: u32,
+    pub bytes: Vec<u8>,
+}
+
+type Map = (wgpu::Texture, wgpu::TextureView);
+
+#[derive(Default)]
+struct Sheet {
+    color: Option<Map>,
+    normals: Option<Map>,
+    mips: bool,
+}
+
+/// Most sheets an atlas can have; the number travels in the integer part of u.
+const MAX_SHEETS: u32 = 64;
+
 pub struct Frame<'a> {
     pub vertices: &'a [f32],
     pub vertex_count: usize,
@@ -139,7 +200,13 @@ pub struct Renderer {
     max_quads: usize,
     uniforms: wgpu::Buffer,
     uniform_slot: u64,
+    /// Glyphs and LUT, by slot; slots 0 and 3 live in the first sheet.
     textures: [Option<(wgpu::Texture, wgpu::TextureView)>; 4],
+    /// The atlas sheets, by number.
+    sheets: BTreeMap<u32, Sheet>,
+    /// The frame's vertices with sheet numbers taken out, when there are several sheets.
+    split: Vec<f32>,
+    trilinear: wgpu::Sampler,
     blank: (wgpu::Texture, wgpu::TextureView),
     targets: Option<Targets>,
     pub frames: u64,
@@ -166,9 +233,10 @@ impl Renderer {
         let mesh_samples = if color_samples.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4 | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
             && depth_samples.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4) { 4 } else { 1 };
         log::info!("native 3D mesh MSAA: {}x", mesh_samples);
+        let compression = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_COMPRESSION_ETC2);
         let request = |limits: wgpu::Limits| {
             pollster::block_on(adapter.request_device(
-                &wgpu::DeviceDescriptor { label: Some("blackiron"), required_features: wgpu::Features::empty(), required_limits: limits, memory_hints: wgpu::MemoryHints::default() },
+                &wgpu::DeviceDescriptor { label: Some("blackiron"), required_features: compression, required_limits: limits, memory_hints: wgpu::MemoryHints::default() },
                 None,
             ))
         };
@@ -218,7 +286,7 @@ impl Renderer {
         };
         let sprite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sprite"),
-            entries: &[uniform_entry(0), texture_entry(1), texture_entry(2), texture_entry(3), sampler_entry(4), sampler_entry(5), texture_entry(6), texture_entry(7), texture_entry(8)],
+            entries: &[uniform_entry(0), texture_entry(1), texture_entry(2), texture_entry(3), sampler_entry(4), sampler_entry(5), texture_entry(6), texture_entry(7), texture_entry(8), texture_entry(9), sampler_entry(10)],
         });
         let mut quad_entries = vec![uniform_entry(0)];
         for i in 0..6 {
@@ -303,6 +371,14 @@ impl Renderer {
         };
         let nearest = sampler(wgpu::FilterMode::Nearest);
         let linear = sampler(wgpu::FilterMode::Linear);
+        let trilinear = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let index_quads = max_quads.max(64);
         let index_buffer = Self::make_indices(&device, index_quads);
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -345,6 +421,9 @@ impl Renderer {
             uniform_slot: 0,
             mesh: None,
             textures: [None, None, None, None],
+            sheets: BTreeMap::new(),
+            split: Vec::new(),
+            trilinear,
             blank,
             targets: None,
             frames: 0,
@@ -416,7 +495,93 @@ impl Renderer {
         if slot >= 4 || (w * h * 4) as usize > rgba.len() {
             return;
         }
-        self.textures[slot] = Some(Self::make_texture(&self.device, &self.queue, w, h, rgba));
+        let map = Self::make_texture(&self.device, &self.queue, w, h, rgba);
+        match slot {
+            0 => self.sheets.entry(0).or_default().color = Some(map),
+            3 => self.sheets.entry(0).or_default().normals = Some(map),
+            _ => self.textures[slot] = Some(map),
+        }
+    }
+
+    /// Compressed forms this GPU samples.
+    pub fn texture_formats(&self) -> Vec<SheetFormat> {
+        let f = self.device.features();
+        let mut out = Vec::new();
+        if f.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            out.push(SheetFormat::Bc7);
+        }
+        if f.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2) {
+            out.push(SheetFormat::Etc2);
+        }
+        out
+    }
+
+    /// Take one map of a sheet. False when the data does not match its description or the GPU cannot hold it.
+    pub fn upload_sheet(&mut self, u: &SheetUpload) -> bool {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let levels = u.levels.max(1);
+        let packed = u.format != SheetFormat::Rgba8;
+        if u.sheet >= MAX_SHEETS || u.w == 0 || u.h == 0 || u.w > limit || u.h > limit || levels > 32 - u.w.max(u.h).leading_zeros() {
+            log::error!("sheet {}: {}x{} with {} levels does not fit this GPU (limit {})", u.sheet, u.w, u.h, levels, limit);
+            return false;
+        }
+        if packed && (u.w % 4 != 0 || u.h % 4 != 0 || !self.texture_formats().contains(&u.format)) {
+            log::error!("sheet {}: {:?} is not supported here", u.sheet, u.format);
+            return false;
+        }
+        let size = |l: u32| ((u.w >> l).max(1), (u.h >> l).max(1));
+        let brought = if packed { levels } else { 1 };
+        let need: usize = (0..brought).map(|l| u.format.level_bytes(size(l).0, size(l).1)).sum();
+        if u.bytes.len() < need {
+            log::error!("sheet {}: {} bytes where {} are needed", u.sheet, u.bytes.len(), need);
+            return false;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sheet"),
+            size: wgpu::Extent3d { width: u.w, height: u.h, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: u.format.wgpu(),
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut at = 0;
+        let mut made: Vec<u8> = Vec::new();
+        for l in 0..levels {
+            let (w, h) = size(l);
+            let bytes: &[u8] = if packed || l == 0 {
+                let n = u.format.level_bytes(w, h);
+                at += n;
+                &u.bytes[at - n..at]
+            } else {
+                let (pw, ph) = size(l - 1);
+                made = halve(if l == 1 { &u.bytes } else { &made }, pw as usize, ph as usize, u.normals);
+                &made
+            };
+            // Copies of a compressed level cover whole blocks, past its edge if need be.
+            let (row, rows, cw, ch) = if packed { (w.div_ceil(4) * 16, h.div_ceil(4), w.next_multiple_of(4), h.next_multiple_of(4)) } else { (w * 4, h, w, h) };
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: l, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
+                wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+            );
+        }
+        let view = texture.create_view(&Default::default());
+        let sheet = self.sheets.entry(u.sheet).or_default();
+        if u.normals {
+            sheet.normals = Some((texture, view));
+        } else {
+            sheet.mips = levels > 1;
+            sheet.color = Some((texture, view));
+        }
+        true
+    }
+
+    /// Free a sheet; what still draws from it draws nothing.
+    pub fn drop_sheet(&mut self, sheet: u32) {
+        self.sheets.remove(&sheet);
     }
 
     fn ensure_targets(&mut self, w: u32, h: u32) {
@@ -503,8 +668,10 @@ impl Renderer {
             self.index_quads = (quads * 2).max(4096);
             self.index_buffer = Self::make_indices(&self.device, self.index_quads);
         }
-        if quads > 0 {
-            self.queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&frame.vertices[..quads * 4 * FLOATS_PER_VERT]));
+        let several = self.sheets.keys().any(|&s| s > 0);
+        if several {
+            self.split.clear();
+            self.split.extend_from_slice(&frame.vertices[..quads * 4 * FLOATS_PER_VERT]);
         }
 
         // Decode the command list into draw segments per target. Each PASS op starts a new
@@ -513,7 +680,7 @@ impl Renderer {
         let mut light_clear = [0.25f64, 0.25, 0.3];
         let mut light_used = false;
         // Segments carry the scissor active when they were drawn, in logical units.
-        let mut segments: Vec<(usize, u32, u32, Option<[u32; 4]>, u32)> = Vec::new();
+        let mut segments: Vec<(usize, u32, u32, Option<[u32; 4]>, u32, u32)> = Vec::new();
         let mut current = 0usize;
         let mut pass_seq = 0u32;
         let mut scissor: Option<[u32; 4]> = None;
@@ -543,8 +710,10 @@ impl Renderer {
                 CMD_DRAW => {
                     let first = cmds[i + 1];
                     let count = cmds[i + 2].min((quads as u32) * 4 - first.min(quads as u32 * 4));
-                    if count >= 4 {
-                        segments.push((current, first, count, scissor, pass_seq));
+                    if count >= 4 && several {
+                        split_by_sheet(&mut self.split, first, count, |sheet, first, count| segments.push((current, first, count, scissor, pass_seq, sheet)));
+                    } else if count >= 4 {
+                        segments.push((current, first, count, scissor, pass_seq, 0));
                     }
                     i += 3;
                 }
@@ -556,8 +725,13 @@ impl Renderer {
                 _ => break,
             }
         }
+        if quads > 0 {
+            let vertices = if several { &self.split[..] } else { &frame.vertices[..quads * 4 * FLOATS_PER_VERT] };
+            self.queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+        }
         let logical = (post[p::LOGICAL_W].max(1.0), post[p::LOGICAL_H].max(1.0));
-        let normals_on = self.textures[3].is_some();
+        let normals_on = self.sheets.values().any(|s| s.normals.is_some());
+        let mips = if self.sheets.values().any(|s| s.mips) { 1.0 } else { 0.0 };
 
         // One uniform and bind group per target: the viewport plus that target's size, and the
         // normal buffer and scratch bound only where they are not being drawn.
@@ -567,19 +741,24 @@ impl Renderer {
         };
         let mut offsets4 = [0u64; 4];
         for target in 0..4 {
-            offsets4[target] = self.uniform(&[post[p::LOGICAL_W], post[p::LOGICAL_H], sizes[target].0 as f32, sizes[target].1 as f32]);
+            offsets4[target] = self.uniform(&[post[p::LOGICAL_W], post[p::LOGICAL_H], sizes[target].0 as f32, sizes[target].1 as f32, mips, 0.0, 0.0, 0.0]);
         }
-        let atlas = self.textures[0].as_ref().map(|t| &t.1).unwrap_or(&self.blank.1);
         let glyphs = self.textures[1].as_ref().map(|t| &t.1).unwrap_or(&self.blank.1);
         let lut = self.textures[2].as_ref().map(|t| &t.1).unwrap_or(&self.blank.1);
-        let normals = self.textures[3].as_ref().map(|t| &t.1).unwrap_or(&self.blank.1);
         let t = self.targets.as_ref().unwrap();
         let blank = &self.blank.1;
-        let mut groups = Vec::with_capacity(4);
-        for target in 0..4 {
+        // One bind group per target and sheet drawn there.
+        let mut groups: BTreeMap<(usize, u32), wgpu::BindGroup> = BTreeMap::new();
+        for &(target, _, _, _, _, sheet) in &segments {
+            if groups.contains_key(&(target, sheet)) {
+                continue;
+            }
+            let maps = self.sheets.get(&sheet);
+            let atlas = maps.and_then(|s| s.color.as_ref()).map(|t| &t.1).unwrap_or(blank);
+            let normals = maps.and_then(|s| s.normals.as_ref()).map(|t| &t.1).unwrap_or(blank);
             let nb = if (target == 1 || target == 3) && normals_on { &t.normal.view } else { blank };
             let sc = if target == 1 { &t.scratch.view } else { blank };
-            groups.push(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("sprite"),
                 layout: &self.sprite_layout,
                 entries: &[
@@ -592,8 +771,11 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(normals) },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(nb) },
                     wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(sc) },
+                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(normals) },
+                    wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&self.trilinear) },
                 ],
-            }));
+            });
+            groups.insert((target, sheet), group);
         }
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
@@ -637,10 +819,14 @@ impl Renderer {
                     cleared[4] = true;
                 }
                 pass.set_pipeline(if mrt { &self.sprite_mrt_pipeline } else { &self.sprite_pipeline });
-                pass.set_bind_group(0, &groups[target], &[]);
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 let (tw, th) = sizes[target];
-                for &(_, first, count, sc, _) in &segments[k..end] {
+                let mut bound = u32::MAX;
+                for &(_, first, count, sc, _, sheet) in &segments[k..end] {
+                    if sheet != bound {
+                        pass.set_bind_group(0, &groups[&(target, sheet)], &[]);
+                        bound = sheet;
+                    }
                     match sc {
                         Some([x, y, w, h]) => {
                             let sx = tw as f32 / logical.0;
@@ -831,6 +1017,119 @@ fn rgb(c: u32) -> [f64; 3] {
     [((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0, (c & 255) as f64 / 255.0]
 }
 
+/// Cut one draw where its quads change sheet, taking the sheet number out of their u in place.
+/// Quads that sample no atlas (text, lights) join whichever stretch they are in. The WebGL2
+/// renderer does the same in `splitBySheet`.
+fn split_by_sheet(vertices: &mut [f32], first: u32, count: u32, mut run: impl FnMut(u32, u32, u32)) {
+    let mut start = first;
+    let mut sheet: Option<u32> = None;
+    let mut v = first;
+    while v + 3 < first + count {
+        let o = v as usize * FLOATS_PER_VERT;
+        if vertices[o + 9] < 1.5 {
+            // Opposite corners: their middle is inside the quad's region even when an outline reaches past its edge.
+            let s = ((vertices[o + 2] + vertices[o + 2 * FLOATS_PER_VERT + 2]) / 2.0).floor().clamp(0.0, (MAX_SHEETS - 1) as f32);
+            if s > 0.0 {
+                for k in 0..4 {
+                    vertices[o + k * FLOATS_PER_VERT + 2] -= s;
+                }
+            }
+            let s = s as u32;
+            if sheet != Some(s) {
+                if let Some(before) = sheet {
+                    run(before, start, v - start);
+                    start = v;
+                }
+                sheet = Some(s);
+            }
+        }
+        v += 4;
+    }
+    if first + count > start {
+        run(sheet.unwrap_or(0), start, first + count - start);
+    }
+}
+
+/// Halve an RGBA image. Colours are weighted by alpha, so clear texels do not darken an edge;
+/// normal maps hold zeros where clear and are averaged as they are.
+fn halve(src: &[u8], w: usize, h: usize, normals: bool) -> Vec<u8> {
+    let (ow, oh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = vec![0u8; ow * oh * 4];
+    let (dx, dy) = (if w > 1 { 4 } else { 0 }, if h > 1 { w * 4 } else { 0 });
+    for y in 0..oh {
+        for x in 0..ow {
+            let a = y * 2 * w * 4 + x * 8;
+            let at = [a, a + dx, a + dy, a + dx + dy];
+            let o = (y * ow + x) * 4;
+            let alpha: u32 = at.iter().map(|&i| src[i + 3] as u32).sum();
+            for c in 0..3 {
+                out[o + c] = if normals || alpha == 0 {
+                    (at.iter().map(|&i| src[i + c] as u32).sum::<u32>() / 4) as u8
+                } else {
+                    ((at.iter().map(|&i| src[i + c] as u32 * src[i + 3] as u32).sum::<u32>() + alpha / 2) / alpha) as u8
+                };
+            }
+            out[o + 3] = ((alpha + 2) / 4) as u8;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod sheet_tests {
+    use super::*;
+
+    fn quad(u0: f32, u1: f32, slot: f32) -> Vec<f32> {
+        let mut v = vec![0.0; FLOATS_PER_VERT * 4];
+        for (k, u) in [u0, u1, u1, u0].into_iter().enumerate() {
+            v[k * FLOATS_PER_VERT + 2] = u;
+            v[k * FLOATS_PER_VERT + 9] = slot;
+        }
+        v
+    }
+
+    #[test]
+    fn draws_split_where_the_sheet_changes() {
+        let mut v = [quad(0.1, 0.2, 0.0), quad(-1.0, 1.0, 3.0), quad(5.2, 5.1, 1.0), quad(4.999, 5.25, 0.0), quad(0.3, 0.9, 2.0), quad(0.5, 1.0, 0.0)].concat();
+        let mut runs = Vec::new();
+        split_by_sheet(&mut v, 0, 24, |s, f, c| runs.push((s, f, c)));
+        assert_eq!(runs, vec![(0, 0, 8), (5, 8, 12), (0, 20, 4)]);
+        // Flipped sprites and outlines that reach past the sheet's edge keep their place in it.
+        assert!((v[8 * FLOATS_PER_VERT + 2] - 0.2).abs() < 1e-5);
+        assert!((v[12 * FLOATS_PER_VERT + 2] + 0.001).abs() < 1e-5);
+        // A light's coordinates are left alone.
+        assert_eq!(v[4 * FLOATS_PER_VERT + 2], -1.0);
+    }
+
+    #[test]
+    fn text_alone_is_one_run() {
+        let mut v = quad(0.1, 0.9, 2.0);
+        let mut runs = Vec::new();
+        split_by_sheet(&mut v, 0, 4, |s, f, c| runs.push((s, f, c)));
+        assert_eq!(runs, vec![(0, 0, 4)]);
+    }
+
+    #[test]
+    fn halving_keeps_edge_colour() {
+        // One red texel beside three clear green ones: red at a quarter of the alpha.
+        let src = [255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0];
+        assert_eq!(halve(&src, 2, 2, false), vec![255, 0, 0, 64]);
+    }
+
+    #[test]
+    fn sprite_shaders_are_valid() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("shaders.wgsl")).expect("parse");
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::empty()).validate(&module).expect("valid");
+    }
+
+    #[test]
+    fn block_sizes() {
+        assert_eq!(SheetFormat::Bc7.level_bytes(8, 8), 64);
+        assert_eq!(SheetFormat::Etc2.level_bytes(2, 2), 16);
+        assert_eq!(SheetFormat::Rgba8.level_bytes(2, 2), 16);
+    }
+}
+
 fn is_emulated(info: &wgpu::AdapterInfo) -> bool {
     let name = info.name.to_lowercase();
     info.device_type == wgpu::DeviceType::Cpu || ["goldfish", "gfxstream", "swiftshader", "llvmpipe", "lavapipe", "microsoft basic render", "warp"].iter().any(|k| name.contains(k))
@@ -938,6 +1237,36 @@ pub unsafe extern "C" fn blackiron_render_upload_texture(r: *mut Renderer, slot:
     }
     let bytes = std::slice::from_raw_parts(rgba, (width * height * 4) as usize);
     r.upload_texture(slot as usize, width, height, bytes);
+}
+
+/// Take one map of an atlas sheet: `format` 0 is RGBA8 (level 0 only, the other `levels` are
+/// made from it), 1 BC7 and 2 ETC2 RGBA8 (every level, one after the other). Returns 1 when taken.
+///
+/// # Safety
+/// `bytes` must hold `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn blackiron_render_upload_sheet(r: *mut Renderer, sheet: u32, normals: i32, format: u32, width: u32, height: u32, levels: u32, bytes: *const u8, len: u32) -> i32 {
+    let Some(r) = r.as_mut() else { return 0 };
+    let Some(format) = SheetFormat::from_code(format) else { return 0 };
+    if bytes.is_null() {
+        return 0;
+    }
+    let bytes = std::slice::from_raw_parts(bytes, len as usize).to_vec();
+    r.upload_sheet(&SheetUpload { sheet, normals: normals != 0, format, w: width, h: height, levels, bytes }) as i32
+}
+
+#[no_mangle]
+pub extern "C" fn blackiron_render_drop_sheet(r: *mut Renderer, sheet: u32) {
+    if let Some(r) = unsafe { r.as_mut() } {
+        r.drop_sheet(sheet);
+    }
+}
+
+/// Compressed forms the GPU samples: 1 for BC7, 2 for ETC2, 3 for both.
+#[no_mangle]
+pub extern "C" fn blackiron_render_texture_formats(r: *const Renderer) -> u32 {
+    let Some(r) = (unsafe { r.as_ref() }) else { return 0 };
+    r.texture_formats().iter().map(|f| if *f == SheetFormat::Bc7 { 1 } else { 2 }).sum()
 }
 
 /// Draw one frame from the kernel's buffers. Returns 1 when presented, 0 when skipped.

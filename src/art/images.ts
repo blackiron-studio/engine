@@ -4,6 +4,7 @@
 
 import type { SpriteEdge } from "./atlas.ts";
 import type { Platform } from "../platform/types.ts";
+import { currentAssetGroup } from "./groups.ts";
 import { defineAnimation } from "./sprites.ts";
 import type { SpriteStyle } from "./style.ts";
 
@@ -76,6 +77,14 @@ export type Loader = (platform: Platform) => Promise<ImageItem[]>;
 const pending: Loader[] = [];
 const loaded: ImageItem[] = [];
 const names = new Set<string>();
+/** Loaders of each art group. They stay, as a group may be loaded again after it was let go. */
+const grouped = new Map<string, Loader[]>();
+
+function enqueue(loader: Loader): void {
+  const group = currentAssetGroup();
+  if (!group) pending.push(loader);
+  else grouped.set(group, [...(grouped.get(group) ?? []), loader]);
+}
 
 function crop(img: { width: number; height: number; data: Uint8ClampedArray }, x: number, y: number, w: number, h: number): Uint8ClampedArray {
   if (![x, y, w, h].every(Number.isInteger) || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > img.width || y + h > img.height) throw new RangeError("Image crop outside source bounds");
@@ -91,7 +100,7 @@ function crop(img: { width: number; height: number; data: Uint8ClampedArray }, x
 export function defineImageSprite(name: string, url: string, spec: ImageSpriteSpec = {}): string {
   if (names.has(name)) throw new Error(`Image sprite "${name}" is already defined`);
   names.add(name);
-  pending.push(async (platform) => {
+  enqueue(async (platform) => {
     const img = await platform.loadImage(url);
     const nimg = await loadNormal(platform, spec, url.slice(0, url.lastIndexOf("/") + 1));
     return [{ name, w: img.width, h: img.height, data: img.data, origin: spec.origin ?? [0.5, 0.5], style: spec.style, normal: normalFor(spec, nimg, 0, 0, img.width, img.height), edge: spec.edge, density: spec.density, smooth: spec.smooth }];
@@ -103,7 +112,7 @@ export function defineImageSprite(name: string, url: string, spec: ImageSpriteSp
 export function defineImageGrid(prefix: string, url: string, frameW: number, frameH: number, count: number, spec: ImageSpriteSpec = {}): string[] {
   const out: string[] = [];
   for (let i = 0; i < count; i++) out.push(`${prefix}.${i}`);
-  pending.push(async (platform) => {
+  enqueue(async (platform) => {
     const img = await platform.loadImage(url);
     const nimg = await loadNormal(platform, spec, url.slice(0, url.lastIndexOf("/") + 1));
     const cols = Math.max(1, Math.floor(img.width / frameW));
@@ -123,7 +132,7 @@ export function defineImageGrid(prefix: string, url: string, frameW: number, fra
  * `${prefix}.${frameName}` and frame tags become animations named `${prefix}.${tag}`.
  */
 export function defineSheet(prefix: string, jsonUrl: string, spec: ImageSpriteSpec = {}): void {
-  pending.push(async (platform) => {
+  enqueue(async (platform) => {
     const json = await platform.loadJson<AsepriteJson>(jsonUrl);
     const base = jsonUrl.slice(0, jsonUrl.lastIndexOf("/") + 1);
     const img = await platform.loadImage(resolveUrl(json.meta.image, base));
@@ -156,14 +165,19 @@ export function defineSheet(prefix: string, jsonUrl: string, spec: ImageSpriteSp
 
 /** Queue a loader that runs when the App starts; sprite sets and rigs use this. */
 export function registerAssetLoader(loader: Loader): void {
-  pending.push(loader);
+  enqueue(loader);
 }
 
 export const hasPendingAssets = (): boolean => pending.length > 0;
 
-/** Load everything registered so far. The App awaits this before baking the atlas. */
+/**
+ * Load everything registered so far for the main atlas; the App awaits this before baking it.
+ * With `group`, load that art group's images instead. Those are not kept: a second call reads
+ * them again.
+ */
 let resolving: Promise<ImageItem[]> | null = null;
-export function resolveAssets(platform: Platform): Promise<ImageItem[]> {
+export function resolveAssets(platform: Platform, group = ""): Promise<ImageItem[]> {
+  if (group) return resolveGroup(platform, group);
   if (resolving) return resolving;
   resolving = (async () => {
     while (pending.length) {
@@ -178,12 +192,19 @@ export function resolveAssets(platform: Platform): Promise<ImageItem[]> {
   return resolving;
 }
 
+async function resolveGroup(platform: Platform, group: string): Promise<ImageItem[]> {
+  const items: ImageItem[] = [];
+  for (const loader of grouped.get(group) ?? []) items.push(...(await loader(platform)));
+  return items;
+}
+
 /** Items loaded so far, for a second bake. */
 export const loadedImages = (): ImageItem[] => loaded;
 
 export function resetImageRegistry(): void {
   pending.length = 0;
   loaded.length = 0;
+  grouped.clear();
   names.clear();
 }
 
