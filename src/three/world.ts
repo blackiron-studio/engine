@@ -1,3 +1,4 @@
+import { abortController } from "../core/abort.ts";
 import { Node3D } from "./node.ts";
 import { Mesh3D } from "./scene.ts";
 import type { Geometry3D } from "./geometry.ts";
@@ -125,7 +126,7 @@ export class WorldStream3D {
       if (this.pending.size >= this.concurrency) break;
       if (this.pending.has(key)) continue;
       this.queue.delete(key);
-      const ctrl = new AbortController();
+      const ctrl = abortController();
       this.pending.set(key, ctrl);
       Promise.resolve()
         .then(() => this.load(x, z, ctrl.signal))

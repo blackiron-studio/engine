@@ -105,7 +105,7 @@ jobs:
           path: |
             examples/*/snapshots/desktop
             templates/*/snapshots/desktop
-            .blackiron/verification/native-sheets
+            .blackiron/verification
           include-hidden-files: true
       - uses: actions/upload-artifact@v4
         with:
@@ -142,7 +142,7 @@ jobs:
           path: |
             examples/*/snapshots/desktop
             templates/*/snapshots/desktop
-            .blackiron/verification/native-sheets
+            .blackiron/verification
           include-hidden-files: true
       - uses: actions/upload-artifact@v4
         with:
@@ -171,16 +171,21 @@ jobs:
         if: runner.os == 'macOS'
         run: bun run check:native-content
       - name: Host tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked --release --features v8
         working-directory: host
       - name: Build the demo for macOS
+        if: ${{ !cancelled() }}
         run: bun ../../cli/blackiron.ts export desktop --platform macos
         working-directory: examples/demo
       - name: Visual harness (Metal)
+        if: ${{ !cancelled() }}
         run: bun cli/blackiron.ts verify --host desktop --draw-only
       - name: Texture sheets on the GPU
+        if: ${{ !cancelled() }}
         run: bun run check:native-sheets
       - name: Kernel framework and an iOS simulator build of the demo
+        if: ${{ !cancelled() }}
         run: |
           bun kernel/build.ts --ios-only
           cd examples/demo && bun ../../cli/blackiron.ts export ios
@@ -192,7 +197,7 @@ jobs:
           path: |
             examples/*/snapshots/desktop
             templates/*/snapshots/desktop
-            .blackiron/verification/native-sheets
+            .blackiron/verification
           include-hidden-files: true
       - uses: actions/upload-artifact@v4
         with:
