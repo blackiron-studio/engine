@@ -50,7 +50,7 @@ interface Target {
 export class WebGL2Renderer implements Renderer {
   readonly kind = "webgl2" as const;
   readonly stats: RenderStats = { drawCalls: 0, sprites: 0, frameMs: 0, targetWidth: 0, targetHeight: 0 };
-  readonly features: RendererFeatures = { lighting: true, lut: true, smooth: true, text: true, normals: true, shadows: true, mesh3D: true };
+  readonly features: RendererFeatures = { lighting: true, lut: true, smooth: true, text: true, normals: true, shadows: true, mesh3D: true, gpuSkinning: true };
   width: number;
   height: number;
 

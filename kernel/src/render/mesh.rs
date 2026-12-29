@@ -71,14 +71,19 @@ struct Texture {
 struct Draw {
     occluded: bool,
     geometry: u32,
-    uniform: wgpu::Buffer,
+    /// Where its values start in the stage's uniform buffer.
+    uniform: u32,
     maps: [u32;4],
     viewmodel: bool,
-    main: wgpu::BindGroup,
-    depth: wgpu::BindGroup,
     blend: bool,
     shadow: bool,
     instances: Option<(wgpu::Buffer, u32, usize)>,
+}
+/// The bindings of every draw with the same four textures. Direct3D 12 has room for 2048 samplers
+/// in all, and a set of its own for each draw ran out at some 400.
+struct Material {
+    main: wgpu::BindGroup,
+    depth: wgpu::BindGroup,
 }
 pub struct MeshStage {
     art: Option<art::Stage>,
@@ -100,11 +105,16 @@ pub struct MeshStage {
     msaa_color: Option<(wgpu::Texture, wgpu::TextureView, u32, u32)>,
     shadow: Option<(wgpu::Texture, wgpu::TextureView, u32)>,
     draws: Vec<Draw>,
+    /// The values of all draws, a slot each, and how many slots there are.
+    uniforms: Option<(wgpu::Buffer, usize)>,
+    materials: HashMap<[u32; 4], Material>,
     shadows: bool,
 }
 /// Uniform floats per mesh: the shader block, the point colours, then the texture window and glow.
 const UNIFORM_FLOATS: usize = 244;
 const INSTANCE_FLOATS: usize = 42;
+/// Bytes from one draw's uniforms to the next: a multiple of 256, the largest alignment any device asks for.
+const UNIFORM_STRIDE: usize = (UNIFORM_FLOATS * 4).next_multiple_of(256);
 /// Neighbours that differ only in per-instance values draw as one instanced call. Blended meshes
 /// arrive sorted back to front and instances keep their order, so blended runs batch too.
 fn same_batch(a: &MeshData, b: &MeshData) -> bool {
@@ -288,8 +298,8 @@ impl MeshStage {
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+                has_dynamic_offset: true,
+                min_binding_size: std::num::NonZeroU64::new((UNIFORM_FLOATS * 4) as u64),
             },
             count: None,
         };
@@ -374,6 +384,8 @@ impl MeshStage {
             msaa_color: None,
             shadow: None,
             draws: Vec::new(),
+            uniforms: None,
+            materials: HashMap::new(),
             shadows: false,
         }
     }
@@ -565,16 +577,39 @@ impl MeshStage {
         }
         let mut used_geometry = HashSet::new();
         let mut used_textures = HashSet::from([p.lut]);
-        for group in batch_meshes(p.meshes) {
+        let groups = batch_meshes(p.meshes);
+        if self.uniforms.as_ref().is_none_or(|u| u.1 < groups.len()) {
+            let slots = groups.len().next_power_of_two().max(64);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh uniforms"),
+                size: (slots * UNIFORM_STRIDE) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.uniforms = Some((buffer, slots));
+            self.materials.clear();
+        }
+        if shadow_changed {
+            self.materials.clear();
+        }
+        self.materials.retain(|maps, _| !maps.iter().any(|id| changed_textures.contains(id)));
+        let mut values = vec![0f32; groups.len() * UNIFORM_STRIDE / 4];
+        for (slot, group) in groups.into_iter().enumerate() {
             let m = &group[0];
+            values[slot * UNIFORM_STRIDE / 4..][..UNIFORM_FLOATS].copy_from_slice(&m.uniforms);
+            let uniform = (slot * UNIFORM_STRIDE) as u32;
+            if !self.materials.contains_key(&m.maps) {
+                let material = self.material(device, m.maps);
+                self.materials.insert(m.maps, material);
+            }
             let instance_values = (group.len() > 1).then(|| instance_data(&group));
             used_geometry.insert(m.geometry);
             for id in m.maps {
                 used_textures.insert(id);
             }
             if let Some(mut draw) = previous.next() {
-                if draw.maps == m.maps && draw.instances.is_some() == instance_values.is_some() && !shadow_changed && !m.maps.iter().any(|id| changed_textures.contains(id)) {
-                    queue.write_buffer(&draw.uniform,0,bytemuck::cast_slice(&m.uniforms));
+                if draw.maps == m.maps && draw.instances.is_some() == instance_values.is_some() {
+                    draw.uniform=uniform;
                     if let (Some(values), Some((buffer, count, capacity))) = (instance_values.as_ref(), draw.instances.as_mut()) {
                         let bytes = bytemuck::cast_slice(values);
                         if bytes.len() <= *capacity {
@@ -594,47 +629,11 @@ impl MeshStage {
                     continue;
                 }
             }
-            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("mesh uniforms"),
-                contents: bytemuck::cast_slice(&m.uniforms),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let mut entries = vec![wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }];
-            for (i, id) in m.maps.iter().enumerate() {
-                let t = self.textures.get(id).unwrap_or(&self.white);
-                entries.push(wgpu::BindGroupEntry {
-                    binding: 1 + i as u32 * 2,
-                    resource: wgpu::BindingResource::TextureView(&t.view),
-                });
-                entries.push(wgpu::BindGroupEntry {
-                    binding: 2 + i as u32 * 2,
-                    resource: wgpu::BindingResource::Sampler(&t.sampler),
-                });
-            }
-            let depth = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.depth_layout,
-                entries: &entries[..3],
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::TextureView(&self.shadow.as_ref().unwrap().1),
-            });
-            let main = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.layout,
-                entries: &entries,
-            });
             self.draws.push(Draw {
                 occluded:m.uniforms[211]>0.5,
                 geometry: m.geometry,
                 uniform,
                 maps:m.maps,
-                main,
-                depth,
                 blend: m.blend,
                 shadow: m.shadow,
                 viewmodel:m.viewmodel,
@@ -649,7 +648,30 @@ impl MeshStage {
         }
         self.geometries.retain(|id, _| used_geometry.contains(id));
         self.textures.retain(|id, _| used_textures.contains(id));
+        self.materials.retain(|maps, _| maps.iter().all(|id| *id == 0 || used_textures.contains(id)));
+        if let Some((buffer, _)) = &self.uniforms {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&values));
+        }
         Ok(())
+    }
+    fn material(&self, device: &wgpu::Device, maps: [u32; 4]) -> Material {
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &self.uniforms.as_ref().unwrap().0,
+                offset: 0,
+                size: std::num::NonZeroU64::new((UNIFORM_FLOATS * 4) as u64),
+            }),
+        }];
+        for (i, id) in maps.iter().enumerate() {
+            let t = self.textures.get(id).unwrap_or(&self.white);
+            entries.push(wgpu::BindGroupEntry { binding: 1 + i as u32 * 2, resource: wgpu::BindingResource::TextureView(&t.view) });
+            entries.push(wgpu::BindGroupEntry { binding: 2 + i as u32 * 2, resource: wgpu::BindingResource::Sampler(&t.sampler) });
+        }
+        let depth = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.depth_layout, entries: &entries[..3] });
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.shadow.as_ref().unwrap().1) });
+        let main = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.layout, entries: &entries });
+        Material { main, depth }
     }
     pub fn render(
         &mut self,
@@ -704,7 +726,7 @@ impl MeshStage {
                 }
                 let g = &self.geometries[&d.geometry];
                 pass.set_pipeline(if d.instances.is_some() { &self.instanced_shadow } else { &self.shadow_pipeline });
-                pass.set_bind_group(0, &d.depth, &[]);
+                pass.set_bind_group(0, &self.materials[&d.maps].depth, &[d.uniform]);
                 pass.set_vertex_buffer(0, g.vertices.slice(..));
                 if let Some((buffer, _, _)) = &d.instances { pass.set_vertex_buffer(1, buffer.slice(..)); }
                 pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -744,7 +766,7 @@ impl MeshStage {
             } else {
                 &self.opaque
             });
-            pass.set_bind_group(0, &d.main, &[]);
+            pass.set_bind_group(0, &self.materials[&d.maps].main, &[d.uniform]);
             pass.set_vertex_buffer(0, g.vertices.slice(..));
             if let Some((buffer, _, _)) = &d.instances { pass.set_vertex_buffer(1, buffer.slice(..)); }
             pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -762,7 +784,7 @@ impl MeshStage {
             self.geometries.values().map(|g| g.bytes).sum::<usize>()
                 + self.textures.values().map(|t| t.bytes).sum::<usize>()
                 + self.art.as_ref().map_or(0,art::Stage::bytes)
-                + self.draws.len() * UNIFORM_FLOATS * 4
+                + self.uniforms.as_ref().map_or(0, |u| u.1 * UNIFORM_STRIDE)
                 + self.draws.iter().filter_map(|d| d.instances.as_ref().map(|i| i.2)).sum::<usize>()
                 + self
                     .depth
@@ -791,11 +813,11 @@ mod tests {
         let mut stage=MeshStage::new(&device,&queue,1);
         let packet=||Packet {art:vec![],lut:0,version:1,geometries:vec![GeometryData{id:1,positions:vec![0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],normals:vec![0.0;9],uvs:vec![0.0;6],indices:vec![0,1,2]}],textures:vec![],meshes:vec![MeshData{instances:vec![],geometry:1,maps:[0;4],uniforms:vec![0.0;UNIFORM_FLOATS],blend:false,shadow:true,viewmodel:false}],shadows:true,shadow_size:128};
         stage.submit(&device,&queue,packet()).unwrap();
-        let uniform=stage.draws[0].uniform.clone();let bind=stage.draws[0].main.clone();let vertex=stage.geometries[&1].vertices.clone();
+        let uniform=stage.uniforms.as_ref().unwrap().0.clone();let bind=stage.materials[&[0;4]].main.clone();let vertex=stage.geometries[&1].vertices.clone();
         for _ in 0..120 { stage.submit(&device,&queue,packet()).unwrap(); }
-        assert_eq!(stage.draws[0].uniform,uniform);assert_eq!(stage.draws[0].main,bind);assert_eq!(stage.geometries[&1].vertices,vertex);
+        assert_eq!(stage.uniforms.as_ref().unwrap().0,uniform);assert_eq!(stage.materials[&[0;4]].main,bind);assert_eq!(stage.geometries[&1].vertices,vertex);
         let mut changed=packet();changed.shadow_size=256;stage.submit(&device,&queue,changed).unwrap();
-        assert_ne!(stage.draws[0].main,bind,"shadow replacement must rebind its texture view");
+        assert_ne!(stage.materials[&[0;4]].main,bind,"shadow replacement must rebind its texture view");
         let mut empty=packet();empty.meshes.clear();empty.geometries.clear();stage.submit(&device,&queue,empty).unwrap();
         assert!(stage.draws.is_empty());assert_eq!(stage.resources().0,0);
         queue.submit([]);device.poll(wgpu::Maintain::Wait);
@@ -986,6 +1008,83 @@ mod tests {
         }).unwrap();
         assert_eq!(stage.draws.len(), 1);
         assert_eq!(stage.draws[0].instances.as_ref().unwrap().1, 2);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("instancing readback target"),
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("instancing test") });
+        assert!(stage.render(&device, &mut encoder, &view, 64, 64, wgpu::Color::BLACK));
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instancing readback"), size: 64 * 64 * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(64) } },
+            wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let pixels = slice.get_mapped_range();
+        let left = &pixels[(32 * 64 + 16) * 4..(32 * 64 + 16) * 4 + 4];
+        let right = &pixels[(32 * 64 + 48) * 4..(32 * 64 + 48) * 4 + 4];
+        assert!(left[0] > left[1] * 2 && left[0] > 100, "first instance should be red: {left:?}");
+        assert!(right[1] > right[0] * 2 && right[1] > 100, "second instance should be green: {right:?}");
+        drop(pixels); readback.unmap();
+        let mip = MeshStage::texture(&device, &queue, TextureData {
+            id: 2, width: 3, height: 3, data: vec![128; 36], filter: "linear".into(),
+            min_filter: Some("linear-mipmap-linear".into()), wrap: "repeat".into(), wrap_t: None,
+        });
+        assert_eq!(mip._texture.mip_level_count(), 2);
+        assert_eq!(mip.bytes, 40);
+        assert!(pollster::block_on(device.pop_error_scope()).is_none());
+    }
+    #[test]
+    #[ignore = "requires a GPU adapter; exercised explicitly by native validation"]
+    fn many_objects_share_bindings_and_keep_their_own_values() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter required");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).unwrap();
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut stage = MeshStage::new(&device, &queue, 1);
+        let mut first = vec![0.0; UNIFORM_FLOATS];
+        first[174] = 1.0; first[175] = 1.0;
+        for offset in [0, 16, 32, 48] { for diagonal in 0..4 { first[offset + diagonal * 5] = 1.0; } }
+        first[28] = -0.5;
+        first[64] = 1.0; first[67] = 1.0;
+        first[70] = 2.0; first[75] = -1.0; first[106] = 1.0;
+        let mut second = first.clone();
+        second[28] = 0.5;
+        second[64] = 0.0; second[65] = 1.0;
+        stage.submit(&device, &queue, Packet {
+            art:vec![],lut:0,version: 1,
+            geometries: vec![GeometryData {
+                id: 1,
+                positions: vec![-0.25, -0.25, 0.0, 0.25, -0.25, 0.0, 0.0, 0.25, 0.0],
+                normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                uvs: vec![0.0; 6], indices: vec![0, 1, 2],
+            }],
+            textures: vec![],
+            // Roughness is not an instance value, so each of these is a draw of its own.
+            meshes: (0..700).map(|n| {
+                let mut uniforms = if n == 699 { second.clone() } else { first.clone() };
+                uniforms[68] = n as f32 / 700.0;
+                MeshData { instances: vec![], geometry: 1, maps: [0; 4], uniforms, blend: false, shadow: true, viewmodel: false }
+            }).collect(),
+            shadows: true, shadow_size: 128,
+        }).unwrap();
+        assert_eq!(stage.draws.len(), 700);
+        assert_eq!(stage.materials.len(), 1);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("instancing readback target"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },

@@ -116,7 +116,10 @@ async function renderDesktop(project: Project, spec: SnapshotSpec, out: string, 
   if (js) cmd.push("--js", js);
   for (const t of spec.taps ?? []) cmd.push("--tap", t);
   // A frame the game never reaches (an exception every frame, say) would otherwise hang the run.
-  const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", env: { ...process.env, RUST_LOG: "warn" }, timeout: 120_000, killSignal: "SIGKILL" });
+  // CI has no GPU, and draws a large 3D scene in seconds rather than milliseconds.
+  const seconds = process.env.GITHUB_ACTIONS ? 600 : 120;
+  const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", env: { ...process.env, RUST_LOG: "warn" }, timeout: seconds * 1000, killSignal: "SIGKILL" });
+  if (p.exitedDueToTimeout) throw new Error(`the host had not reached frame ${spec.frame ?? 40} after ${seconds} s`);
   if (p.exitCode !== 0 || !existsSync(out)) throw new Error(`host failed (exit ${p.exitCode}): ${new TextDecoder().decode(p.stderr).slice(-800)}`);
 }
 

@@ -160,7 +160,7 @@ impl Stage {
                         &stage.masks.as_ref().unwrap()
                             [2 * hidden as usize + d.instances.is_some() as usize],
                     );
-                    pass.set_bind_group(0, &d.main, &[]);
+                    pass.set_bind_group(0, &stage.materials[&d.maps].main, &[d.uniform]);
                     pass.set_vertex_buffer(0, g.vertices.slice(..));
                     if let Some((buffer, _, _)) = &d.instances {
                         pass.set_vertex_buffer(1, buffer.slice(..));

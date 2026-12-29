@@ -322,7 +322,7 @@ export class Scene3D extends Scene {
     if (!this.visible) return;
     if (!ctx.renderer.features.mesh3D || !ctx.renderer.render3D)
       throw new Error(`Scene3D requires a renderer with mesh3D support; ${ctx.renderer.kind} does not support it`);
-    ctx.renderer.render3D(this.collectFrame3D(ctx.renderer.kind === "webgl2"));
+    ctx.renderer.render3D(this.collectFrame3D(ctx.renderer.features.gpuSkinning === true));
     super.drawTree(ctx);
   }
 }

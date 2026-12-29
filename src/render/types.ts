@@ -222,6 +222,8 @@ export interface RendererFeatures {
   shadows: boolean;
   /** True 3D triangle meshes with depth testing; absent means unsupported. */
   mesh3D?: boolean;
+  /** Moves the vertices of skinned meshes itself; others are handed them already moved. */
+  gpuSkinning?: boolean;
 }
 
 export interface RendererDiagnostics {
