@@ -29,6 +29,7 @@ Removes the limit that all 2D art had to fit one texture, and fills the gaps tha
 - On Windows a request that ran out of time was reported as a network error instead of `"timeout"`.
 - Skinned 3D characters did not move on the native hosts: every one stood in its resting pose, and Lumen Salvage's fox had no arms or legs.
 - A native 3D scene of more than about 400 separate objects crashed on Windows, where each took five of Direct3D's 2,048 sampler slots. Objects with the same textures now share theirs.
+- On Windows a GPU needing more than a second a frame let unfinished frames pile up until the same slots ran out, and the game closed. Native games now wait once three frames are unfinished.
 - `WorldStream3D`, which loads 3D worlds in cells, needed a browser: on the native hosts it threw, and Lumen Salvage did not start.
 - After a lost WebGL context the renderer freed objects of the old one, with warnings.
 

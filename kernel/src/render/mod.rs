@@ -37,6 +37,8 @@ pub const FLOATS_PER_VERT: usize = 12;
 const VERTEX_STRIDE: u64 = (FLOATS_PER_VERT * 4) as u64;
 const UNIFORM_SLOT: u64 = 256;
 const UNIFORM_SLOTS: u64 = 64;
+/// Frames handed to the GPU and not finished yet, before the next one waits.
+const MAX_FRAMES_IN_FLIGHT: usize = 3;
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub mod p {
@@ -179,6 +181,7 @@ pub struct Renderer {
     _instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     sprite_pipeline: wgpu::RenderPipeline,
@@ -399,6 +402,7 @@ impl Renderer {
             _instance,
             device,
             queue,
+            in_flight: Default::default(),
             surface,
             config,
             sprite_pipeline,
@@ -649,6 +653,12 @@ impl Renderer {
         let th = post[p::TARGET_H] as u32;
         if tw == 0 || th == 0 || self.config.width < 2 || self.config.height < 2 || !post.iter().all(|v| v.is_finite()) {
             return false;
+        }
+        // Presenting alone does not hold a slow GPU to the game: on Direct3D 12 that wait gives up
+        // after a second, and every unfinished frame keeps its bindings until a heap runs out.
+        while self.in_flight.len() >= MAX_FRAMES_IN_FLIGHT {
+            let oldest = self.in_flight.pop_front().unwrap();
+            self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(oldest));
         }
         self.ensure_targets(tw, th);
         let surface = match self.surface.get_current_texture() {
@@ -987,7 +997,8 @@ impl Renderer {
             );
             readback = Some((buffer, t.present.w, t.present.h, bytes_per_row));
         }
-        self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit(Some(encoder.finish()));
+        self.in_flight.push_back(submission);
         surface.present();
         self.frames += 1;
         if let Some((buffer, w, h, stride)) = readback {
