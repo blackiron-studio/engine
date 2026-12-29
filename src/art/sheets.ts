@@ -83,7 +83,7 @@ export function halveImage(src: Uint8ClampedArray | Uint8Array, w: number, h: nu
 }
 
 /** Halve a normal map: a plain average, as clear texels hold zeros and the shader divides by alpha. */
-function halveNormals(src: Uint8ClampedArray, w: number, h: number): { data: Uint8ClampedArray; width: number; height: number } {
+export function halveNormals(src: Uint8ClampedArray, w: number, h: number): { data: Uint8ClampedArray; width: number; height: number } {
   const W = Math.max(1, w >> 1), H = Math.max(1, h >> 1);
   const out = new Uint8ClampedArray(W * H * 4);
   const dx = w > 1 ? 4 : 0, dy = h > 1 ? w * 4 : 0;

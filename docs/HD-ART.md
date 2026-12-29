@@ -98,6 +98,24 @@ Two switches in `blackiron.json`, both for `smooth` art only; pixel art stays ex
   up when it is drawn small. It takes a third more memory, so together the two take a third of
   plain art. The copies go down to an eighth of the size.
 
+### A small download for painted art
+
+Compressed blocks are small in memory but large to fetch. With `compress` on, `webp` lets
+computers download the same art as WebP pictures and compress it for the GPU as it arrives:
+
+```json
+{ "render": { "compress": true, "mipmaps": true, "webp": true } }
+```
+
+- One game's paintings and their light went from 54 MB to 14. `true` is quality 82; give a number
+  from 1 to 100 instead to trade size for detail. Alpha is always exact, and pixel art is untouched.
+- The work happens in a worker, so the game keeps running: about a second for a 10-megapixel sheet
+  with light. Memory on the GPU is the same as with `compress` alone.
+- Phones still fetch the ready-made ETC2 files, as do native builds. So does a browser that has no
+  such worker, or that alters what a canvas returns for privacy; it fetches BC7 where it can.
+- A build with `webp` leaves out the exact copies of smooth sheets, the largest files of all.
+- Building it needs the engine's own packages: run `bun install` once in the engine folder.
+
 ### Light on turned and bent sprites
 
 Normal maps follow the sprite: mirrored with `flipX`, turned, or bent by a `Skin2D`, the side

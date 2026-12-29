@@ -115,6 +115,12 @@ export interface RenderConfig {
    * the texture memory, with a little loss. Pixel art stays exact. Applies to builds. See docs/HD-ART.md.
    */
   compress?: boolean;
+  /**
+   * With `compress`: let computers download smooth art as WebP and compress it for the GPU as it
+   * loads, about a third of the size. True for quality 82, or a quality from 1 to 100. Phones and
+   * native builds are not affected. Applies to builds. See docs/HD-ART.md.
+   */
+  webp?: boolean | number;
 }
 
 export interface PhysicsConfig {

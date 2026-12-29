@@ -11,6 +11,7 @@ import { type AtlasSheet, mipChain } from "../src/art/sheets.ts";
 import { type TextureFormat, encodeTexture } from "../src/art/texture-codec.ts";
 import { HeadlessPlatform } from "../src/platform/headless.ts";
 import type { Project } from "./project.ts";
+import { encodePicture, webpQuality } from "./webp.ts";
 
 export interface ArtFile {
   /** Path inside the output folder. */
@@ -31,6 +32,7 @@ export async function bakeProjectArt(project: Project): Promise<BuiltAtlas[]> {
   await import(project.artPath);
   const platform = new HeadlessPlatform({ root: project.root });
   const { mipmaps, compress } = project.config.render ?? {};
+  if (webpQuality(project.config.render?.webp) !== null && !compress) console.warn('  "webp" does nothing without "compress"; add it to "render" in blackiron.json');
   const main = bakeAtlas({ images: await resolveAssets(platform), mipmaps, compress });
   const out: BuiltAtlas[] = [{ group: "", atlas: main, manifest: atlasManifest(main) }];
   for (const group of assetGroupNames()) {
@@ -44,17 +46,25 @@ export async function bakeProjectArt(project: Project): Promise<BuiltAtlas[]> {
   return out;
 }
 
-/** Compressed pixels of a sheet with its mip levels, one after the other. Kept in .blackiron, as encoding takes seconds. */
-async function encodeSheet(project: Project, sheet: AtlasSheet, kind: "color" | "normals", format: TextureFormat): Promise<Uint8Array> {
-  const pixels = sheet[kind === "color" ? "data" : "normals"] as Uint8ClampedArray;
-  const key = new Bun.CryptoHasher("sha256").update(`1:${format}:${kind}:${sheet.mips}:${sheet.width}x${sheet.height}:`).update(pixels).digest("hex");
-  const cached = resolve(project.root, ".blackiron", "textures", key);
+/** Keeps what `make` returns in .blackiron, as encoding takes seconds. */
+async function kept(project: Project, about: string, pixels: readonly Uint8ClampedArray[], make: () => Uint8Array | Promise<Uint8Array>): Promise<Uint8Array> {
+  const hash = new Bun.CryptoHasher("sha256").update(`1:${about}:`);
+  for (const p of pixels) hash.update(p);
+  const cached = resolve(project.root, ".blackiron", "textures", hash.digest("hex"));
   if (await Bun.file(cached).exists()) return Bun.file(cached).bytes();
-  const levels = sheet.mips ? mipChain(pixels, sheet.width, sheet.height, kind) : [pixels];
-  const encoded = Buffer.concat(levels.map((level, l) => encodeTexture(format, level, Math.max(1, sheet.width >> l), Math.max(1, sheet.height >> l))));
+  const encoded = await make();
   await mkdir(dirname(cached), { recursive: true });
   await Bun.write(cached, encoded);
   return encoded;
+}
+
+/** Compressed pixels of a sheet with its mip levels, one after the other. */
+function encodeSheet(project: Project, sheet: AtlasSheet, kind: "color" | "normals", format: TextureFormat): Promise<Uint8Array> {
+  const pixels = sheet[kind === "color" ? "data" : "normals"] as Uint8ClampedArray;
+  return kept(project, `${format}:${kind}:${sheet.mips}:${sheet.width}x${sheet.height}`, [pixels], () => {
+    const levels = sheet.mips ? mipChain(pixels, sheet.width, sheet.height, kind) : [pixels];
+    return Buffer.concat(levels.map((level, l) => encodeTexture(format, level, Math.max(1, sheet.width >> l), Math.max(1, sheet.height >> l))));
+  });
 }
 
 /** The files of one atlas and the manifest naming them. `stem` starts every name. */
@@ -62,8 +72,9 @@ export async function atlasFiles(project: Project, built: BuiltAtlas, stem: stri
   const { atlas, manifest } = built;
   const web = target === "web";
   const files: ArtFile[] = [];
-  const add = (name: string, data: Uint8Array): string => {
-    files.push({ name, data: web ? Bun.gzipSync(data as Uint8Array<ArrayBuffer>, { level: 9 }) : data });
+  const quality = web ? webpQuality(project.config.render?.webp) : null;
+  const add = (name: string, data: Uint8Array, packed = false): string => {
+    files.push({ name, data: web && !packed ? Bun.gzipSync(data as Uint8Array<ArrayBuffer>, { level: 9 }) : data });
     return name;
   };
   const sheets = atlas.sheets.filter((s): s is AtlasSheet => !!s);
@@ -76,10 +87,16 @@ export async function atlasFiles(project: Project, built: BuiltAtlas, stem: stri
       if (sheet.compressible) for (const format of ["bc7", "etc2"] as const) out[format] = add(`${name}.${format}`, await encodeSheet(project, sheet, kind, format));
       // The web can fetch exact pixels where the GPU reads neither form; a native bundle would
       // carry them for nothing, and decompresses instead.
-      if (web || !sheet.compressible) out.raw = add(`${name}.${web ? "pack" : "bin"}`, web ? filterAtlasRows(pixels, sheet.width) : new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
+      if ((web && quality === null) || !sheet.compressible) out.raw = add(`${name}.${web ? "pack" : "bin"}`, web ? filterAtlasRows(pixels, sheet.width) : new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength));
       return out;
     };
-    list.push({ width: sheet.width, height: sheet.height, ...(sheet.mips ? { mips: true } : {}), color: await write("color"), ...(sheet.hasNormals ? { normal: await write("normals") } : {}) });
+    let webp: NonNullable<AtlasManifest["sheets"]>[number]["webp"];
+    if (quality !== null && sheet.compressible) {
+      const picture = async (part: "color" | "mask" | "normal", name: string) =>
+        add(name, await kept(project, `webp:${part}:${part === "mask" ? "" : quality}:${sheet.width}x${sheet.height}:${sheet.hasNormals}`, [sheet.data as Uint8ClampedArray, ...(sheet.normals ? [sheet.normals] : [])], () => encodePicture(sheet, part, quality)), true);
+      webp = { color: await picture("color", `${base}.webp`), mask: await picture("mask", `${base}_a.webp`), ...(sheet.hasNormals ? { normal: await picture("normal", `${base}_n.webp`) } : {}) };
+    }
+    list.push({ width: sheet.width, height: sheet.height, ...(sheet.mips ? { mips: true } : {}), color: await write("color"), ...(sheet.hasNormals ? { normal: await write("normals") } : {}), ...(webp ? { webp } : {}) });
   }
   // One plain sheet needs no list: its files have the names every version knows.
   const plain = sheets.length === 1 && !sheets[0].mips && !sheets[0].compressible;
@@ -89,16 +106,20 @@ export async function atlasFiles(project: Project, built: BuiltAtlas, stem: stri
 /** Bytes a browser downloads for an atlas, by the form its GPU prefers. */
 export function downloadSizes(manifest: AtlasManifest, files: readonly ArtFile[]): NonNullable<AtlasManifest["groupSizes"]>[string] {
   const size = new Map(files.map((f) => [f.name, f.data.length]));
-  const total = (form: "raw" | TextureFormat): number => {
+  const total = (form: "raw" | "webp" | TextureFormat): number => {
     if (!manifest.sheets) return files.reduce((n, f) => n + f.data.length, 0);
     let n = 0;
-    for (const { color, normal } of manifest.sheets) {
-      const from = color[form] ? form : "raw";
+    for (const { color, normal, webp } of manifest.sheets) {
+      if (form === "webp" && webp) {
+        n += (size.get(webp.color) ?? 0) + (size.get(webp.mask) ?? 0) + (size.get(webp.normal ?? "") ?? 0);
+        continue;
+      }
+      const from = form !== "webp" && color[form] ? form : "raw";
       n += (size.get(color[from] ?? "") ?? 0) + (size.get(normal?.[from] ?? "") ?? 0);
     }
     return n;
   };
-  return { raw: total("raw"), bc7: total("bc7"), etc2: total("etc2") };
+  return { raw: total("raw"), bc7: total("bc7"), etc2: total("etc2"), ...(manifest.sheets?.some((s) => s.webp) ? { webp: total("webp") } : {}) };
 }
 
 /** What a build prints about one atlas. */

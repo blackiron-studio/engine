@@ -662,6 +662,8 @@ export interface SheetManifest {
   mips?: boolean;
   color: SheetFiles;
   normal?: SheetFiles;
+  /** The same art as WebP pictures, for browsers that turn them into what the GPU reads. */
+  webp?: { color: string; mask: string; normal?: string };
 }
 export type SheetFiles = Partial<Record<"raw" | TextureFormat, string>>;
 
@@ -684,7 +686,7 @@ export interface AtlasManifest {
   /** Loading groups a build wrote next to this atlas: name to manifest file. */
   groups?: Record<string, string>;
   /** Bytes to download for each group, by the form a GPU prefers; "raw" when it reads no compressed one. */
-  groupSizes?: Record<string, Partial<Record<"raw" | TextureFormat, number>>>;
+  groupSizes?: Record<string, Partial<Record<"raw" | "webp" | TextureFormat, number>>>;
 }
 
 /**

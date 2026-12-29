@@ -11,6 +11,9 @@ dependency versions; third-party components are not relicensed by Blackiron.
 is included in `licenses/rapier-js-LICENSE.txt`. The prebuilt physics modules also
 contain Rapier and its Rust dependencies.
 
+`@jsquash/webp`, under Apache-2.0, holds Google's libwebp encoder (BSD-3-Clause) as
+WebAssembly. Builds use it to write pictures; no part of it is in a built game.
+
 The audio WebAssembly module includes Symphonia components under MPL-2.0.
 The full license is included in `licenses/symphonia-LICENSE.txt`.
 Upstream source is available from the versioned crates.io links in the generated

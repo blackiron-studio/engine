@@ -157,9 +157,9 @@ for (const target of targets) {
     ],
     { stdout: "ignore", stderr: "ignore" },
   );
-  // Tidekeep can exceed 15 minutes on a two-core software rasterizer.
+  // Tidekeep and Lumen can exceed 15 minutes on a two-core software rasterizer.
   // Keep the full resolution, simulation checks and frame count on CI.
-  const ciTimeout = target === "examples/tidekeep" ? 1_800_000 : 900_000;
+  const ciTimeout = target === "examples/tidekeep" || target === "examples/lumen" ? 1_800_000 : 900_000;
   const timeoutMs = (process.env.GITHUB_ACTIONS ? ciTimeout : 45_000) + frames * 125;
   const timer = setTimeout(() => result.reject(Error("Timeout in " + target)), timeoutMs);
   try {

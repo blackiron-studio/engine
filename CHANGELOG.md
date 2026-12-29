@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — A small download for painted art
+
+**New**
+
+- `"render": { "webp": true }`, with `compress`: computers download smooth art as WebP and compress it for the GPU in a worker as it loads. Savate's art went from 54 MB to 14, and from 22 to 6 before the first fight, with the same texture memory. Phones and native builds are unchanged ([docs/HD-ART.md](docs/HD-ART.md)).
+
+**Changes to check when upgrading**
+
+- Run `bun install` in the engine folder before building a game with `webp`: the encoder is a new package, `@jsquash/webp`.
+
 ## 0.34.1 — Art downloads that recover (2026-12-29)
 
 **New**

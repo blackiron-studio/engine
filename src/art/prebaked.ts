@@ -4,7 +4,8 @@
 // it) under gzip, which keeps them exact and compresses about as well as a PNG. Sheets of
 // smooth art may come block-compressed instead, in the form the player's GPU reads.
 
-import { Atlas, type AtlasManifest, type SheetFiles } from "./atlas.ts";
+import { Atlas, type AtlasManifest, type SheetFiles, type SheetManifest } from "./atlas.ts";
+import type { PictureJob, PictureResult } from "./pictures.ts";
 import { type AtlasSheet, MIP_LEVELS, makeSheet } from "./sheets.ts";
 import { type TextureFormat, TEXTURE_FORMATS, encodedSize } from "./texture-codec.ts";
 
@@ -37,6 +38,8 @@ export interface AtlasSource {
   filtered: boolean;
   /** Compressed forms the GPU samples, best first. */
   formats: readonly TextureFormat[];
+  /** Turns WebP pictures into blocks or pixels, where this browser can. */
+  pictures?: ((job: PictureJob) => Promise<PictureResult>) | null;
 }
 
 type OnFile = (file: string, received: number) => void;
@@ -71,6 +74,19 @@ function pickForm(color: SheetFiles, normal: SheetFiles | undefined, formats: re
   return form;
 }
 
+/** Fill a sheet from its WebP pictures, compressed when the GPU reads BC7. */
+async function fromPictures(source: AtlasSource, convert: NonNullable<AtlasSource["pictures"]>, m: SheetManifest, files: NonNullable<SheetManifest["webp"]>, sheet: AtlasSheet, on?: OnFile): Promise<void> {
+  const get = (file: string) => source.bytes(file, on && ((n) => on(file, n)));
+  const [color, mask, normal] = await Promise.all([get(files.color), get(files.mask), files.normal ? get(files.normal) : null]);
+  const blocks = source.formats.includes("bc7");
+  const done = await convert({ width: m.width, height: m.height, levels: sheet.mips ? MIP_LEVELS : 1, blocks, color, mask, normal });
+  if (blocks) sheet.encoded = { format: "bc7", color: done.color, normals: done.normals };
+  else {
+    sheet.data = clamped(done.color[0]);
+    sheet.normals = done.normals && clamped(done.normals[0]);
+  }
+}
+
 /** Put an atlas together from its manifest. `plain` names the files of a manifest without `sheets`. */
 export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, plain: { color: string; normal: string }, group = false, on?: OnFile): Promise<Atlas> {
   const list = manifest.sheets ?? [{ width: manifest.width, height: manifest.height, color: { raw: plain.color }, ...(manifest.normals ? { normal: { raw: plain.normal } } : {}) }];
@@ -79,6 +95,14 @@ export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, pl
       const sheet = makeSheet(index, m.width, m.height, null, null, { mips: !!m.mips, hasNormals: !!m.normal });
       const form = pickForm(m.color, m.normal, source.formats);
       const fill = async (on?: OnFile): Promise<void> => {
+        if (m.webp && source.pictures) {
+          try {
+            return await fromPictures(source, source.pictures, m, m.webp, sheet, on);
+          } catch (err) {
+            console.warn("[blackiron] art could not be read as WebP, so its larger files are used:", String(err));
+            source.pictures = null;
+          }
+        }
         const color = m.color[form] as string, normal = m.normal?.[form];
         if (form === "raw") {
           [sheet.data, sheet.normals] = await Promise.all([rawPixels(source, color, m.width, m.height, on), normal ? rawPixels(source, normal, m.width, m.height, on) : null]);
@@ -96,7 +120,10 @@ export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, pl
   const groups = manifest.groups ?? {};
   atlas.prebaked = {
     has: (name) => Object.hasOwn(groups, name),
-    size: (name) => manifest.groupSizes?.[name]?.[source.formats[0] ?? "raw"] ?? null,
+    size: (name) => {
+      const sizes = manifest.groupSizes?.[name];
+      return (source.pictures && sizes?.webp) || (sizes?.[source.formats[0] ?? "raw"] ?? null);
+    },
     load: async (name, onBytes) => {
       const file = groups[name], received = new Map<string, number>();
       const tally = onBytes && ((part: string, n: number) => {
@@ -202,6 +229,12 @@ export async function loadPrebakedAtlas(base: string, id: string, pauses: readon
     const source = webSource(base, pauses), stem = base.slice(base.lastIndexOf("/") + 1);
     const manifest = (await source.json(`${stem}.json`)) as PrebakedManifest;
     if (manifest.id !== id) return null;
+    // Phones read ETC2, which takes too long to make while the player waits: they get it ready-made.
+    const { formats } = source, wanted = formats.includes("bc7") || !formats.length;
+    if (wanted && (manifest.sheets?.some((s) => s.webp) || Object.values(manifest.groupSizes ?? {}).some((s) => s.webp))) {
+      const { canReadPictures, readPictures } = await import("./pictures.ts");
+      if (await canReadPictures()) source.pictures = readPictures;
+    }
     return await readAtlas(manifest, source, { color: `${stem}.pack`, normal: `${stem}_n.pack` });
   } catch (err) {
     console.warn("[blackiron] the build's ready-made art could not be loaded, so it is made from its source pictures. This is slower and takes more memory. If a new version was just released, reloading the page helps.", String(err));
