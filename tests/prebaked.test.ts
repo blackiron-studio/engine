@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { Atlas, atlasManifest, bakeAtlas, defineSprite, filterAtlasRows, loadPrebakedAtlas, unfilterAtlasRows } from "../src/art/index.ts";
 
 const realFetch = globalThis.fetch;
@@ -38,6 +38,48 @@ test("a prebaked atlas loads with the same regions and texels, and falls back wh
   expect(await loadPrebakedAtlas("./a", "v1")).toBeNull();
   serve({ "./a.json": JSON.stringify({ id: "v1", ...atlasManifest(atlas) }), "./a.pack": filterAtlasRows(atlas.data, atlas.width), ...(atlas.normals ? { "./a_n.pack": filterAtlasRows(atlas.normals, atlas.width) } : {}) });
   expect(Buffer.from((await loadPrebakedAtlas("./a", "v1"))!.data).equals(Buffer.from(atlas.data))).toBe(true);
+});
+
+describe("a download that fails", () => {
+  /** Serve `files`, letting `trouble` answer first: it gets the address and how often it was asked for. */
+  const flaky = (files: Record<string, Uint8Array | string>, trouble: (url: string, nth: number) => Response | Error | null): Record<string, number> => {
+    const asked: Record<string, number> = {};
+    globalThis.fetch = (async (input: string) => {
+      const url = String(input), t = trouble(url, (asked[url] = (asked[url] ?? 0) + 1));
+      if (t instanceof Error) throw t;
+      const body = files[url];
+      return t ?? (body === undefined ? new Response("missing", { status: 404 }) : new Response(body as BodyInit));
+    }) as typeof fetch;
+    return asked;
+  };
+  const build = () => {
+    const atlas = bakeAtlas({});
+    const files: Record<string, Uint8Array | string> = { "./a.json": JSON.stringify({ id: "v1", ...atlasManifest(atlas) }), "./a.pack": Bun.gzipSync(filterAtlasRows(atlas.data, atlas.width)) };
+    if (atlas.normals) files["./a_n.pack"] = Bun.gzipSync(filterAtlasRows(atlas.normals, atlas.width));
+    return { atlas, files };
+  };
+  const cut = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(9)); c.error(new TypeError("connection lost")); } }));
+
+  test("is tried again after a lost connection, a busy server or a cut-off file", async () => {
+    const { atlas, files } = build();
+    for (const trouble of [() => new TypeError("Failed to fetch"), () => new Response("busy", { status: 503 }), () => new Response("slow down", { status: 429 }), cut]) {
+      const asked = flaky(files, (_, nth) => (nth < 3 ? trouble() : null));
+      const loaded = await loadPrebakedAtlas("./a", "v1", [1, 1]);
+      expect(Buffer.from(loaded!.data).equals(Buffer.from(atlas.data))).toBe(true);
+      expect(asked["./a.json"]).toBe(3);
+      expect(asked["./a.pack"]).toBe(3);
+    }
+  });
+
+  test("gives up after the last pause, and at once for a missing file", async () => {
+    const { files } = build();
+    let asked = flaky(files, (url) => (url.endsWith(".pack") ? new TypeError("Failed to fetch") : null));
+    expect(await loadPrebakedAtlas("./a", "v1", [1, 1])).toBeNull();
+    expect(asked["./a.pack"]).toBe(3);
+    asked = flaky({}, () => null);
+    expect(await loadPrebakedAtlas("./a", "v1", [1, 1])).toBeNull();
+    expect(asked).toEqual({ "./a.json": 1 });
+  });
 });
 
 test("prebaked imports restore rigs, facing clips, events, hitboxes, anchors and durations", async () => {

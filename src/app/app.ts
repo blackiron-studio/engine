@@ -548,10 +548,34 @@ export class App {
   /** Groups let go of while they were still loading. */
   private readonly unwantedArt = new Set<string>();
   private artSwitch: Promise<void> = Promise.resolve();
+  /** The most that has arrived of each group being read, in bytes. */
+  private readonly artBytes = new Map<string, number>();
 
   /** Art groups ready to draw. */
   get loadedArt(): string[] {
     return this.atlas.loadedGroups();
+  }
+
+  /**
+   * How far along these art groups are, from 0 to 1, for a loading bar: read it every frame while
+   * `loadArt` or `useArt` runs. Follows the bytes that have arrived in a web build, and counts
+   * groups elsewhere. It never goes back, and is 1 only once every group can be drawn.
+   */
+  artProgress(...groups: string[]): number {
+    const list = [...new Set(groups)], { prebaked } = this.atlas;
+    const sizes = list.map((g) => prebaked?.size(g) ?? 0);
+    const known = sizes.every((n) => n > 0);
+    let done = 0, total = 0, ready = true;
+    list.forEach((g, i) => {
+      const size = known ? sizes[i] : 1;
+      total += size;
+      if (this.atlas.hasGroup(g)) done += size;
+      else {
+        ready = false;
+        if (known) done += Math.min(size, this.artBytes.get(g) ?? 0);
+      }
+    });
+    return ready ? 1 : Math.min(0.99, done / total);
   }
 
   /**
@@ -565,7 +589,10 @@ export class App {
       this.unwantedArt.delete(group);
       let job = this.loadingArt.get(group);
       if (!job) {
-        job = this.loadGroup(group).finally(() => this.loadingArt.delete(group));
+        job = this.loadGroup(group).finally(() => {
+          this.loadingArt.delete(group);
+          this.artBytes.delete(group);
+        });
         this.loadingArt.set(group, job);
       }
       await job;
@@ -577,10 +604,10 @@ export class App {
     let art: Atlas | null = null;
     if (prebaked?.has(name)) {
       try {
-        art = await prebaked.load(name);
+        art = await prebaked.load(name, (n) => this.artBytes.set(name, Math.max(n, this.artBytes.get(name) ?? 0)));
       } catch (err) {
         if (!isAssetGroup(name)) throw err;
-        console.warn(`[blackiron] prebaked art group "${name}" unavailable, painting it:`, String(err));
+        console.warn(`[blackiron] the ready-made art of "${name}" could not be loaded, so it is made from its source pictures. This is slower and takes more memory. If a new version was just released, reloading the page helps.`, String(err));
       }
     } else if (!isAssetGroup(name)) throw new Error(`No art group is called "${name}"; defined: ${assetGroupNames().join(", ") || "none"}`);
     art ??= bakeAtlas({ group: name, images: await resolveAssets(this.platform, name), font: false, builtins: false, mipmaps: this.config.render.mipmaps, compress: this.config.render.compress });

@@ -4,7 +4,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { atlasFiles, bakeProjectArt, describeAtlas } from "../art.ts";
+import { atlasFiles, bakeProjectArt, describeAtlas, downloadSizes } from "../art.ts";
 import type { Args } from "../args.ts";
 import { bundle, gzipSize, kb } from "../bundle.ts";
 import { type PrebakedRef, writeEntry } from "../entry.ts";
@@ -26,7 +26,7 @@ async function prebakeWebAtlas(project: Project, dist: string): Promise<Prebaked
   if (!project.artPath) return null;
   const t = performance.now();
   const [main, ...groups] = await bakeProjectArt(project);
-  const write = async (built: typeof main, more: Partial<typeof main.manifest>): Promise<{ base: string; id: string }> => {
+  const write = async (built: typeof main, more: Partial<typeof main.manifest>): Promise<{ base: string; id: string; sizes: ReturnType<typeof downloadSizes> }> => {
     // Name the files after what is in them, so a cached page never meets art of another build.
     const STEM = "atlas-@";
     const { manifest, files } = await atlasFiles(project, built, STEM, "web");
@@ -36,11 +36,15 @@ async function prebakeWebAtlas(project: Project, dist: string): Promise<Prebaked
     for (const f of files) await Bun.write(resolve(dist, "assets", f.name.replace(STEM, base)), f.data);
     await Bun.write(resolve(dist, "assets", base + ".json"), JSON.stringify({ id, ...manifest, ...more }).replaceAll(STEM, base));
     console.log(`  prebaked ${describeAtlas(built)} (${kb(files.reduce((n, f) => n + f.data.length, 0))})`);
-    return { base, id };
+    return { base, id, sizes: downloadSizes(manifest, files) };
   };
-  const names: Record<string, string> = {};
-  for (const g of groups) names[g.group] = `${(await write(g, {})).base}.json`;
-  const { base, id } = await write(main, groups.length ? { groups: names } : {});
+  const names: Record<string, string> = {}, groupSizes: Record<string, ReturnType<typeof downloadSizes>> = {};
+  for (const g of groups) {
+    const { base, sizes } = await write(g, {});
+    names[g.group] = `${base}.json`;
+    groupSizes[g.group] = sizes;
+  }
+  const { base, id } = await write(main, groups.length ? { groups: names, groupSizes } : {});
   console.log(`  art ready in ${(performance.now() - t).toFixed(0)} ms`);
   return { base: "./assets/" + base, id };
 }

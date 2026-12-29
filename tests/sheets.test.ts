@@ -2,7 +2,8 @@
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { App } from "../src/app/index.ts";
-import { type Atlas, assetGroup, atlasManifest, atlasRuntimeSnapshot, bakeAtlas, defineAnimation, defineSprite, getAnimation, resetSpriteRegistry } from "../src/art/index.ts";
+import { downloadSizes } from "../cli/art.ts";
+import { type Atlas, type AtlasManifest, assetGroup, atlasManifest, atlasRuntimeSnapshot, bakeAtlas, defineAnimation, defineSprite, getAnimation, resetSpriteRegistry } from "../src/art/index.ts";
 import { type AtlasSheet, halveImage, makeSheet, mipChain, sheetBytes, sheetPixels, splitBySheet } from "../src/art/sheets.ts";
 import { type AtlasSource, readAtlas } from "../src/art/prebaked.ts";
 import { decodeTexture, encodedSize, encodeTexture, TEXTURE_FORMATS } from "../src/art/texture-codec.ts";
@@ -199,6 +200,49 @@ describe("loading groups", () => {
     const clash = bakeAtlas({ font: false, builtins: false });
     expect(() => atlas.addGroup("g", clash)).toThrow('defines "hero", which is already loaded');
     expect(atlas.loadedGroups()).toEqual([]);
+  });
+
+  test("a loading bar follows the bytes, never goes back, and is full only when the art is there", async () => {
+    assetGroup("big", () => { block("wall", "#ff0000"); });
+    assetGroup("small", () => { block("cup", "#00ff00"); });
+    const app = await makeApp();
+    const bake = (group: string) => bakeAtlas({ group, font: false, builtins: false });
+    expect(app.artProgress()).toBe(1);
+    // Without a build's sizes every group counts the same.
+    expect(app.artProgress("big", "small")).toBe(0);
+    await app.loadArt("small");
+    expect(app.artProgress("big", "small", "small")).toBe(0.5);
+    expect(app.artProgress("small")).toBe(1);
+    app.unloadArt("small");
+    const finish: Record<string, () => void> = {};
+    let hear: (n: number) => void = () => {};
+    app.atlas.prebaked = {
+      has: () => true,
+      size: (g) => (g === "big" ? 900 : 100),
+      load: (g, onBytes) => new Promise((done) => { hear = onBytes!; finish[g] = () => done(bake(g)); }),
+    };
+    const job = app.loadArt("big", "small");
+    const heard = [450, 900, 0, 300, 5000].map((n) => { hear(n); return app.artProgress("big", "small"); });
+    expect(heard).toEqual([0.45, 0.9, 0.9, 0.9, 0.9]);
+    expect(app.artProgress("big")).toBe(0.99);
+    finish.big();
+    while (!finish.small) await Bun.sleep(1);
+    expect(app.artProgress("big", "small")).toBe(0.9);
+    finish.small();
+    await job;
+    expect(app.artProgress("big", "small")).toBe(1);
+    app.unloadArt("big");
+    expect(app.artProgress("big")).toBe(0);
+  });
+
+  test("a build knows what each kind of GPU will download", () => {
+    const files = [["a.pack", 50], ["a.bc7", 20], ["a.etc2", 10], ["a_n.pack", 40], ["a_n.bc7", 9], ["a_n.etc2", 8], ["a.1.pack", 3]].map(([name, n]) => ({ name: name as string, data: new Uint8Array(n as number) }));
+    const manifest = { sheets: [
+      { width: 4, height: 4, color: { raw: "a.pack", bc7: "a.bc7", etc2: "a.etc2" }, normal: { raw: "a_n.pack", bc7: "a_n.bc7", etc2: "a_n.etc2" } },
+      { width: 4, height: 4, color: { raw: "a.1.pack" } },
+    ] } as unknown as AtlasManifest;
+    expect(downloadSizes(manifest, files)).toEqual({ raw: 93, bc7: 32, etc2: 21 });
+    expect(downloadSizes({} as AtlasManifest, files.slice(0, 1))).toEqual({ raw: 50, bc7: 50, etc2: 50 });
   });
 
   test("a build's files read back, exact or in the form the GPU takes", async () => {

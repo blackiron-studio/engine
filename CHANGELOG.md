@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.34.1 — Art downloads that recover (2026-12-29)
+
+**New**
+
+- `app.artProgress(...groups)`: how far along art groups are, from 0 to 1, for a loading bar. In a web build it follows the bytes that have arrived ([docs/HD-ART.md](docs/HD-ART.md)).
+
+**Fixed**
+
+- One failed download of a build's ready-made art made the game fetch all its source pictures instead, often hundreds, and hold them uncompressed. A lost connection or a busy server is now tried again, five times over about eight seconds. The source pictures remain the last resort, with a warning that says so. This covers the art read at start as well as loading groups.
+
 ## 0.34.0 — Art by level, two players and rollback (2026-12-28)
 
 Removes the limit that all 2D art had to fit one texture, and fills the gaps that stood in the way of a two-player game with large painted art.

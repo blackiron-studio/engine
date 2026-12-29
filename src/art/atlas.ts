@@ -170,7 +170,7 @@ export class Atlas {
   /** Goes up whenever art is added or removed, for code that keeps regions. */
   version = 0;
   /** Reads groups a build painted ahead of time; without it they are painted when asked for. */
-  prebaked: { has(group: string): boolean; load(group: string): Promise<Atlas> } | null = null;
+  prebaked: PrebakedGroups | null = null;
   private readonly groups = new Map<string, { names: string[]; sheets: number[] }>();
   /** The sheet numbers each group had last, so that art still on screen fits when it returns. */
   private readonly lastSheets = new Map<string, number[]>();
@@ -665,6 +665,14 @@ export interface SheetManifest {
 }
 export type SheetFiles = Partial<Record<"raw" | TextureFormat, string>>;
 
+export interface PrebakedGroups {
+  has(group: string): boolean;
+  /** Bytes to download for a group in the form this device takes, where the build says. */
+  size(group: string): number | null;
+  /** `onBytes` hears how much has arrived; the number drops when a failed file starts again. */
+  load(group: string, onBytes?: (received: number) => void): Promise<Atlas>;
+}
+
 export interface AtlasManifest {
   width: number;
   height: number;
@@ -675,6 +683,8 @@ export interface AtlasManifest {
   sheets?: SheetManifest[];
   /** Loading groups a build wrote next to this atlas: name to manifest file. */
   groups?: Record<string, string>;
+  /** Bytes to download for each group, by the form a GPU prefers; "raw" when it reads no compressed one. */
+  groupSizes?: Record<string, Partial<Record<"raw" | TextureFormat, number>>>;
 }
 
 /**

@@ -1,6 +1,6 @@
 # Blackiron Engine
 
-**0.34.0** spreads 2D art over several texture sheets, [loads it by level and compresses it](docs/HD-ART.md#several-texture-sheets-and-art-by-level), lights mirrored and bent sprites correctly, gives each controller its own player and adds [rollback play online](docs/MULTIPLAYER.md). See the [changelog](CHANGELOG.md).
+**0.34** spreads 2D art over several texture sheets, [loads it by level and compresses it](docs/HD-ART.md#several-texture-sheets-and-art-by-level), lights mirrored and bent sprites correctly, gives each controller its own player and adds [rollback play online](docs/MULTIPLAYER.md). See the [changelog](CHANGELOG.md).
 
 **0.33.0** fixes about 95 defects and adds shadowed local lights, cascaded sun shadows, a [sound mixer](docs/AUDIO.md), [render interpolation](docs/INTERPOLATION.md) and eight rebuilt examples. See the [changelog](CHANGELOG.md).
 

@@ -30,8 +30,8 @@ export function unfilterAtlasRows(bytes: Uint8Array, width: number): Uint8Array 
 
 /** Where a prebaked atlas is read from: files beside its manifest, and how raw sheets are stored. */
 export interface AtlasSource {
-  /** File contents, already gunzipped. */
-  bytes(file: string): Promise<Uint8Array>;
+  /** File contents, already gunzipped. `onBytes` hears how much of the file has arrived so far. */
+  bytes(file: string, onBytes?: (received: number) => void): Promise<Uint8Array>;
   json(file: string): Promise<unknown>;
   /** Whether raw sheets went through `filterAtlasRows`. */
   filtered: boolean;
@@ -39,17 +39,19 @@ export interface AtlasSource {
   formats: readonly TextureFormat[];
 }
 
+type OnFile = (file: string, received: number) => void;
+
 const clamped = (b: Uint8Array): Uint8ClampedArray => new Uint8ClampedArray(b.buffer, b.byteOffset, b.byteLength);
 
-async function rawPixels(source: AtlasSource, file: string, width: number, height: number): Promise<Uint8ClampedArray> {
-  const bytes = await source.bytes(file);
+async function rawPixels(source: AtlasSource, file: string, width: number, height: number, on?: OnFile): Promise<Uint8ClampedArray> {
+  const bytes = await source.bytes(file, on && ((n) => on(file, n)));
   if (bytes.length !== width * height * 4) throw new Error(`${file}: expected ${width * height * 4} bytes, got ${bytes.length}`);
   return clamped(source.filtered ? unfilterAtlasRows(bytes, width) : bytes);
 }
 
 /** The levels of a compressed file, which holds them one after the other. */
-async function encodedLevels(source: AtlasSource, file: string, width: number, height: number, mips: boolean): Promise<Uint8Array[]> {
-  const bytes = await source.bytes(file);
+async function encodedLevels(source: AtlasSource, file: string, width: number, height: number, mips: boolean, on?: OnFile): Promise<Uint8Array[]> {
+  const bytes = await source.bytes(file, on && ((n) => on(file, n)));
   const levels: Uint8Array[] = [];
   let at = 0;
   for (let l = 0; l < (mips ? MIP_LEVELS : 1); l++) {
@@ -70,22 +72,22 @@ function pickForm(color: SheetFiles, normal: SheetFiles | undefined, formats: re
 }
 
 /** Put an atlas together from its manifest. `plain` names the files of a manifest without `sheets`. */
-export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, plain: { color: string; normal: string }, group = false): Promise<Atlas> {
+export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, plain: { color: string; normal: string }, group = false, on?: OnFile): Promise<Atlas> {
   const list = manifest.sheets ?? [{ width: manifest.width, height: manifest.height, color: { raw: plain.color }, ...(manifest.normals ? { normal: { raw: plain.normal } } : {}) }];
   const sheets = await Promise.all(
     list.map(async (m, index) => {
       const sheet = makeSheet(index, m.width, m.height, null, null, { mips: !!m.mips, hasNormals: !!m.normal });
       const form = pickForm(m.color, m.normal, source.formats);
-      const fill = async (): Promise<void> => {
+      const fill = async (on?: OnFile): Promise<void> => {
         const color = m.color[form] as string, normal = m.normal?.[form];
         if (form === "raw") {
-          [sheet.data, sheet.normals] = await Promise.all([rawPixels(source, color, m.width, m.height), normal ? rawPixels(source, normal, m.width, m.height) : null]);
+          [sheet.data, sheet.normals] = await Promise.all([rawPixels(source, color, m.width, m.height, on), normal ? rawPixels(source, normal, m.width, m.height, on) : null]);
           return;
         }
-        const [c, n] = await Promise.all([encodedLevels(source, color, m.width, m.height, sheet.mips), normal ? encodedLevels(source, normal, m.width, m.height, sheet.mips) : null]);
+        const [c, n] = await Promise.all([encodedLevels(source, color, m.width, m.height, sheet.mips, on), normal ? encodedLevels(source, normal, m.width, m.height, sheet.mips, on) : null]);
         sheet.encoded = { format: form, color: c, normals: n };
       };
-      await fill();
+      await fill(on);
       return { sheet, fill };
     }),
   );
@@ -94,14 +96,21 @@ export async function readAtlas(manifest: AtlasManifest, source: AtlasSource, pl
   const groups = manifest.groups ?? {};
   atlas.prebaked = {
     has: (name) => Object.hasOwn(groups, name),
-    load: async (name) => {
-      const file = groups[name];
+    size: (name) => manifest.groupSizes?.[name]?.[source.formats[0] ?? "raw"] ?? null,
+    load: async (name, onBytes) => {
+      const file = groups[name], received = new Map<string, number>();
+      const tally = onBytes && ((part: string, n: number) => {
+        received.set(part, n);
+        let sum = 0;
+        for (const v of received.values()) sum += v;
+        onBytes(sum);
+      });
       const stem = file.replace(/\.json$/, "");
-      return readAtlas((await source.json(file)) as AtlasManifest, source, { color: `${stem}.${source.filtered ? "pack" : "bin"}`, normal: `${stem}_n.${source.filtered ? "pack" : "bin"}` }, true);
+      return readAtlas((await source.json(file)) as AtlasManifest, source, { color: `${stem}.${source.filtered ? "pack" : "bin"}`, normal: `${stem}_n.${source.filtered ? "pack" : "bin"}` }, true, tally);
     },
   };
   // A group's files can be read again, so a renderer lets go of the pixels once it holds them.
-  if (group) for (const { sheet, fill } of sheets) sheet.reload = fill;
+  if (group) for (const { sheet, fill } of sheets) sheet.reload = () => fill();
   return atlas;
 }
 
@@ -122,20 +131,58 @@ export function webTextureFormats(): TextureFormat[] {
   return webFormats;
 }
 
+/** Pauses in ms before a failed download is tried again: five tries over about eight seconds. */
+const RETRY_PAUSES: readonly number[] = [500, 1000, 2000, 4000];
+
+/** Whether the same request may work a moment later. A missing file stays missing. */
+const passing = (status: number): boolean => status === 408 || status === 425 || status === 429 || status >= 500;
+
+/** Read a file over fetch. A lost connection or a busy server is tried again after each pause. */
+async function download(url: string, pauses: readonly number[], onBytes?: (received: number) => void): Promise<Uint8Array<ArrayBuffer>> {
+  for (let attempt = 0; ; attempt++) {
+    let problem: string;
+    try {
+      const res = await fetch(url);
+      if (res.ok) return await body(res, onBytes);
+      problem = String(res.status);
+      if (!passing(res.status)) attempt = pauses.length;
+    } catch (err) {
+      problem = String(err);
+    }
+    if (attempt >= pauses.length) throw new Error(`${url}: ${problem}`);
+    onBytes?.(0);
+    await new Promise((done) => setTimeout(done, pauses[attempt]));
+  }
+}
+
+async function body(res: Response, onBytes?: (received: number) => void): Promise<Uint8Array<ArrayBuffer>> {
+  if (!onBytes || !res.body) return new Uint8Array(await res.arrayBuffer());
+  const parts: Uint8Array[] = [], reader = res.body.getReader();
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    onBytes((size += value.length));
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 /** Files next to `base` over fetch, gunzipped here unless the host already did. */
-function webSource(base: string): AtlasSource {
+function webSource(base: string, pauses: readonly number[]): AtlasSource {
   const dir = base.slice(0, base.lastIndexOf("/") + 1);
-  const get = async (file: string): Promise<Response> => {
-    const res = await fetch(dir + file);
-    if (!res.ok) throw new Error(`${dir}${file}: ${res.status}`);
-    return res;
-  };
   return {
     filtered: true,
     formats: webTextureFormats(),
-    json: async (file) => (await get(file)).json(),
-    bytes: async (file) => {
-      const bytes = new Uint8Array(await (await get(file)).arrayBuffer());
+    json: async (file) => JSON.parse(new TextDecoder().decode(await download(dir + file, pauses))),
+    bytes: async (file, onBytes) => {
+      const bytes = await download(dir + file, pauses, onBytes);
       if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
       const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
       return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -146,19 +193,18 @@ function webSource(base: string): AtlasSource {
 /**
  * Load the atlas a web build shipped at `base` (`base.json` and the files it names; `base.pack`
  * and `base_n.pack` for a single plain sheet). Returns null, so the caller paints at boot, when
- * it is missing, from another build, or the browser cannot decompress it.
+ * it is missing, from another build, or the browser cannot decompress it. A download that fails
+ * is tried again after each of `pauses`, in ms; so are those of the atlas's loading groups.
  */
-export async function loadPrebakedAtlas(base: string, id: string): Promise<Atlas | null> {
+export async function loadPrebakedAtlas(base: string, id: string, pauses: readonly number[] = RETRY_PAUSES): Promise<Atlas | null> {
   if (typeof fetch === "undefined" || typeof DecompressionStream === "undefined") return null;
   try {
-    const res = await fetch(`${base}.json`);
-    if (!res.ok) return null;
-    const manifest = (await res.json()) as PrebakedManifest;
+    const source = webSource(base, pauses), stem = base.slice(base.lastIndexOf("/") + 1);
+    const manifest = (await source.json(`${stem}.json`)) as PrebakedManifest;
     if (manifest.id !== id) return null;
-    const stem = base.slice(base.lastIndexOf("/") + 1);
-    return await readAtlas(manifest, webSource(base), { color: `${stem}.pack`, normal: `${stem}_n.pack` });
+    return await readAtlas(manifest, source, { color: `${stem}.pack`, normal: `${stem}_n.pack` });
   } catch (err) {
-    console.warn("[blackiron] prebaked atlas unavailable, painting at boot:", String(err));
+    console.warn("[blackiron] the build's ready-made art could not be loaded, so it is made from its source pictures. This is slower and takes more memory. If a new version was just released, reloading the page helps.", String(err));
     return null;
   }
 }

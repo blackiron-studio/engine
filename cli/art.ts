@@ -86,6 +86,21 @@ export async function atlasFiles(project: Project, built: BuiltAtlas, stem: stri
   return { manifest: plain ? manifest : { ...manifest, sheets: list }, files };
 }
 
+/** Bytes a browser downloads for an atlas, by the form its GPU prefers. */
+export function downloadSizes(manifest: AtlasManifest, files: readonly ArtFile[]): NonNullable<AtlasManifest["groupSizes"]>[string] {
+  const size = new Map(files.map((f) => [f.name, f.data.length]));
+  const total = (form: "raw" | TextureFormat): number => {
+    if (!manifest.sheets) return files.reduce((n, f) => n + f.data.length, 0);
+    let n = 0;
+    for (const { color, normal } of manifest.sheets) {
+      const from = color[form] ? form : "raw";
+      n += (size.get(color[from] ?? "") ?? 0) + (size.get(normal?.[from] ?? "") ?? 0);
+    }
+    return n;
+  };
+  return { raw: total("raw"), bc7: total("bc7"), etc2: total("etc2") };
+}
+
 /** What a build prints about one atlas. */
 export function describeAtlas(built: BuiltAtlas): string {
   const { atlas, group } = built;

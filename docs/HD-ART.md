@@ -70,6 +70,13 @@ app.scenes.change(new Harbour());
   placeholder and says which group it is missing.
 - A build paints and packs every group ahead of time into files of its own, fetched when asked
   for. Definitions run at start as before, so animations and hitboxes are known at once.
+- `app.artProgress(...groups)` says how far along groups are, from 0 to 1, for a loading bar. Read
+  it every frame: in a web build it follows the bytes that have arrived, it never goes back, and it
+  is 1 only once all of them can be drawn. Native builds and `dev` count whole groups.
+- A download that fails is tried again, five times over about eight seconds, when the connection
+  dropped or the server was busy. After that, or at once when the file does not exist, the game
+  makes the art from its source pictures and says so in the console. That is slower and takes more
+  memory. If the pictures cannot be loaded either, `loadArt` rejects and the game can call it again.
 - The function given to `assetGroup` must not be `async`: import modules first, then define.
 - `blackiron atlas` lists every sheet and group with the memory it takes.
 
